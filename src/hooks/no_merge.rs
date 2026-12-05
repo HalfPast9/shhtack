@@ -1,4 +1,4 @@
-//! PreToolUse(Bash): agents never merge on their own. Port of hooks/no_merge.py.
+//! PreToolUse(Bash): agents never merge on their own. Ported from the Python hook no_merge.py, removed in 0.8.0.
 //!
 //! `gh pr merge` goes through only when Shri's latest message in the chat asks for a merge. If that message
 //! names PR numbers, the command must name one of them. Approving or dismissing reviews, merging through

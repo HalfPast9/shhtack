@@ -1,5 +1,5 @@
 //! UserPromptSubmit: log corrections and suggest pstack skills Shri would otherwise have to remember.
-//! Port of hooks/prompt_nudges.py.
+//! Ported from the Python hook prompt_nudges.py, removed in 0.8.0.
 //!
 //! Nudges are suggestions for the agent to mention in one line. Nothing here runs a skill.
 //! - /pstack:correct  the same correction class came up twice in this repo within CORRECTION_WINDOW

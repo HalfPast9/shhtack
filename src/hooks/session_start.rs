@@ -1,5 +1,5 @@
 //! SessionStart: put shhri-mode in context on startup, resume, clear and compact.
-//! Port of hooks/session_start.py.
+//! Ported from the Python hook session_start.py, removed in 0.8.0.
 
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
