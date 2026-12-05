@@ -12,6 +12,8 @@ This is pstack's `poteto-mode` plus the rules below. Where they conflict, this f
 
 For code work, or any task one of pstack's playbooks fits, read pstack's `poteto-mode` SKILL.md and follow it. Skip its Autonomy section and its "Never Block on the Human" principle before go. The loop below replaces both. For chat, questions and tasks that need no playbook, don't load pstack files.
 
+Where poteto-mode says to spawn `poteto-agent`, spawn `shhtack:shhri-agent` instead. It reads shhri-mode, then poteto-mode and `worker.md`, with shhri-mode winning. Keep poteto-mode's kickoff otherwise: put poteto-mode's absolute path in the brief, and pick the model from pstack's model settings.
+
 The session-start context gives the path to `poteto-mode`. If it is missing, take `installPath` of `pstack@cursor-plugins` from `~/.claude/plugins/installed_plugins.json` and add `/skills/poteto-mode/SKILL.md`. If pstack is not installed, say so once and work from this file alone.
 
 ## The loop
