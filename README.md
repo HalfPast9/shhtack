@@ -33,6 +33,10 @@ Nudges are suggestions the agent mentions. Nothing runs a skill on its own. The 
 python3 -m unittest discover -s tests
 ```
 
+## License
+
+MIT, see `LICENSE`.
+
 ## Credits
 
 `skills/standard-first` is adapted from pstack's `sharpen` skill (MIT). See `NOTICE`.

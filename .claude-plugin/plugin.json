@@ -8,5 +8,11 @@
   },
   "homepage": "https://github.com/HalfPast9/shhtack",
   "repository": "https://github.com/HalfPast9/shhtack",
-  "keywords": ["pstack", "poteto-mode", "workflow", "hooks"]
+  "keywords": [
+    "pstack",
+    "poteto-mode",
+    "workflow",
+    "hooks"
+  ],
+  "license": "MIT"
 }
