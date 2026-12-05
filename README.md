@@ -39,6 +39,26 @@ Nudges are suggestions the agent mentions. Nothing runs a skill on its own. The 
 
 `shhtack:shhri-agent` (`agents/shhri-agent.md`) is the delegate shhri-mode spawns wherever poteto-mode says `poteto-agent`. It reads shhri-mode (the SubagentStart hook puts it in context), then pstack's poteto-mode and `worker.md`, so it keeps pstack's playbooks and principles but stops on Shri's stop list and never merges.
 
+## Status line
+
+`statusline/statusline.sh` is a two-line Claude Code status line:
+
+```
+ CLAUDE  Opus 5.5  ~/code/app │ ▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱ 25% 101k │ 5h 37% ↻2h13m 7d 61%
+■ mcp 18k  ■ tools 5.2k  ■ sys 2.7k  ■ skills 5.8k  ■ mem 1.1k  ■ other 1.7k  ■ msgs 67k  ■ buf 33k  ■ free 272k
+```
+
+- **First line.** A badge, the model and the folder. Then a 20-cell context bar split into `/context`'s categories and in its colours, with the percentage used and the token count. Then the 5-hour limit with the time until it resets. The 7-day limit appears once it passes 50%. Percentages turn yellow at 50% and red at 80%.
+- **Second line.** The legend: each category's colour and tokens.
+
+The status line input has no per-category breakdown, so `statusline/context-breakdown.sh` runs a headless `claude -p /context` for the folder in the background, with shhtack turned off for that run, and caches the result for 6 hours under `~/.cache/claude-statusline/`. Until the first run finishes, the split is approximate: the first request's setup tokens show as MCP tools and the rest as messages.
+
+Needs `jq`, `flock` and `md5sum`, and `claude` on `PATH` for the breakdown.
+
+A plugin can't set the status line: `statusLine` lives in user or project settings ([statusline docs](https://code.claude.com/docs/en/statusline)), and `plugin.json` has no field for it ([plugin manifest reference](https://code.claude.com/docs/en/plugins-reference)). Run `/shhtack:statusline` to set it. It checks the tools, shows the current `statusLine` and the entry it will write to `~/.claude/settings.json`, and asks before writing. Rerun it after updating shhtack: a plugin installed from a git marketplace runs from a directory named for its version, so the path changes ([plugin loading reference](https://code.claude.com/docs/en/plugins/loading.md#find-plugins-on-disk)).
+
+To change the badge, set `SHHTACK_STATUSLINE_LABEL` and `SHHTACK_STATUSLINE_COLOR` (an SGR background code, such as `48;5;25`) in the environment Claude Code starts in.
+
 ## Tests
 
 ```
