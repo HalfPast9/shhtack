@@ -161,6 +161,17 @@ class HeavyCommands(unittest.TestCase):
         self.assertIsNone(self.decision("npx nx show projects && git status"))
         self.assertIsNone(self.decision("pytest --version"))
 
+    def test_allows_the_wrapper_behind_a_variable(self):
+        # Seen in a real session: the wrapper's path in a variable, then used by name.
+        self.assertIsNone(self.decision("W=/x/bin/shhtack-run; $W docker run --rm img python3 -m pytest /t"))
+        self.assertIsNone(self.decision("W=/x/bin/shhtack-run && cd sim && ${W} docker build -t img ."))
+        self.assertIsNone(self.decision('RUN="$HOME/s/bin/shhtack-run"; $RUN npx nx test ros'))
+
+    def test_other_variables_do_not_count_as_the_wrapper(self):
+        self.assertEqual(self.decision("D=docker; $D run --rm img python3 -m pytest /t"), "deny")
+        self.assertEqual(self.decision("$W docker run --rm img python3 -m pytest /t"), "deny")
+        self.assertEqual(self.decision("W=/x/bin/shhtack-run; $V npx nx test ros && docker build ."), "deny")
+
     def test_ignores_commit_message_text(self):
         self.assertIsNone(self.decision("git commit -F - <<'EOF'\nmake the build pass\nEOF"))
         self.assertIsNone(self.decision('git commit -m "fix\n\nmake tests pass"'))

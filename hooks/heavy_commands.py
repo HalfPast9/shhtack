@@ -33,14 +33,20 @@ HEAVY = re.compile(ENV_PREFIX + r"""(
 ANYWHERE = re.compile(r"\bpython3?(\.\d+)?\s+-m\s+pytest\b|\b(uv|poetry|pdm|hatch)\s+run\b.*\bpytest\b")
 LIGHT = re.compile(r"\s--(version|help)\b|\s-h\s*$")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", re.DOTALL)
+# `W=/path/bin/shhtack-run; $W docker run ...`: the wrapper behind a shell variable set in the same command.
+WRAPPER_VAR = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)=[\"']?\S*shhtack-run[\"']?(?=\s|;|&|$)")
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", re.DOTALL)
 
 
 def unwrapped_heavy(command):
+    wrappers = set(WRAPPER_VAR.findall(command))
     # Text inside heredocs and quotes (commit messages, PR bodies) is data, not commands.
     command = QUOTED.sub("''", HEREDOC.sub("", command))
     for segment in SEGMENT.split(command):
         if "shhtack-run" in segment or LIGHT.search(segment):
+            continue
+        var = re.match(r"\s*(?:\(\s*)?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\s", segment)
+        if var and var.group(1) in wrappers:
             continue
         if HEAVY.search(segment) or ANYWHERE.search(segment):
             return segment.strip()
