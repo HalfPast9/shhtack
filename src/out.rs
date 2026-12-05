@@ -11,7 +11,7 @@ pub fn deny(reason: &str) -> Value {
     }})
 }
 
-/// SessionStart, UserPromptSubmit or PostToolUse: add text to the agent's context.
+/// SessionStart, SubagentStart, UserPromptSubmit or PostToolUse: add text to the agent's context.
 pub fn context(event_name: &str, text: &str) -> Value {
     json!({"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": text}})
 }

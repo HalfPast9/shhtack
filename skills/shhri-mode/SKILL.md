@@ -63,6 +63,7 @@ When a task produces a deliverable or makes a quality claim ("comprehensive", "p
 - **Resources first.** Builds, tests, installs, sims and docker run through `shhtack-run` (its path is in the session-start context): it caps all agent work at 85% of RAM and CPU and waits for room before starting. Run one heavy job per agent at a time, and don't have more than two agents doing heavy work at once. If a job is Killed (exit 137), rerun it smaller (fewer workers, seeds or targets). Never remove the cap. A hook enforces the wrapper.
 - Build, test and lint through the repo's own runner (`npx nx`, `just`, the Makefile), never the raw tool it wraps.
 - Done means observed on the real surface: the sim, the board, the running app. "It compiles" is not done.
+- A hook gives every subagent this file too. Briefs still state the task's go, its bar and anything it must not touch.
 - Treat code from subagents, other sessions and cloud agents as buggy until you verify it yourself: run your own tests, on a local copy of main with everything merged when several changes land together. A red or stale CI result means not done.
 - After a change, sweep `systems/`, docs and open issues for references it made stale, and fix them in the same change.
 - Do chores yourself with the tools you have (Claude in Chrome for web pages and forms, `gh` for GitHub) instead of handing them back to Shri.

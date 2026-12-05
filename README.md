@@ -26,6 +26,7 @@ Each hook is a module in `src/hooks/`, run as `bin/shhtack-hook <hook>`.
 | Hook | Event | Does |
 |---|---|---|
 | `session_start` | SessionStart (startup, resume, clear, compact) | Puts `shhri-mode` in context, so it survives compaction without being typed |
+| `subagent_start` | SubagentStart | Puts `shhri-mode` in every subagent's context with a short header: it wins over pstack's `worker.md`, the brief is the go for its task only, and stop-list items go back to the parent as open items. Without it, subagents follow only `worker.md` ("make any choice you can undo") and never see Shri's stop list |
 | `prompt_nudges` | UserPromptSubmit | Suggests `/pstack:correct` when the same correction comes up twice in a repo, `/pstack:ketchup` after 3h away, `/pstack:recall` when a new chat picks up old work |
 | `no_attribution` | PreToolUse (Bash) | Denies `git commit` and `gh pr create/edit/comment` whose text carries a Claude attribution line |
 | `no_merge` | PreToolUse (Bash) | Agents never merge on their own: `gh pr merge` (and auto-merge) goes through only when the user's latest message in the chat asks for it, and only for the PR numbers it names. Approving a PR, merging or dismissing through `gh api`, `--admin`, and pushing to main are always denied. Pushing feature branches and opening PRs stay allowed. Started from SEAN's AGENTS.md |
