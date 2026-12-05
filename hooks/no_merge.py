@@ -7,6 +7,7 @@ names PR numbers, the command must name one of them. Approving or dismissing rev
 Started from the "Agents never merge" rule in SEAN's AGENTS.md. Opening and updating PRs stays allowed.
 """
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -39,8 +40,14 @@ def pushes_to_protected(segment, cwd):
         words = shlex.split(segment)
     except ValueError:
         words = segment.split()
+    # A quoted command (`bash -c "..."`, `sh -c '...'`) is one word to shlex: check it as a command too.
+    if any(" " in w and pushes_to_protected(w, cwd) for w in words if w != segment):
+        return True
     if "git" not in words or "push" not in words[words.index("git"):]:
         return False
+    git = words.index("git")
+    if words[git + 1 : git + 2] == ["-C"] and len(words) > git + 2:
+        cwd = os.path.join(cwd, os.path.expanduser(words[git + 2]))
     args = [w for w in words[words.index("push") + 1 :] if not w.startswith("-")]
     refspecs = args[1:]  # args[0] is the remote
     if not refspecs:
@@ -97,7 +104,13 @@ def merge_problem(args, transcript_path):
     return None
 
 
+# Heredoc bodies are stdin data (commit messages, PR bodies), not commands. Quoted strings stay checked,
+# so `bash -c "git push origin main"` is still caught.
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", re.DOTALL)
+
+
 def violation(command, cwd, transcript_path=None):
+    command = HEREDOC.sub("", command)
     for match in PR_MERGE.finditer(command):
         problem = merge_problem(match.group("args"), transcript_path)
         if problem:
@@ -105,8 +118,16 @@ def violation(command, cwd, transcript_path=None):
     for pattern, what in RULES:
         if pattern.search(command):
             return what
-    if any(pushes_to_protected(seg, cwd) for seg in SEGMENT.split(command)):
-        return "pushing to main"
+    for segment in SEGMENT.split(command):
+        # Follow `cd` through the command: the push runs where the last cd left it, not where the shell started.
+        cd = re.fullmatch(r"\s*cd(?:\s+(\S+))?\s*", segment)
+        if cd:
+            target = (shlex.split(cd.group(1)) or [""])[0] if cd.group(1) else "~"
+            if target != "-":
+                cwd = os.path.join(cwd, os.path.expanduser(target))
+            continue
+        if pushes_to_protected(segment, cwd):
+            return "pushing to main"
     return None
 
 

@@ -135,11 +135,28 @@ class NoMerge(unittest.TestCase):
         self.assertEqual(self.decision("git add -A && git commit -m x && git push", branch="main"), "deny")
         self.assertEqual(self.decision("git push -u origin HEAD", branch="main"), "deny")
 
+    def test_follows_cd_and_git_dash_c_to_the_repo_being_pushed(self):
+        # Seen in a real session: the shell started in another repo that was on main.
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        subprocess.run(["git", "init", "-q", "-b", "feat/y", other.name], check=True)
+        self.assertIsNone(self.decision(f"cd {other.name} && git add -A && git push -u origin HEAD", branch="main"))
+        self.assertIsNone(self.decision(f"git -C {other.name} push -u origin HEAD", branch="main"))
+        self.assertEqual(self.decision(f"cd {other.name} && cd {self.repo} && git push", branch="main"), "deny")
+        self.assertEqual(self.decision(f"cd {other.name} && git push origin main", branch="main"), "deny")
+
     def test_allows_feature_branch_push_and_opening_prs(self):
         self.assertIsNone(self.decision("git push -u origin HEAD", branch="feat/x"))
         self.assertIsNone(self.decision("git push origin feat/x", branch="feat/x"))
         self.assertIsNone(self.decision("gh pr create --draft --title x --body y", branch="feat/x"))
         self.assertIsNone(self.decision("gh pr view 42 && gh pr checks 42", branch="feat/x"))
+
+    def test_ignores_heredoc_text_but_not_quoted_commands(self):
+        # Seen in a real session: a PR body quoting a push and saying "targets main".
+        body = "cat > b.md <<'EOF'\nSo `cd x && git push -u origin HEAD` was denied. A push that really targets main is denied.\nEOF\n"
+        self.assertIsNone(self.decision(body + "git push -q", branch="feat/x"))
+        self.assertEqual(self.decision(body + "git push origin main", branch="feat/x"), "deny")
+        self.assertEqual(self.decision('bash -c "git push origin main"', branch="feat/x"), "deny")
 
 
 class HeavyCommands(unittest.TestCase):
@@ -160,6 +177,17 @@ class HeavyCommands(unittest.TestCase):
         self.assertIsNone(self.decision("cd ros && /x/bin/shhtack-run npx nx test ros"))
         self.assertIsNone(self.decision("npx nx show projects && git status"))
         self.assertIsNone(self.decision("pytest --version"))
+
+    def test_allows_the_wrapper_behind_a_variable(self):
+        # Seen in a real session: the wrapper's path in a variable, then used by name.
+        self.assertIsNone(self.decision("W=/x/bin/shhtack-run; $W docker run --rm img python3 -m pytest /t"))
+        self.assertIsNone(self.decision("W=/x/bin/shhtack-run && cd sim && ${W} docker build -t img ."))
+        self.assertIsNone(self.decision('RUN="$HOME/s/bin/shhtack-run"; $RUN npx nx test ros'))
+
+    def test_other_variables_do_not_count_as_the_wrapper(self):
+        self.assertEqual(self.decision("D=docker; $D run --rm img python3 -m pytest /t"), "deny")
+        self.assertEqual(self.decision("$W docker run --rm img python3 -m pytest /t"), "deny")
+        self.assertEqual(self.decision("W=/x/bin/shhtack-run; $V npx nx test ros && docker build ."), "deny")
 
     def test_ignores_commit_message_text(self):
         self.assertIsNone(self.decision("git commit -F - <<'EOF'\nmake the build pass\nEOF"))
