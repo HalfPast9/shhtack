@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Status line for the claude-alt launchers:
+# Claude Code status line (shhtack). Set it up with /shhtack:statusline.
 #   badge · model · folder │ context bar % tokens │ 5h limit % ↻ reset
 #   legend: each context category, coloured like /context, with its tokens
-# Badge text/colour come from CLAUDE_ALT_LABEL / CLAUDE_ALT_COLOR (ANSI bg code), set by _claude_alt;
-# plain `claude` (no vars) gets an orange CLAUDE badge.
+# Badge text/colour: SHHTACK_STATUSLINE_LABEL / SHHTACK_STATUSLINE_COLOR (an SGR background code,
+# such as 48;5;25 or 48;2;R;G;B). CLAUDE_ALT_LABEL / CLAUDE_ALT_COLOR are read as fallbacks.
+# With neither set, the badge is an orange CLAUDE.
 # "setup" = the session's first request (system prompt, tools, MCP, memory), read once from the
 # transcript and cached; the status line input has no per-category breakdown like /context.
 input=$(cat)
@@ -39,7 +40,8 @@ fi
 cdir="${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline"; mkdir -p "$cdir"
 bfile="$cdir/ctx-$(printf '%s' "$dir" | md5sum | cut -c1-12)"
 if [ ! -s "$bfile" ] || [ -n "$(find "$bfile" -mmin +360 2>/dev/null)" ]; then
-  ( flock -n 9 || exit 0; "$HOME/.config/claude-alt/context-breakdown.sh" "${dir:-$HOME}" "$bfile" ) 9>"$bfile.lock" >/dev/null 2>&1 &
+  here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+  ( flock -n 9 || exit 0; "$here/context-breakdown.sh" "${dir:-$HOME}" "$bfile" ) 9>"$bfile.lock" >/dev/null 2>&1 &
   disown 2>/dev/null
 fi
 { read -r c_sys c_tools c_mcp c_mcpi c_agents c_mem c_skills c_buf < "$bfile"; } 2>/dev/null
@@ -86,6 +88,7 @@ if [ -n "$h5" ]; then
 fi
 
 printf '\033[1;97;%sm %s \033[0m \033[1m%s\033[0m  \033[2m%s\033[0m %s│%s %s%s' \
-  "${CLAUDE_ALT_COLOR:-48;2;204;120;92}" "${CLAUDE_ALT_LABEL:-CLAUDE}" "$model" "${dir/#$HOME/\~}" \
+  "${SHHTACK_STATUSLINE_COLOR:-${CLAUDE_ALT_COLOR:-48;2;204;120;92}}" \
+  "${SHHTACK_STATUSLINE_LABEL:-${CLAUDE_ALT_LABEL:-CLAUDE}}" "$model" "${dir/#$HOME/\~}" \
   "$DIM" "$R" "$ctx" "$limits"
 printf '\n%s' "${legend%  }"
