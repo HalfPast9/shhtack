@@ -13,7 +13,10 @@ use serde_json::Value;
 
 use crate::{out, shell};
 
-const ENV_PREFIX: &str = r"^\s*(?:\(\s*)?(?:(?:env\s+)?[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:time\s+|nice\s+(?:-n\s*-?\d+\s+)?|timeout\s+\S+\s+)*";
+/// What can stand before the command's name: `(`, `{`, `!`, the keywords that open a branch or loop
+/// body, variable assignments, `time`, `nice`, `timeout`, `xargs` and its flags, and `$VAR` (the wrapper
+/// when VAR holds its path, else skipped).
+const PREFIX: &str = r"^\s*(?:\(\s*|(?:[{!]|do|then|else|elif|if|while|until|time)\s+|(?:env\s+)?[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nice\s+(?:-n\s*-?\d+\s+)?|timeout\s+\S+\s+|xargs\s+(?:-[0-9A-Za-z]*[adEILnPs]\s+\S+\s+|-\S+\s+)*|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\s+)*";
 const HEAVY: &str = r"(
     (npx\s+|pnpm\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
   | pnpm\s+(install|i|add|build|test|run|dlx|-r|--recursive|--filter)\b
@@ -39,7 +42,11 @@ const LIGHT: &str = r"\s--(version|help)\b|\s-h\s*$";
 /// command. Python ends this with the lookahead `(?=\s|;|&|$)`; consuming that character instead finds
 /// the same names, since no name can start with it.
 const WRAPPER_VAR: &str = r#"\b([A-Za-z_][A-Za-z0-9_]*)=["']?\S*shhtack-run["']?(?:\s|;|&|$)"#;
-const VAR_USE: &str = r"^\s*(?:\(\s*)?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\s";
+const VAR: &str = r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?";
+/// `"$W"` and `"${W}"`: one variable in double quotes, the same command word as `$W`.
+const QUOTED_VAR: &str = r#""\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?""#;
+/// `bash -c '<N>'` once `shell::number_quotes` has run: N numbers the command string.
+const SHELL_C: &str = r"(?:\S*/)?(?:ba|z)?sh\s+(?:-\S+\s+)*-[A-Za-z]*c[A-Za-z]*\s+'(\d+)'";
 
 /// Compile a pattern written in Python's re syntax, with Python's `\s` (Rust's plus \x1c-\x1f).
 fn py_regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
@@ -57,25 +64,43 @@ fn py_strip(text: &str) -> &str {
 /// The first segment of `command` that is heavy work not run through the wrapper, stripped.
 fn unwrapped_heavy(command: &str) -> Option<String> {
     static WRAPPER_VAR_RE: OnceLock<Regex> = OnceLock::new();
-    static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
-    static VAR_USE_RE: OnceLock<Regex> = OnceLock::new();
-    static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
-    static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
+    static NUMBERED_RE: OnceLock<Regex> = OnceLock::new();
 
     let wrappers: HashSet<&str> = py_regex(&WRAPPER_VAR_RE, WRAPPER_VAR)
         .captures_iter(command)
         .map(|c| c.get(1).expect("group 1").as_str())
         .collect();
-    // Text inside heredocs and quotes (commit messages, PR bodies) is data, not commands.
-    let command = shell::strip_quotes(&shell::strip_heredocs(command));
-    let heavy = py_regex(&HEAVY_RE, &format!("(?x){ENV_PREFIX}{HEAVY}"));
+    let segment = first_unwrapped(command, &wrappers)?;
+    Some(py_regex(&NUMBERED_RE, r"'\d+'").replace_all(&segment, "''").into_owned())
+}
+
+/// The first segment of `command`, or of a `bash -c` command string in it, that is heavy work not run
+/// through the wrapper. `wrappers` are the variables that hold the wrapper's path.
+fn first_unwrapped(command: &str, wrappers: &HashSet<&str>) -> Option<String> {
+    static QUOTED_VAR_RE: OnceLock<Regex> = OnceLock::new();
+    static PREFIX_RE: OnceLock<Regex> = OnceLock::new();
+    static VAR_RE: OnceLock<Regex> = OnceLock::new();
+    static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
+    static SHELL_C_RE: OnceLock<Regex> = OnceLock::new();
+    static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
+    static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
+
+    let command = shell::strip_heredocs(command);
+    let command = py_regex(&QUOTED_VAR_RE, QUOTED_VAR).replace_all(&command, "$${${1}}");
+    // Text inside heredocs and quotes (commit messages, PR bodies) is data, not commands, except the
+    // command string of `bash -c`.
+    let (command, quoted) = shell::number_quotes(&command);
+    let heavy = py_regex(&HEAVY_RE, &format!("(?x){PREFIX}{HEAVY}"));
     for segment in shell::segments(&command) {
-        if segment.contains("shhtack-run") || py_regex(&LIGHT_RE, LIGHT).is_match(segment) {
+        let prefix = py_regex(&PREFIX_RE, PREFIX).find(segment).map_or("", |m| m.as_str());
+        let wrapped = segment.contains("shhtack-run")
+            || py_regex(&VAR_RE, VAR).captures_iter(prefix).any(|c| wrappers.contains(&c[1]));
+        if wrapped || py_regex(&LIGHT_RE, LIGHT).is_match(segment) {
             continue;
         }
-        if let Some(var) = py_regex(&VAR_USE_RE, VAR_USE).captures(segment) {
-            if wrappers.contains(&var[1]) {
-                continue;
+        if let Some(c) = py_regex(&SHELL_C_RE, &format!("{PREFIX}{SHELL_C}")).captures(segment) {
+            if let Some(found) = first_unwrapped(&quoted[c[1].parse::<usize>().expect("a number")], wrappers) {
+                return Some(found);
             }
         }
         if heavy.is_match(segment) || py_regex(&ANYWHERE_RE, ANYWHERE).is_match(segment) {

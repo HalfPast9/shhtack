@@ -9,16 +9,28 @@ fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 }
 
 /// Split on `&&`, `||`, `;`, `|` and newlines, the way the guards read a command: each piece is one
-/// simple command. Not a shell parser: quotes aren't respected, so strip them first when that matters.
+/// simple command. Not a shell parser: quotes aren't respected, so number them first (`number_quotes`) when that matters.
 pub fn segments(command: &str) -> Vec<&str> {
     static SEGMENT: OnceLock<Regex> = OnceLock::new();
     re(&SEGMENT, r"&&|\|\||;|\||\n").split(command).collect()
 }
 
-/// Replace every quoted string ('...' or "..." with backslash escapes) with `''`.
-pub fn strip_quotes(command: &str) -> String {
+/// Replace the Nth quoted string ('...' or "..." with backslash escapes) with `'N'`, and return its
+/// text, unquoted the way the shell would, as the Nth item of the list.
+pub fn number_quotes(command: &str) -> (String, Vec<String>) {
     static QUOTED: OnceLock<Regex> = OnceLock::new();
-    re(&QUOTED, r#"(?s)'[^']*'|"(?:[^"\\]|\\.)*""#).replace_all(command, "''").into_owned()
+    static ESCAPE: OnceLock<Regex> = OnceLock::new();
+    let mut texts = Vec::new();
+    let stripped = re(&QUOTED, r#"(?s)'[^']*'|"(?:[^"\\]|\\.)*""#).replace_all(command, |caps: &regex::Captures| {
+        let inner = &caps[0][1..caps[0].len() - 1];
+        texts.push(if caps[0].starts_with('"') {
+            re(&ESCAPE, r#"\\([\\"$`])"#).replace_all(inner, "$1").into_owned()
+        } else {
+            inner.to_string()
+        });
+        format!("'{}'", texts.len() - 1)
+    });
+    (stripped.into_owned(), texts)
 }
 
 /// Remove heredocs: from `<<WORD` (or `<<-WORD`, `<<'WORD'`, `<<"WORD"`) through the line where WORD
@@ -165,8 +177,10 @@ mod tests {
     }
 
     #[test]
-    fn strips_quoted_strings() {
-        assert_eq!(strip_quotes(r#"git commit -m "fix \"x\"" && echo 'a b'"#), "git commit -m '' && echo ''");
+    fn numbers_quoted_strings() {
+        let (stripped, texts) = number_quotes(r#"git commit -m "fix \"x\" \$y" && echo 'a "b"'"#);
+        assert_eq!(stripped, "git commit -m '0' && echo '1'");
+        assert_eq!(texts, vec![r#"fix "x" $y"#, r#"a "b""#]);
     }
 
     #[test]
