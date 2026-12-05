@@ -124,6 +124,8 @@ class SessionStart(unittest.TestCase):
             self.assertIn(f"source: {source}", out["additionalContext"])
             self.assertIn("## The loop", out["additionalContext"])
             self.assertIn("bin/shhtack-run", out["additionalContext"])
+            self.assertIn("skills/shhri-mode/playbooks", out["additionalContext"])
+            self.assertTrue((Path(__file__).resolve().parent.parent / "skills/shhri-mode/playbooks/sim-verification.md").exists())
             self.assertNotIn("disable-model-invocation", out["additionalContext"])
 
 

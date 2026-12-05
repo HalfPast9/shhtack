@@ -43,6 +43,12 @@ The session-start context gives the path to `poteto-mode`. If it is missing, tak
 
 "new task", or a new open question, returns to Talk.
 
+## Playbooks
+
+shhtack adds playbooks for work pstack's don't cover. Match the task to one before pstack's, open it from the playbooks directory the session-start context names (`skills/shhri-mode/playbooks/` in shhtack), and copy its steps into the todo list, as poteto-mode does with its own:
+
+- **Sim verification** (`playbooks/sim-verification.md`): a change to firmware, ROS, the estimator, the simulator or a link protocol, or any claim about how the robot behaves.
+
 ## Standard first
 
 When a task produces a deliverable or makes a quality claim ("comprehensive", "production-ready", "strong", "for judges"), follow the standard-first skill (`../standard-first/SKILL.md` from this file) during Talk. The proposal carries its Standard block.
