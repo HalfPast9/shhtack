@@ -23,7 +23,7 @@ if ! command -v systemd-run >/dev/null 2>&1 || ! systemctl --user show-environme
 fi
 
 total_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
-cores=$(nproc)
+cores=$(nproc --all)   # the machine's, not the caller's: nproc alone counts our cgroup's CPU quota
 unit="$HOME/.config/systemd/user/$SLICE"
 want="# Caps all agent work (shhtack bin/shhtack-run). Delete to remove.
 [Slice]
