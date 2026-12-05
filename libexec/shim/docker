@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# First on PATH inside shhtack-run, so a script's own `docker run` (simulator/run.sh, a Makefile)
+# lands in the capped slice too: dockerd starts containers, not the caller, so the caller's cgroup
+# doesn't carry over. Adds --cgroup-parent to run/create unless one is given; passes all else through.
+real=${SHHTACK_REAL_DOCKER:?shhtack shim: SHHTACK_REAL_DOCKER unset; run through shhtack-run}
+slice=${SHHTACK_SLICE:-shhtack-work.slice}
+args=("$@")
+i=0
+# Skip global options to find the subcommand; these take a value as the next word.
+while [ "$i" -lt "${#args[@]}" ]; do
+  case "${args[$i]}" in
+    --context|-c|--host|-H|--config|--log-level|-l|--tlscacert|--tlscert|--tlskey) i=$((i + 2)) ;;
+    -*) i=$((i + 1)) ;;
+    *) break ;;
+  esac
+done
+sub=${args[$i]:-}; at=$((i + 1))
+if [ "$sub" = container ]; then sub=${args[$at]:-}; at=$((at + 1)); fi
+case "$sub" in
+  run|create)
+    case " ${args[*]} " in
+      *" --cgroup-parent"*) ;;
+      *) args=("${args[@]:0:$at}" "--cgroup-parent=$slice" "${args[@]:$at}") ;;
+    esac ;;
+esac
+exec "$real" "${args[@]}"

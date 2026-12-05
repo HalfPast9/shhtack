@@ -5,7 +5,8 @@
 #   shhtack-run <command...>
 #
 # The cap: shhtack-work.slice gets 85% of RAM and CPU (MemoryHigh 80%). A job that outgrows it is
-# killed (exit 137), not the laptop. Docker containers join the slice via --cgroup-parent.
+# killed (exit 137), not the laptop. Docker containers join the slice via --cgroup-parent, added by
+# libexec/shim/docker to every docker run/create the command makes, even from inside a script.
 # Admission: before starting, wait until the slice holds < 70% of RAM, MemAvailable > 15% of RAM,
 # 1-min load < 85% of cores, and 10 s have passed since the last admission. SHHTACK_NOWAIT=1 skips it.
 # Without a systemd user manager (macOS, containers) it only nices the command.
@@ -56,9 +57,14 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
   exec 9>&-
 fi
 
-# Containers run under dockerd, not this process, so put them in the slice explicitly.
-if [ "${1:-}" = docker ] && { [ "${2:-}" = run ] || [ "${2:-}" = create ]; }; then
-  set -- docker "$2" --cgroup-parent="$SLICE" "${@:3}"
+# Containers run under dockerd, not this process, so the command's cgroup doesn't carry over. A
+# docker shim first on PATH adds --cgroup-parent to every `docker run|create` the command makes,
+# including ones inside scripts it calls.
+if real=$(command -v docker); then
+  shim="$(cd "$(dirname "$(readlink -f "$0")")/../libexec/shim" && pwd)"
+  if [ "$real" != "$shim/docker" ]; then
+    export SHHTACK_REAL_DOCKER="$real" SHHTACK_SLICE="$SLICE" PATH="$shim:$PATH"
+  fi
 fi
 
 exec systemd-run --user --slice="$SLICE" --scope --quiet nice -n 10 "$@"

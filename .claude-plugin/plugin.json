@@ -1,6 +1,6 @@
 {
   "name": "shhtack",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Shri's agent stack: a thin layer over pstack's poteto-mode. Talk, then go, then keep going; standard-first research; recurring rules enforced by hooks.",
   "author": {
     "name": "Shrikar Vempati",
