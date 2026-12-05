@@ -1,6 +1,10 @@
-"""PreToolUse(Bash): agents never merge. Deny merging a PR, auto-merge, approving or dismissing reviews, and pushing to main.
+"""PreToolUse(Bash): agents never merge on their own.
 
-Ported from the "Agents never merge" rule in SEAN's AGENTS.md. Opening and updating PRs stays allowed.
+`gh pr merge` goes through only when Shri's latest message in the chat asks for a merge. If that message
+names PR numbers, the command must name one of them. Approving or dismissing reviews, merging through
+`gh api`, `--admin`, and pushing to main stay blocked even when asked.
+
+Started from the "Agents never merge" rule in SEAN's AGENTS.md. Opening and updating PRs stays allowed.
 """
 import json
 import re
@@ -10,8 +14,13 @@ import sys
 
 PROTECTED = ("main", "master")
 SEGMENT = re.compile(r"&&|\|\||;|\||\n")
+PR_MERGE = re.compile(r"\bgh\s+pr\s+merge\b(?P<args>[^;&|\n]*)")
+ASKS_MERGE = re.compile(r"\bmerge\b", re.IGNORECASE)
+NEGATED = re.compile(r"\b(don'?t|dont|do not|never|not|no|stop|without|hold off( on)?)\b[\w\s']{0,20}?\bmerge\b", re.IGNORECASE)
+PR_NUMBER = re.compile(r"(?:#|\bpr\s*#?\s*|/pull/)(\d+)", re.IGNORECASE)
+# Harness and subagent text arrives as user entries too; none of it is Shri asking.
+INJECTED = re.compile(r"\A\s*(<(agent-message|task-notification|system-reminder|command-|local-command)|Another Claude session sent a message|This session is being continued)", re.IGNORECASE)
 RULES = [
-    (re.compile(r"\bgh\s+pr\s+merge\b"), "merging a PR (or enabling auto-merge)"),
     (re.compile(r"\bgh\s+pr\s+review\b.*(--approve|\s-a\b)"), "approving a PR"),
     (re.compile(r"\bgh\s+api\b.*(/merge\b|/dismissals\b|enablePullRequestAutoMerge|mergePullRequest)"), "merging or dismissing a review through the API"),
 ]
@@ -43,7 +52,56 @@ def pushes_to_protected(segment, cwd):
     return False
 
 
-def violation(command, cwd):
+def last_human_prompt(transcript_path):
+    """Return the text of the most recent message Shri typed, or None."""
+    try:
+        lines = open(transcript_path, encoding="utf-8").read().splitlines()
+    except (OSError, TypeError):
+        return None
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        attachment = entry.get("attachment") or {}
+        if entry.get("type") == "attachment" and attachment.get("type") == "queued_command":
+            # A message Shri sent while the agent was mid-turn.
+            if (attachment.get("origin") or {}).get("kind") == "human" and isinstance(attachment.get("prompt"), str):
+                return attachment["prompt"]
+            continue
+        if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isCompactSummary"):
+            continue
+        content = entry.get("message", {}).get("content")
+        if isinstance(content, list):
+            if any(isinstance(part, dict) and part.get("type") == "tool_result" for part in content):
+                continue
+            content = " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+        if not isinstance(content, str) or INJECTED.match(content):
+            continue
+        return content
+    return None
+
+
+def merge_problem(args, transcript_path):
+    """None if Shri's latest message asks for this merge, else why not."""
+    if "--admin" in args:
+        return "merging with --admin (it skips branch protection)"
+    prompt = last_human_prompt(transcript_path)
+    if not prompt or not ASKS_MERGE.search(prompt) or NEGATED.search(prompt):
+        return "merging a PR without Shri asking for it in his latest message"
+    asked = set(PR_NUMBER.findall(prompt))
+    if asked:
+        target = set(re.findall(r"(?:/pull/|\s)(\d+)\b", args))
+        if not target & asked:
+            return f"merging a PR other than the one(s) Shri named (#{', #'.join(sorted(asked))})"
+    return None
+
+
+def violation(command, cwd, transcript_path=None):
+    for match in PR_MERGE.finditer(command):
+        problem = merge_problem(match.group("args"), transcript_path)
+        if problem:
+            return problem
     for pattern, what in RULES:
         if pattern.search(command):
             return what
@@ -55,12 +113,14 @@ def violation(command, cwd):
 def main():
     event = json.load(sys.stdin)
     command = event.get("tool_input", {}).get("command", "")
-    what = violation(command, event.get("cwd", "."))
+    what = violation(command, event.get("cwd", "."), event.get("transcript_path"))
     if not what:
         return
     reason = (
-        f"shhtack: agents never merge, so {what} is blocked, even when someone asks for it. "
-        "A human owner merges after reviewing. Opening and updating PRs and pushing feature branches are fine."
+        f"shhtack: agents never merge on their own, so {what} is blocked. A PR merge goes through only "
+        "when Shri's latest message asks for it. Approving, dismissing reviews, API merges and pushing to main "
+        "stay blocked even then. To ask him, give the PR link, title, description and substantive comments. "
+        "Opening and updating PRs and pushing feature branches are fine."
     )
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
 
