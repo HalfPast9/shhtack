@@ -18,7 +18,7 @@ pub fn segments(command: &str) -> Vec<&str> {
 /// Replace every quoted string ('...' or "..." with backslash escapes) with `''`.
 pub fn strip_quotes(command: &str) -> String {
     static QUOTED: OnceLock<Regex> = OnceLock::new();
-    re(&QUOTED, r#"'[^']*'|"(?:[^"\\]|\\.)*""#).replace_all(command, "''").into_owned()
+    re(&QUOTED, r#"(?s)'[^']*'|"(?:[^"\\]|\\.)*""#).replace_all(command, "''").into_owned()
 }
 
 /// Remove heredocs: from `<<WORD` (or `<<-WORD`, `<<'WORD'`, `<<"WORD"`) through the line where WORD
