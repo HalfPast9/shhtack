@@ -9,7 +9,8 @@ fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 }
 
 /// Split on `&&`, `||`, `;`, `|` and newlines, the way the guards read a command: each piece is one
-/// simple command. Not a shell parser: quotes aren't respected, so number them first (`number_quotes`) when that matters.
+/// simple command. Not a shell parser: quotes aren't respected, so number them first (`number_quotes`)
+/// when that matters.
 pub fn segments(command: &str) -> Vec<&str> {
     static SEGMENT: OnceLock<Regex> = OnceLock::new();
     re(&SEGMENT, r"&&|\|\||;|\||\n").split(command).collect()
