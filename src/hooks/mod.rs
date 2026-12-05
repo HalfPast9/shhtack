@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use crate::out;
 
+pub mod after_search;
 pub mod heavy_commands;
 pub mod no_attribution;
 pub mod no_merge;
@@ -19,6 +20,7 @@ pub fn run(name: &str, event: &Value) -> Option<Value> {
         "no_attribution" => no_attribution::run(event),
         "no_merge" => no_merge::run(event),
         "heavy_commands" => heavy_commands::run(event),
+        "after_search" => after_search::run(event),
         other => panic!("no hook named {other:?}"),
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "shhtack-hooks"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "MIT"
 description = "shhtack's Claude Code hooks: load shhri-mode, nudge pstack skills, guard attribution, merges and heavy commands"

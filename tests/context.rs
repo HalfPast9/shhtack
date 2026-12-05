@@ -229,3 +229,15 @@ fn data_files_keep_the_python_format() {
          \"b\": {\"last\": 1000300, \"prompts\": 2, \"nudged\": [\"acted before go\"]}}"
     );
 }
+
+// --- PostToolUse (WebSearch) --------------------------------------------------------------------
+
+#[test]
+fn after_search_reminds_that_results_are_not_sources() {
+    let event = json!({"hook_event_name": "PostToolUse", "tool_name": "WebSearch", "tool_input": {"query": "orin nx weight"}});
+    let out = run_hook("after_search", &event, &[]).expect("after_search prints context");
+    assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+    let text = context(&out);
+    assert!(text.contains("not sources"), "{text}");
+    assert!(text.contains("open the page"), "{text}");
+}
