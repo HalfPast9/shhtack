@@ -17,22 +17,26 @@ Needs pstack first:
 /plugin install shhtack@shhtack
 ```
 
+The hooks are one Rust binary. Install [Rust](https://rustup.rs) (cargo) first: the first hook after an install or update builds it under the resource cap (about 10 seconds on a recent laptop), and later ones run it directly. If it can't be built, the guards block Bash commands and say why, rather than letting them through unchecked.
+
 ## What runs
+
+Each hook is a module in `src/hooks/`, run as `bin/shhtack-hook <hook>`.
 
 | Hook | Event | Does |
 |---|---|---|
-| `session_start.py` | SessionStart (startup, resume, clear, compact) | Puts `shhri-mode` in context, so it survives compaction without being typed |
-| `prompt_nudges.py` | UserPromptSubmit | Suggests `/pstack:correct` when the same correction comes up twice in a repo, `/pstack:ketchup` after 3h away, `/pstack:recall` when a new chat picks up old work |
-| `no_attribution.py` | PreToolUse (Bash) | Denies `git commit` and `gh pr create/edit/comment` whose text carries a Claude attribution line |
-| `no_merge.py` | PreToolUse (Bash) | Agents never merge on their own: `gh pr merge` (and auto-merge) goes through only when the user's latest message in the chat asks for it, and only for the PR numbers it names. Approving a PR, merging or dismissing through `gh api`, `--admin`, and pushing to main are always denied. Pushing feature branches and opening PRs stay allowed. Started from SEAN's AGENTS.md |
-| `heavy_commands.py` | PreToolUse (Bash) | Builds, tests, installs, sims and docker must run through `bin/shhtack-run`, which caps all agent work in one systemd slice (85% of RAM and CPU; a docker shim puts every container it starts in the slice too, even from inside a script) and waits for room before starting. Generalized from the hackathon's resources-first rule |
+| `session_start` | SessionStart (startup, resume, clear, compact) | Puts `shhri-mode` in context, so it survives compaction without being typed |
+| `prompt_nudges` | UserPromptSubmit | Suggests `/pstack:correct` when the same correction comes up twice in a repo, `/pstack:ketchup` after 3h away, `/pstack:recall` when a new chat picks up old work |
+| `no_attribution` | PreToolUse (Bash) | Denies `git commit` and `gh pr create/edit/comment` whose text carries a Claude attribution line |
+| `no_merge` | PreToolUse (Bash) | Agents never merge on their own: `gh pr merge` (and auto-merge) goes through only when the user's latest message in the chat asks for it, and only for the PR numbers it names. Approving a PR, merging or dismissing through `gh api`, `--admin`, and pushing to main are always denied. Pushing feature branches and opening PRs stay allowed. Started from SEAN's AGENTS.md |
+| `heavy_commands` | PreToolUse (Bash) | Builds, tests, installs, sims and docker must run through `bin/shhtack-run`, which caps all agent work in one systemd slice (85% of RAM and CPU; a docker shim puts every container it starts in the slice too, even from inside a script) and waits for room before starting. Generalized from the hackathon's resources-first rule |
 
 Nudges are suggestions the agent mentions. Nothing runs a skill on its own. The correction log lives in the plugin data directory (`corrections.jsonl`), so the phrase lists can be tuned from real prompts.
 
 ## Tests
 
 ```
-python3 -m unittest discover -s tests
+bin/shhtack-run cargo test
 ```
 
 ## License

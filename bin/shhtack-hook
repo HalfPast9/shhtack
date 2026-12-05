@@ -1,0 +1,49 @@
+#!/bin/sh
+# Run one of shhtack's hooks from the Rust binary, building it first when it's missing or older than
+# its sources (once per plugin version: Claude Code installs a plugin as plain files, with no build step).
+#
+#   shhtack-hook <hook>     hook event JSON on stdin, hook output on stdout
+#
+# The build runs under the resource cap (bin/shhtack-run) and a lock, so hooks that fire together wait
+# for one build. If there's no binary after that, the guards deny (fail closed) and the others say so.
+#
+# A plugin installed from a marketplace copy never changes (an update is a new directory), so an existing
+# binary is current and the hot path is one test and an exec. A git checkout can be the live plugin (a
+# "directory" marketplace runs hooks in place), so there the binary is rebuilt when any source is newer.
+set -u
+case "$0" in
+  /*/bin/shhtack-hook) root=${0%/bin/shhtack-hook} ;;   # no subshells on the hot path
+  *) root=$(cd "$(dirname "$0")/.." && pwd) ;;
+esac
+name=${1:-}
+target=${CARGO_TARGET_DIR:-$root/target}
+bin=$target/release/shhtack-hooks
+
+stale() {
+  [ ! -x "$bin" ] && return 0
+  [ -e "$root/.git" ] || return 1
+  [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -newer "$bin" 2>/dev/null | head -1)" ]
+}
+
+stale || exec "$bin" "$name"
+
+(
+  flock 9
+  if stale; then
+    SHHTACK_NOWAIT=1 CARGO_TARGET_DIR=$target "$root/bin/shhtack-run" \
+      cargo build --release --locked --quiet --manifest-path "$root/Cargo.toml" > "$root/build.log" 2>&1
+  fi
+) 9> "$root/.build.lock"
+
+[ -x "$bin" ] && ! stale && exec "$bin" "$name"
+
+why="the hook binary couldn't be built (log: $root/build.log; needs cargo). Build it with: cargo build --release --manifest-path $root/Cargo.toml"
+case "$name" in
+  no_attribution|no_merge|heavy_commands)
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"shhtack: %s. Guards fail closed, so this command is blocked until then."}}\n' "$why"
+    ;;
+  session_start)
+    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"shhtack: shhri-mode did not load: %s. Tell Shri."}}\n' "$why"
+    ;;
+esac
+exit 0

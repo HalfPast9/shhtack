@@ -1,0 +1,231 @@
+//! The context hooks (session_start, prompt_nudges) run the way Claude Code runs them: JSON on stdin,
+//! JSON (or nothing) on stdout. Ports tests/test_hooks.py's SessionStart and PromptNudges.
+
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const BIN: &str = env!("CARGO_BIN_EXE_shhtack-hooks");
+const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+
+/// A fresh directory under the system temp dir, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> TempDir {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("shhtack-context-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+        let path = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        TempDir(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_bin(bin: &Path, hook: &str, event: &Value, env: &[(&str, &Path)], unset: &[&str]) -> Option<Value> {
+    let mut cmd = Command::new(bin);
+    cmd.arg(hook).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for key in unset {
+        cmd.env_remove(key);
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    // A binary just copied by this test can be "text file busy" for a moment: a parallel test's fork can
+    // still hold the copy's write descriptor. Retry briefly instead of failing at random.
+    let mut tries = 0;
+    let mut child = loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => break other.unwrap(),
+        }
+    };
+    child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{hook} failed: {}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    (!stdout.trim().is_empty()).then(|| serde_json::from_str(&stdout).unwrap())
+}
+
+fn run_hook(hook: &str, event: &Value, env: &[(&str, &Path)]) -> Option<Value> {
+    run_bin(Path::new(BIN), hook, event, &[&[("CLAUDE_PLUGIN_ROOT", Path::new(ROOT))], env].concat(), &[])
+}
+
+fn context(out: &Value) -> &str {
+    out["hookSpecificOutput"]["additionalContext"].as_str().unwrap()
+}
+
+// --- SessionStart -------------------------------------------------------------------------------
+
+#[test]
+fn session_start_loads_mode_for_every_source() {
+    for source in ["startup", "resume", "clear", "compact"] {
+        let out = run_hook("session_start", &json!({"source": source}), &[]).unwrap();
+        let out = &out["hookSpecificOutput"];
+        assert_eq!(out["hookEventName"], "SessionStart");
+        let text = out["additionalContext"].as_str().unwrap();
+        assert!(text.contains(&format!("source: {source}")));
+        assert!(text.contains("## The loop"));
+        assert!(text.contains("bin/shhtack-run"));
+        assert!(text.contains("skills/shhri-mode/playbooks"));
+        assert!(Path::new(ROOT).join("skills/shhri-mode/playbooks/sim-verification.md").exists());
+        assert!(!text.contains("disable-model-invocation"));
+    }
+}
+
+#[test]
+fn session_start_names_poteto_mode_from_installed_plugins() {
+    let home = TempDir::new();
+    let install = home.0.join("pstack");
+    fs::create_dir_all(install.join("skills/poteto-mode")).unwrap();
+    fs::write(install.join("skills/poteto-mode/SKILL.md"), "x").unwrap();
+    fs::create_dir_all(home.0.join(".claude/plugins")).unwrap();
+    let installed = json!({"plugins": {"pstack@cursor-plugins": [{"installPath": format!("{}/", install.display())}]}});
+    fs::write(home.0.join(".claude/plugins/installed_plugins.json"), installed.to_string()).unwrap();
+    let out = run_hook("session_start", &json!({}), &[("HOME", &home.0)]).unwrap();
+    let want = format!("pstack poteto-mode: {}/skills/poteto-mode/SKILL.md\n", install.display());
+    assert!(context(&out).contains(&want), "{}", context(&out));
+    assert!(context(&out).contains("source: startup"));
+
+    fs::remove_file(install.join("skills/poteto-mode/SKILL.md")).unwrap();
+    let out = run_hook("session_start", &json!({}), &[("HOME", &home.0)]).unwrap();
+    assert!(context(&out).contains("pstack poteto-mode: not installed\n"));
+}
+
+#[test]
+fn session_start_finds_the_plugin_root_from_the_executable() {
+    let plugin = TempDir::new();
+    fs::create_dir_all(plugin.0.join(".claude-plugin")).unwrap();
+    fs::write(plugin.0.join(".claude-plugin/plugin.json"), "{}").unwrap();
+    fs::create_dir_all(plugin.0.join("skills/shhri-mode")).unwrap();
+    fs::write(plugin.0.join("skills/shhri-mode/SKILL.md"), "---\nname: x\n---\n# mode\n").unwrap();
+    fs::create_dir_all(plugin.0.join("target/release")).unwrap();
+    let bin = plugin.0.join("target/release/shhtack-hooks");
+    fs::copy(BIN, &bin).unwrap();
+    let out = run_bin(&bin, "session_start", &json!({"source": "resume"}), &[], &["CLAUDE_PLUGIN_ROOT"]).unwrap();
+    let root = fs::canonicalize(&plugin.0).unwrap();
+    assert!(context(&out).contains(&format!("{}/bin/shhtack-run\n", root.display())));
+    assert!(context(&out).ends_with("/skills/shhri-mode/playbooks\n# mode\n"));
+}
+
+// --- PromptNudges -------------------------------------------------------------------------------
+
+struct Nudges {
+    tmp: TempDir,
+    repo: PathBuf,
+}
+
+impl Nudges {
+    fn new() -> Nudges {
+        let tmp = TempDir::new();
+        let repo = tmp.0.join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        Nudges { tmp, repo }
+    }
+
+    fn prompt_at(&self, text: &str, session: &str, now: i64) -> String {
+        let event = json!({"session_id": session, "prompt": text, "cwd": self.repo.to_str().unwrap(), "now": now});
+        run_hook("prompt_nudges", &event, &[("CLAUDE_PLUGIN_DATA", &self.tmp.0)]).map_or(String::new(), |out| context(&out).to_string())
+    }
+
+    fn prompt(&self, text: &str) -> String {
+        self.prompt_at(text, "s1", 1_000_000)
+    }
+
+    fn log(&self) -> PathBuf {
+        self.tmp.0.join("corrections.jsonl")
+    }
+}
+
+#[test]
+fn repeated_correction_nudges_correct_once() {
+    let t = Nudges::new();
+    t.prompt_at("fix the estimator test", "a", 1_000_000);
+    assert_eq!(t.prompt_at("why are u changing the site? no one said to", "a", 1_000_100), "");
+    t.prompt_at("look at the CAN driver", "b", 1_100_000);
+    let nudge = t.prompt_at("dont make a single change, only read rn", "b", 1_100_100);
+    assert!(nudge.contains("/pstack:correct"));
+    assert!(nudge.contains("acted before go"));
+    assert_eq!(t.prompt_at("i didnt say go", "b", 1_100_200), "");
+}
+
+#[test]
+fn subagent_handbacks_are_not_corrections() {
+    let t = Nudges::new();
+    let handback = "<agent-message from=\"a090946bd92abba6e\">\n[Subagent hand-back] dont make changes, no one said to";
+    t.prompt_at("mine the transcripts", "a", 1_000_000);
+    t.prompt_at(handback, "a", 1_000_100);
+    t.prompt_at("look at slice C", "b", 1_100_000);
+    assert_eq!(t.prompt_at(handback, "b", 1_100_100), "");
+    assert!(!t.log().exists());
+}
+
+#[test]
+fn first_prompt_of_a_chat_is_never_a_correction() {
+    let t = Nudges::new();
+    t.prompt_at("dont change anything yet, wanna talk", "a", 1_000_000);
+    t.prompt_at("dont change anything yet, wanna talk", "b", 1_000_000);
+    assert!(!t.log().exists());
+}
+
+#[test]
+fn ketchup_after_three_hours() {
+    let t = Nudges::new();
+    t.prompt("start the sim run");
+    assert_eq!(t.prompt_at("ok", "s1", 1_000_000 + 3600), "");
+    assert!(t.prompt_at("hows it going", "s1", 1_000_000 + 3600 + 3 * 3600).contains("/pstack:ketchup"));
+}
+
+#[test]
+fn recall_on_pickup_in_new_chat() {
+    let t = Nudges::new();
+    assert!(t.prompt("yo, started a new chat lets keep going").contains("/pstack:recall"));
+    assert_eq!(t.prompt_at("where were we", "s1", 1_000_010), "");
+}
+
+#[test]
+fn plain_first_prompt_has_no_nudge() {
+    let t = Nudges::new();
+    assert_eq!(t.prompt("add a watchdog test"), "");
+}
+
+#[test]
+fn data_files_keep_the_python_format() {
+    let t = Nudges::new();
+    t.prompt_at("look", "a", 1_000_000);
+    let nudge = t.prompt_at("don’t touch it", "a", 1_000_100);
+    assert_eq!(nudge, "");
+    t.prompt_at("look", "b", 1_000_200);
+    let nudge = t.prompt_at("dont edit that", "b", 1_000_300);
+    let repo = fs::canonicalize(&t.repo).unwrap();
+    let repo = repo.display();
+    assert_eq!(
+        nudge,
+        "shhtack nudge: The 'acted before go' correction has come up 2 times in this repo in the last 14 days \
+         (latest: 'dont edit that'). Suggest /pstack:correct to turn it into a check. Mention it in one line; don't run it."
+    );
+    assert_eq!(
+        fs::read_to_string(t.log()).unwrap(),
+        format!(
+            "{{\"ts\": 1000100, \"repo\": \"{repo}\", \"class\": \"acted before go\", \"prompt\": \"don\\u2019t touch it\"}}\n\
+             {{\"ts\": 1000300, \"repo\": \"{repo}\", \"class\": \"acted before go\", \"prompt\": \"dont edit that\"}}\n"
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(t.tmp.0.join("sessions.json")).unwrap(),
+        "{\"a\": {\"last\": 1000100, \"prompts\": 2, \"nudged\": []}, \
+         \"b\": {\"last\": 1000300, \"prompts\": 2, \"nudged\": [\"acted before go\"]}}"
+    );
+}

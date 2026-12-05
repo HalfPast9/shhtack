@@ -1,0 +1,203 @@
+//! PreToolUse(Bash): heavy commands (builds, tests, installs, sims, docker) must run through
+//! bin/shhtack-run.
+//!
+//! The wrapper caps all agent work in one systemd slice and waits for room before starting, so parallel
+//! agents can't run the laptop out of memory. Generalized from the hackathon's "RESOURCES FIRST" rule.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use regex::Regex;
+use serde_json::Value;
+
+use crate::{out, shell};
+
+const ENV_PREFIX: &str = r"^\s*(?:\(\s*)?(?:(?:env\s+)?[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:time\s+|nice\s+(?:-n\s*-?\d+\s+)?|timeout\s+\S+\s+)*";
+const HEAVY: &str = r"(
+    (npx\s+|pnpm\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
+  | pnpm\s+(install|i|add|build|test|run|dlx|-r|--recursive|--filter)\b
+  | (corepack\s+)?pnpm\s+install\b
+  | npm\s+(install|ci|i|run|test)\b
+  | yarn(\s+(install|build|test))?\s*$
+  | colcon\s+(build|test)\b
+  | west\s+(build|twister)\b | twister\b
+  | cmake\s+--build\b | make\b | ninja\b
+  | cargo\s+(build|test|run|bench|clippy)\b
+  | go\s+(build|test)\b
+  | ((\S*/)?python3?(\.\d+)?\s+-m\s+|uv\s+run\s+|\S*/)?pytest\b
+  | uv\s+(sync|pip\s+install)\b | pip3?\s+install\b
+  | docker(\s+compose|-compose)?\s+(build|run|create|up)\b | docker\s+buildx\s+build\b
+  | podman\s+(build|run)\b
+  | ros2\s+launch\b | gz\s+sim\b
+  | next\s+build\b | tsc\b | gradle\b | mvn\b
+)";
+/// Heavy work launched through another runner (uv run, poetry run, xargs), matched anywhere in a segment.
+const ANYWHERE: &str = r"\bpython3?(\.\d+)?\s+-m\s+pytest\b|\b(uv|poetry|pdm|hatch)\s+run\b.*\bpytest\b";
+const LIGHT: &str = r"\s--(version|help)\b|\s-h\s*$";
+/// `W=/path/bin/shhtack-run; $W docker run ...`: the wrapper behind a shell variable set in the same
+/// command. Python ends this with the lookahead `(?=\s|;|&|$)`; consuming that character instead finds
+/// the same names, since no name can start with it.
+const WRAPPER_VAR: &str = r#"\b([A-Za-z_][A-Za-z0-9_]*)=["']?\S*shhtack-run["']?(?:\s|;|&|$)"#;
+const VAR_USE: &str = r"^\s*(?:\(\s*)?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\s";
+
+/// Compile a pattern written in Python's re syntax, with Python's `\s` (Rust's plus \x1c-\x1f).
+fn py_regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| {
+        let pattern = pattern.replace(r"\s", r"[\s\x1c-\x1f]").replace(r"\S", r"[^\s\x1c-\x1f]");
+        Regex::new(&pattern).expect("valid regex")
+    })
+}
+
+/// Python's str.strip(): its whitespace is Rust's plus \x1c-\x1f.
+fn py_strip(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
+}
+
+/// The first segment of `command` that is heavy work not run through the wrapper, stripped.
+fn unwrapped_heavy(command: &str) -> Option<String> {
+    static WRAPPER_VAR_RE: OnceLock<Regex> = OnceLock::new();
+    static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
+    static VAR_USE_RE: OnceLock<Regex> = OnceLock::new();
+    static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
+    static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
+
+    let wrappers: HashSet<&str> = py_regex(&WRAPPER_VAR_RE, WRAPPER_VAR)
+        .captures_iter(command)
+        .map(|c| c.get(1).expect("group 1").as_str())
+        .collect();
+    // Text inside heredocs and quotes (commit messages, PR bodies) is data, not commands.
+    let command = shell::strip_quotes(&shell::strip_heredocs(command));
+    let heavy = py_regex(&HEAVY_RE, &format!("(?x){ENV_PREFIX}{HEAVY}"));
+    for segment in shell::segments(&command) {
+        if segment.contains("shhtack-run") || py_regex(&LIGHT_RE, LIGHT).is_match(segment) {
+            continue;
+        }
+        if let Some(var) = py_regex(&VAR_USE_RE, VAR_USE).captures(segment) {
+            if wrappers.contains(&var[1]) {
+                continue;
+            }
+        }
+        if heavy.is_match(segment) || py_regex(&ANYWHERE_RE, ANYWHERE).is_match(segment) {
+            return Some(py_strip(segment).to_string());
+        }
+    }
+    None
+}
+
+/// The wrapper's path: under $CLAUDE_PLUGIN_ROOT, else under the nearest ancestor of this binary that
+/// holds .claude-plugin/plugin.json, else relative.
+fn wrapper_path() -> String {
+    let wrapper = |root: &Path| root.join("bin").join("shhtack-run").display().to_string();
+    if let Some(root) = std::env::var_os("CLAUDE_PLUGIN_ROOT").filter(|root| !root.is_empty()) {
+        return wrapper(&PathBuf::from(root));
+    }
+    let exe = std::env::current_exe().ok();
+    let plugin_root = exe
+        .as_deref()
+        .and_then(Path::parent)
+        .into_iter()
+        .flat_map(Path::ancestors)
+        .find(|dir| dir.join(".claude-plugin").join("plugin.json").is_file());
+    match plugin_root {
+        Some(root) => wrapper(root),
+        None => "bin/shhtack-run".into(),
+    }
+}
+
+pub fn run(event: &Value) -> Option<Value> {
+    let segment = unwrapped_heavy(out::bash_command(event))?;
+    let run = wrapper_path();
+    let shown: String = segment.chars().take(120).collect();
+    Some(out::deny(&format!(
+        "shhtack: `{shown}` is heavy work, so it runs through the capped wrapper: prefix that command \
+         with {run} (for example `cd ros && {run} npx nx test ros`). The wrapper caps all agent work at 85% of \
+         RAM and CPU and waits for room before starting. Run one heavy job at a time. If a job is Killed \
+         (exit 137), rerun it smaller (fewer workers, seeds or targets); never remove the cap."
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn decision(command: &str) -> Option<String> {
+        let event = json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "."});
+        run(&event).map(|out| out["hookSpecificOutput"]["permissionDecision"].as_str().unwrap().to_string())
+    }
+
+    fn denied(command: &str) -> bool {
+        decision(command).as_deref() == Some("deny")
+    }
+
+    #[test]
+    fn denies_unwrapped_heavy_work_from_the_trial() {
+        // Commands the phase 1 trial agents ran in parallel before the machine ran out of memory.
+        assert!(denied("corepack pnpm install --frozen-lockfile > /tmp/x.log 2>&1"));
+        assert!(denied("cd ros && npx nx test ros"));
+        assert!(denied("docker run --rm -v $PWD:/work arc-dev colcon build"));
+        assert!(denied("PYTHONPATH=src .venv/bin/python -m pytest -q"));
+        // Missed in the first real-session check: pytest behind uv run's own flags.
+        assert!(denied("cd /tmp/x && uv run --no-project --with pytest python3 -m pytest -q -s"));
+    }
+
+    #[test]
+    fn allows_wrapped_and_light_commands() {
+        assert_eq!(decision("cd ros && /x/bin/shhtack-run npx nx test ros"), None);
+        assert_eq!(decision("npx nx show projects && git status"), None);
+        assert_eq!(decision("pytest --version"), None);
+    }
+
+    #[test]
+    fn allows_the_wrapper_behind_a_variable() {
+        // Seen in a real session: the wrapper's path in a variable, then used by name.
+        assert_eq!(decision("W=/x/bin/shhtack-run; $W docker run --rm img python3 -m pytest /t"), None);
+        assert_eq!(decision("W=/x/bin/shhtack-run && cd sim && ${W} docker build -t img ."), None);
+        assert_eq!(decision(r#"RUN="$HOME/s/bin/shhtack-run"; $RUN npx nx test ros"#), None);
+    }
+
+    #[test]
+    fn other_variables_do_not_count_as_the_wrapper() {
+        assert!(denied("D=docker; $D run --rm img python3 -m pytest /t"));
+        assert!(denied("$W docker run --rm img python3 -m pytest /t"));
+        assert!(denied("W=/x/bin/shhtack-run; $V npx nx test ros && docker build ."));
+    }
+
+    #[test]
+    fn ignores_commit_message_text() {
+        assert_eq!(decision("git commit -F - <<'EOF'\nmake the build pass\nEOF"), None);
+        assert_eq!(decision("git commit -m \"fix\n\nmake tests pass\""), None);
+    }
+
+    #[test]
+    fn names_the_heavy_segment_and_the_wrapper() {
+        let out = run(&json!({"tool_input": {"command": "cd ros && npx nx test ros "}})).unwrap();
+        let reason = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        assert!(reason.starts_with("shhtack: `npx nx test ros` is heavy work"));
+        assert!(reason.contains("bin/shhtack-run npx nx test ros`"));
+    }
+
+    #[test]
+    fn prefixes_and_runners() {
+        assert!(denied("FOO=1 env BAR=2 time nice -n 5 timeout 60 make -j8"));
+        assert!(denied("( cargo test"));
+        assert!(denied("ls | xargs uv run pytest"));
+        assert!(denied("docker compose up -d"));
+        assert!(denied("yarn"));
+        assert_eq!(decision("yarn add x"), None);
+        assert_eq!(decision("make -h"), None);
+        assert_eq!(decision("echo 'make all'"), None);
+    }
+
+    #[test]
+    fn wrapper_variable_needs_a_delimiter_after_it() {
+        assert!(denied("W=/x/bin/shhtack-runner; $W python3 -m pytest"));
+        assert_eq!(decision("W='/x/bin/shhtack-run'\n$W python3 -m pytest"), None);
+    }
+
+    #[test]
+    fn python_strip_takes_its_separators() {
+        assert_eq!(py_strip("\x1c make \u{3000}"), "make");
+    }
+}

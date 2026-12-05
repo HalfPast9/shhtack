@@ -1,0 +1,31 @@
+//! Hook dispatch. Each hook module exposes `pub fn run(event: &Value) -> Option<Value>`.
+
+use serde_json::Value;
+
+use crate::out;
+
+pub mod heavy_commands;
+pub mod no_attribution;
+pub mod no_merge;
+pub mod prompt_nudges;
+pub mod session_start;
+
+pub const GUARDS: [&str; 3] = ["no_attribution", "no_merge", "heavy_commands"];
+
+pub fn run(name: &str, event: &Value) -> Option<Value> {
+    match name {
+        "session_start" => session_start::run(event),
+        "prompt_nudges" => prompt_nudges::run(event),
+        "no_attribution" => no_attribution::run(event),
+        "no_merge" => no_merge::run(event),
+        "heavy_commands" => heavy_commands::run(event),
+        other => panic!("no hook named {other:?}"),
+    }
+}
+
+/// What a crashed hook prints: guards deny (fail closed), the others stay silent.
+pub fn on_crash(name: &str, what: &str) -> Option<Value> {
+    GUARDS.contains(&name).then(|| {
+        out::deny(&format!("shhtack: the {name} hook crashed ({what}), so this command is blocked until it's fixed. Report it; don't work around the guard."))
+    })
+}
