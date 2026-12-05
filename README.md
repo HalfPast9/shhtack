@@ -24,6 +24,7 @@ Needs pstack first:
 | `session_start.py` | SessionStart (startup, resume, clear, compact) | Puts `shhri-mode` in context, so it survives compaction without being typed |
 | `prompt_nudges.py` | UserPromptSubmit | Suggests `/pstack:correct` when the same correction comes up twice in a repo, `/pstack:ketchup` after 3h away, `/pstack:recall` when a new chat picks up old work |
 | `no_attribution.py` | PreToolUse (Bash) | Denies `git commit` and `gh pr create/edit/comment` whose text carries a Claude attribution line |
+| `no_merge.py` | PreToolUse (Bash) | Agents never merge: denies `gh pr merge` (and auto-merge), approving a PR, merging or dismissing through `gh api`, and pushing to main. Pushing feature branches and opening PRs stay allowed. Ported from SEAN's AGENTS.md |
 
 Nudges are suggestions the agent mentions. Nothing runs a skill on its own. The correction log lives in the plugin data directory (`corrections.jsonl`), so the phrase lists can be tuned from real prompts.
 

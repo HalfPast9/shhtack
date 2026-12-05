@@ -55,6 +55,43 @@ class NoAttribution(unittest.TestCase):
         self.assertIsNone(self.decision(f"grep -r '{HARNESS_TRAILER}' ."))
 
 
+class NoMerge(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = self.tmp.name
+        subprocess.run(["git", "init", "-q", "-b", "main", self.repo], check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def decision(self, command, branch="main"):
+        subprocess.run(["git", "-C", self.repo, "checkout", "-q", "-B", branch], check=True)
+        out = run_hook("no_merge.py", {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": self.repo})
+        return out and out["hookSpecificOutput"]["permissionDecision"]
+
+    def test_denies_merging_a_pr(self):
+        self.assertEqual(self.decision("gh pr merge 42 --squash", branch="feat/x"), "deny")
+        self.assertEqual(self.decision("gh pr merge --auto --squash", branch="feat/x"), "deny")
+
+    def test_denies_approving_a_pr(self):
+        self.assertEqual(self.decision("gh pr review 42 --approve", branch="feat/x"), "deny")
+
+    def test_denies_merging_through_the_api(self):
+        self.assertEqual(self.decision("gh api -X PUT repos/o/r/pulls/42/merge", branch="feat/x"), "deny")
+
+    def test_denies_pushing_to_main(self):
+        self.assertEqual(self.decision("git push origin main", branch="feat/x"), "deny")
+        self.assertEqual(self.decision("git push origin HEAD:main", branch="feat/x"), "deny")
+        self.assertEqual(self.decision("git add -A && git commit -m x && git push", branch="main"), "deny")
+        self.assertEqual(self.decision("git push -u origin HEAD", branch="main"), "deny")
+
+    def test_allows_feature_branch_push_and_opening_prs(self):
+        self.assertIsNone(self.decision("git push -u origin HEAD", branch="feat/x"))
+        self.assertIsNone(self.decision("git push origin feat/x", branch="feat/x"))
+        self.assertIsNone(self.decision("gh pr create --draft --title x --body y", branch="feat/x"))
+        self.assertIsNone(self.decision("gh pr view 42 && gh pr checks 42", branch="feat/x"))
+
+
 class SessionStart(unittest.TestCase):
     def test_loads_mode_for_every_source(self):
         for source in ("startup", "resume", "clear", "compact"):
