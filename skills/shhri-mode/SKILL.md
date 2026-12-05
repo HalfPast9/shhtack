@@ -49,6 +49,8 @@ shhtack adds playbooks for work pstack's don't cover. Match the task to one befo
 
 - **Sim verification** (`playbooks/sim-verification.md`): a change to firmware, ROS, the estimator, the simulator or a link protocol, or any claim about how the robot behaves.
 - **Research report** (`playbooks/research-report.md`): research outside the code, such as job search, parts and BOM, prices, "look into X", or a talk Shri shares to improve the workflow.
+- **Systems change** (`playbooks/systems-change.md`): any edit under `systems/` (arc, genocide): requirements, ICDs, ADRs, budgets, risks, BOM, verification.
+- **Judged deliverable** (`playbooks/judged-deliverable.md`): slides, submissions, demos and write-ups for judges or recruiters.
 
 ## Standard first
 
