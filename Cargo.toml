@@ -1,0 +1,20 @@
+[package]
+name = "shhtack-hooks"
+version = "0.8.0"
+edition = "2021"
+license = "MIT"
+description = "shhtack's Claude Code hooks: load shhri-mode, nudge pstack skills, guard attribution, merges and heavy commands"
+publish = false
+
+[[bin]]
+name = "shhtack-hooks"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
