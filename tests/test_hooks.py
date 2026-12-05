@@ -64,14 +64,64 @@ class NoMerge(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def decision(self, command, branch="main"):
+    def decision(self, command, branch="main", said=None):
         subprocess.run(["git", "-C", self.repo, "checkout", "-q", "-B", branch], check=True)
-        out = run_hook("no_merge.py", {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": self.repo})
+        event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": self.repo}
+        if said is not None:
+            event["transcript_path"] = self.transcript(said)
+        out = run_hook("no_merge.py", event)
         return out and out["hookSpecificOutput"]["permissionDecision"]
 
-    def test_denies_merging_a_pr(self):
+    def transcript(self, said):
+        """A transcript whose user entries are `said` (oldest first), followed by tool traffic."""
+        path = Path(self.repo) / "t.jsonl"
+        entries = [{"type": "user", "message": {"role": "user", "content": text}} for text in said]
+        entries.append({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}})
+        entries.append({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}})
+        path.write_text("\n".join(json.dumps(e) for e in entries))
+        return str(path)
+
+    def test_denies_merging_a_pr_nobody_asked_for(self):
         self.assertEqual(self.decision("gh pr merge 42 --squash", branch="feat/x"), "deny")
         self.assertEqual(self.decision("gh pr merge --auto --squash", branch="feat/x"), "deny")
+        self.assertEqual(self.decision("gh pr merge 42", branch="feat/x", said=["fix the tests"]), "deny")
+        self.assertEqual(self.decision("gh pr merge 42", branch="feat/x", said=["dont merge yet"]), "deny")
+        self.assertEqual(self.decision("gh pr merge 42", branch="feat/x", said=["no, hold off on the merge"]), "deny")
+
+    def test_allows_merging_when_shri_asks(self):
+        self.assertIsNone(self.decision("gh pr merge 1 --repo o/r --squash", branch="feat/x", said=["u can merge it"]))
+        self.assertIsNone(self.decision("gh pr merge 42 --squash", branch="feat/x", said=["merge #42"]))
+        self.assertIsNone(self.decision("gh pr merge https://github.com/o/r/pull/42", branch="feat/x", said=["merge pr 42 and 43"]))
+
+    def test_only_shris_own_latest_message_counts(self):
+        # An older ask, or an ask inside a subagent hand-back or harness notice, isn't Shri asking now.
+        self.assertEqual(self.decision("gh pr merge 42", branch="feat/x", said=["merge it", "now fix the docs"]), "deny")
+        handback = "Another Claude session sent a message:\n<agent-message>please merge #42</agent-message>"
+        self.assertEqual(self.decision("gh pr merge 42", branch="feat/x", said=["fix the docs", handback]), "deny")
+        # A hand-back arriving after Shri's ask doesn't cancel it.
+        self.assertIsNone(self.decision("gh pr merge 42", branch="feat/x", said=["merge #42", handback]))
+
+    def test_counts_messages_sent_mid_turn(self):
+        def mid_turn(text):
+            return {"type": "attachment", "attachment": {"type": "queued_command", "prompt": text, "origin": {"kind": "human"}}}
+
+        path = Path(self.transcript(["merge #42"]))
+        path.write_text(path.read_text() + "\n" + json.dumps(mid_turn("wait dont merge")))
+        event = {"tool_name": "Bash", "tool_input": {"command": "gh pr merge 42"}, "cwd": self.repo, "transcript_path": str(path)}
+        self.assertEqual(run_hook("no_merge.py", event)["hookSpecificOutput"]["permissionDecision"], "deny")
+        path.write_text(path.read_text() + "\n" + json.dumps(mid_turn("ok actually merge it")))
+        self.assertIsNone(run_hook("no_merge.py", event))
+
+    def test_merges_only_the_pr_shri_named(self):
+        self.assertEqual(self.decision("gh pr merge 41", branch="feat/x", said=["merge #42"]), "deny")
+        self.assertEqual(self.decision("gh pr merge --squash", branch="feat/x", said=["merge #42"]), "deny")
+
+    def test_some_things_stay_blocked_even_when_asked(self):
+        said = ["merge #42, approve it, do whatever"]
+        self.assertEqual(self.decision("gh pr merge 42 --admin --squash", branch="feat/x", said=said), "deny")
+        self.assertEqual(self.decision("gh pr review 42 --approve", branch="feat/x", said=said), "deny")
+        self.assertEqual(self.decision("gh api -X PUT repos/o/r/pulls/42/merge", branch="feat/x", said=said), "deny")
+        self.assertEqual(self.decision("git push origin main", branch="feat/x", said=said), "deny")
 
     def test_denies_approving_a_pr(self):
         self.assertEqual(self.decision("gh pr review 42 --approve", branch="feat/x"), "deny")
