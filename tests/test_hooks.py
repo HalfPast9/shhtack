@@ -1,0 +1,112 @@
+"""Run each hook the way Claude Code does: JSON on stdin, JSON (or nothing) on stdout.
+
+python3 -m unittest discover -s tests
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HOOKS = Path(__file__).resolve().parent.parent / "hooks"
+# The trailer Claude Code's harness asks the agent to append to commits. The hook must stop it.
+HARNESS_TRAILER = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+
+
+def run_hook(name, event, env=None):
+    result = subprocess.run(
+        [sys.executable, str(HOOKS / name)],
+        input=json.dumps(event),
+        capture_output=True,
+        text=True,
+        env={**os.environ, **(env or {})},
+        check=True,
+    )
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+class NoAttribution(unittest.TestCase):
+    def decision(self, command, cwd="."):
+        out = run_hook("no_attribution.py", {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd})
+        return out and out["hookSpecificOutput"]["permissionDecision"]
+
+    def test_denies_harness_trailer_in_heredoc_commit(self):
+        command = f"git commit -m \"$(cat <<'EOF'\nAdd hooks\n\n{HARNESS_TRAILER}\nEOF\n)\""
+        self.assertEqual(self.decision(command), "deny")
+
+    def test_denies_trailer_in_message_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "msg.txt").write_text(f"Fix bug\n\n{HARNESS_TRAILER}\n")
+            self.assertEqual(self.decision("git commit -F msg.txt", cwd=tmp), "deny")
+
+    def test_denies_generated_with_line_in_pr_body(self):
+        command = 'gh pr create --title x --body "Summary\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"'
+        self.assertEqual(self.decision(command), "deny")
+
+    def test_denies_commit_after_git_dash_c(self):
+        self.assertEqual(self.decision(f'git -C repo commit -m "x" -m "{HARNESS_TRAILER}"'), "deny")
+
+    def test_allows_clean_commit(self):
+        self.assertIsNone(self.decision('git commit -m "Add hooks"'))
+
+    def test_ignores_non_commit_commands_mentioning_claude(self):
+        self.assertIsNone(self.decision(f"grep -r '{HARNESS_TRAILER}' ."))
+
+
+class SessionStart(unittest.TestCase):
+    def test_loads_mode_for_every_source(self):
+        for source in ("startup", "resume", "clear", "compact"):
+            out = run_hook("session_start.py", {"source": source})["hookSpecificOutput"]
+            self.assertEqual(out["hookEventName"], "SessionStart")
+            self.assertIn(f"source: {source}", out["additionalContext"])
+            self.assertIn("## The loop", out["additionalContext"])
+            self.assertNotIn("disable-model-invocation", out["additionalContext"])
+
+
+class PromptNudges(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = {"CLAUDE_PLUGIN_DATA": self.tmp.name}
+        self.repo = Path(self.tmp.name, "repo")
+        (self.repo / ".git").mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def prompt(self, text, session="s1", now=1_000_000):
+        event = {"session_id": session, "prompt": text, "cwd": str(self.repo), "now": now}
+        out = run_hook("prompt_nudges.py", event, self.env)
+        return out["hookSpecificOutput"]["additionalContext"] if out else ""
+
+    def test_repeated_correction_nudges_correct_once(self):
+        self.prompt("fix the estimator test", session="a")
+        self.assertEqual(self.prompt("why are u changing the site? no one said to", session="a", now=1_000_100), "")
+        self.prompt("look at the CAN driver", session="b", now=1_100_000)
+        nudge = self.prompt("dont make a single change, only read rn", session="b", now=1_100_100)
+        self.assertIn("/pstack:correct", nudge)
+        self.assertIn("acted before go", nudge)
+        self.assertEqual(self.prompt("i didnt say go", session="b", now=1_100_200), "")
+
+    def test_first_prompt_of_a_chat_is_never_a_correction(self):
+        self.prompt("dont change anything yet, wanna talk", session="a")
+        self.prompt("dont change anything yet, wanna talk", session="b")
+        log = Path(self.tmp.name, "corrections.jsonl")
+        self.assertFalse(log.exists())
+
+    def test_ketchup_after_three_hours(self):
+        self.prompt("start the sim run")
+        self.assertEqual(self.prompt("ok", now=1_000_000 + 3600), "")
+        self.assertIn("/pstack:ketchup", self.prompt("hows it going", now=1_000_000 + 3600 + 3 * 3600))
+
+    def test_recall_on_pickup_in_new_chat(self):
+        self.assertIn("/pstack:recall", self.prompt("yo, started a new chat lets keep going"))
+        self.assertEqual(self.prompt("where were we", now=1_000_010), "")
+
+    def test_plain_first_prompt_has_no_nudge(self):
+        self.assertEqual(self.prompt("add a watchdog test"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,13 @@
+{
+  "name": "shhtack",
+  "owner": {
+    "name": "Shrikar Vempati"
+  },
+  "plugins": [
+    {
+      "name": "shhtack",
+      "source": "./",
+      "description": "Shri's agent stack: a thin layer over pstack's poteto-mode. Talk, then go, then keep going; standard-first research; recurring rules enforced by hooks."
+    }
+  ]
+}
