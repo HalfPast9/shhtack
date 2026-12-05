@@ -38,6 +38,7 @@ def main():
         "Follow it for this whole session.\n"
         f"pstack poteto-mode: {poteto or 'not installed'}\n"
         f"shhtack-run (capped wrapper for heavy commands): {ROOT / 'bin' / 'shhtack-run'}\n"
+        f"shhtack playbooks: {MODE.parent / 'playbooks'}\n"
     )
     context = header + strip_frontmatter(MODE.read_text())
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
