@@ -59,6 +59,7 @@ When a task produces a deliverable or makes a quality claim ("comprehensive", "p
 ## Rules
 
 - Label every claim measured, sourced (with a link to the page you opened) or inferred. Never present a guess as a finding.
+- **Never answer from memory**, even for a quick answer, and even labelled as from memory: that counts as a failed answer. Look it up (the repo and memory files first, then the datasheet, standard or official docs), open the page or file, and cite its link or `file:line`. A search result isn't a source until you've opened it: link a page you didn't open only to say you couldn't open it, and rest nothing on it. When no source gives the fact, give no figure, not even an estimate ("probably about the same" is a guess): link what you checked and say how to get it. A hook repeats this after every web search.
 - **Resources first.** Builds, tests, installs, sims and docker run through `shhtack-run` (its path is in the session-start context): it caps all agent work at 85% of RAM and CPU and waits for room before starting. Run one heavy job per agent at a time, and don't have more than two agents doing heavy work at once. If a job is Killed (exit 137), rerun it smaller (fewer workers, seeds or targets). Never remove the cap. A hook enforces the wrapper.
 - Build, test and lint through the repo's own runner (`npx nx`, `just`, the Makefile), never the raw tool it wraps.
 - Done means observed on the real surface: the sim, the board, the running app. "It compiles" is not done.

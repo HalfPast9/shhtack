@@ -1,5 +1,5 @@
 {
-  "description": "shhtack: load shhri-mode every session, nudge pstack skills, block AI attribution and merges, cap heavy commands",
+  "description": "shhtack: load shhri-mode every session, nudge pstack skills, block AI attribution and merges, cap heavy commands, remind that a search result isn't a source",
   "hooks": {
     "SessionStart": [
       {
@@ -40,6 +40,18 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" heavy_commands",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "WebSearch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" after_search",
             "timeout": 600
           }
         ]
