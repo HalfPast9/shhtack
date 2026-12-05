@@ -8,7 +8,7 @@
 # "setup" = the session's first request (system prompt, tools, MCP, memory), read once from the
 # transcript and cached; the status line input has no per-category breakdown like /context.
 input=$(cat)
-IFS=$'\t' read -r model dir used_pct used_tok sid transcript h5 h5_reset d7 < <(jq -r '[
+IFS=$'\x1f' read -r model dir used_pct used_tok sid transcript h5 h5_reset d7 < <(jq -r '[
   (.model.display_name // .model.id // "?"),
   (.workspace.current_dir // .cwd // ""),
   (.context_window.used_percentage // 0),
@@ -16,7 +16,7 @@ IFS=$'\t' read -r model dir used_pct used_tok sid transcript h5 h5_reset d7 < <(
   (.session_id // ""), (.transcript_path // ""),
   (.rate_limits.five_hour.used_percentage // ""), (.rate_limits.five_hour.resets_at // ""),
   (.rate_limits.seven_day.used_percentage // "")
-] | @tsv' <<<"$input")
+] | map(tostring) | join("\u001f")' <<<"$input")
 
 R=$'\033[0m'; DIM=$'\033[2m'
 # green under 50%, yellow under 80%, red above
