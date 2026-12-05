@@ -1,4 +1,6 @@
 //! SessionStart: put shhri-mode in context on startup, resume, clear and compact.
+//! SubagentStart: put it in every subagent's context too, so subagents follow Shri's stop list and
+//! merge rules instead of only pstack's worker.md.
 //! Ported from the Python hook session_start.py, removed in 0.8.0.
 
 use serde_json::Value;
@@ -14,12 +16,29 @@ pub fn run(event: &Value) -> Option<Value> {
         Value::Object(map) => map.get("source").map_or_else(|| "startup".to_string(), py::str),
         _ => return None,
     };
+    mode_context("SessionStart", &format!(
+        "shhri-mode is loaded (shhtack SessionStart hook, source: {source}). Follow it for this whole session.\n"
+    ))
+}
+
+pub fn run_subagent(event: &Value) -> Option<Value> {
+    let agent = event.get("agent_type").and_then(Value::as_str).unwrap_or("unknown");
+    mode_context("SubagentStart", &format!(
+        "shhri-mode is loaded (shhtack SubagentStart hook, agent type: {agent}). You are a subagent in Shri's \
+         session, and shhri-mode below binds you too. Where it conflicts with pstack's worker.md or \
+         poteto-mode, shhri-mode wins. Your brief is the go for its task only. Anything outside it is Talk. \
+         When you reach a stop-list item, don't do it: put it in your report as an open item for the agent \
+         that started you. Your report goes to that agent, not to Shri.\n"
+    ))
+}
+
+/// The hook output for `event_name`: `first_line`, the paths shhri-mode refers to, then shhri-mode.
+fn mode_context(event_name: &str, first_line: &str) -> Option<Value> {
     let root = plugin_root()?;
     let mode = root.join("skills").join("shhri-mode").join("SKILL.md");
     let poteto = poteto_mode_path();
     let header = format!(
-        "shhri-mode is loaded (shhtack SessionStart hook, source: {source}). \
-         Follow it for this whole session.\n\
+        "{first_line}\
          pstack poteto-mode: {}\n\
          shhtack-run (capped wrapper for heavy commands): {}\n\
          shhtack playbooks: {}\n",
@@ -29,7 +48,7 @@ pub fn run(event: &Value) -> Option<Value> {
     );
     // Python's read_text() translates \r\n and \r to \n; a missing SKILL.md crashes it (no output).
     let text = std::fs::read_to_string(&mode).ok()?.replace("\r\n", "\n").replace('\r', "\n");
-    Some(out::context("SessionStart", &(header + strip_frontmatter(&text))))
+    Some(out::context(event_name, &(header + strip_frontmatter(&text))))
 }
 
 fn strip_frontmatter(text: &str) -> &str {

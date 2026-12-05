@@ -1,5 +1,5 @@
 {
-  "description": "shhtack: load shhri-mode every session, nudge pstack skills, block AI attribution and merges, cap heavy commands, remind that a search result isn't a source",
+  "description": "shhtack: load shhri-mode every session and subagent, nudge pstack skills, block AI attribution and merges, cap heavy commands, remind that a search result isn't a source",
   "hooks": {
     "SessionStart": [
       {
@@ -7,6 +7,17 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" session_start",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" subagent_start",
             "timeout": 600
           }
         ]

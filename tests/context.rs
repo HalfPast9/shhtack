@@ -241,3 +241,19 @@ fn after_search_reminds_that_results_are_not_sources() {
     assert!(text.contains("not sources"), "{text}");
     assert!(text.contains("open the page"), "{text}");
 }
+
+// --- SubagentStart ------------------------------------------------------------------------------
+
+#[test]
+fn subagent_start_gives_subagents_the_mode() {
+    let event = json!({"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "pstack:poteto-agent"});
+    let out = run_hook("subagent_start", &event, &[]).expect("subagent_start prints context");
+    assert_eq!(out["hookSpecificOutput"]["hookEventName"], "SubagentStart");
+    let text = context(&out);
+    assert!(text.contains("agent type: pstack:poteto-agent"), "{text}");
+    assert!(text.contains("shhri-mode wins"), "{text}");
+    assert!(text.contains("**Stop list.**"), "{text}");
+    assert!(text.contains("Agents never merge on their own"), "{text}");
+    assert!(text.contains("bin/shhtack-run"), "{text}");
+    assert!(!text.contains("disable-model-invocation"));
+}

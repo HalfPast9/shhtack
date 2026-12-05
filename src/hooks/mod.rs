@@ -16,6 +16,7 @@ pub const GUARDS: [&str; 3] = ["no_attribution", "no_merge", "heavy_commands"];
 pub fn run(name: &str, event: &Value) -> Option<Value> {
     match name {
         "session_start" => session_start::run(event),
+        "subagent_start" => session_start::run_subagent(event),
         "prompt_nudges" => prompt_nudges::run(event),
         "no_attribution" => no_attribution::run(event),
         "no_merge" => no_merge::run(event),
