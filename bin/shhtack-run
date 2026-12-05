@@ -8,10 +8,13 @@
 # killed (exit 137), not the laptop. Docker containers join the slice via --cgroup-parent, added by
 # libexec/shim/docker to every docker run/create the command makes, even from inside a script.
 # Admission: before starting, wait until the slice holds < 70% of RAM, MemAvailable > 15% of RAM,
-# 1-min load < 85% of cores, and 10 s have passed since the last admission. SHHTACK_NOWAIT=1 skips it.
+# 1-min load < 85% of cores, and, while agent work is still running in the slice, 10 s have passed
+# since the last admission (a job just started hasn't shown its memory or load yet; a finished one
+# can't). Checks every 5 s. SHHTACK_NOWAIT=1 skips it.
 # Without a systemd user manager (macOS, containers) it only nices the command.
 set -u
 SLICE=shhtack-work.slice
+CGROUP_ROOT="${SHHTACK_CGROUP_ROOT:-/sys/fs/cgroup}"   # overridable for tests
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/shhtack"
 mkdir -p "$STATE"
 
@@ -39,15 +42,25 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
   waited=0
   while :; do
     cg=$(systemctl --user show "$SLICE" -p ControlGroup --value 2>/dev/null)
-    slice_kb=$(awk '/^anon /{print int($2/1024)}' "/sys/fs/cgroup$cg/memory.stat" 2>/dev/null)
+    slice_kb=$(awk '/^anon /{print int($2/1024)}' "$CGROUP_ROOT$cg/memory.stat" 2>/dev/null)
     case "$slice_kb" in ''|*[!0-9]*) slice_kb=0 ;; esac
+    # Processes still running in the slice (scopes and containers under it). An empty ControlGroup means
+    # the slice isn't active, so nothing runs; never count from the cgroup root.
+    busy=0
+    [ -n "$cg" ] && [ -d "$CGROUP_ROOT$cg" ] \
+      && busy=$(find "$CGROUP_ROOT$cg" -name cgroup.procs -exec cat {} + 2>/dev/null | wc -l)
     avail_kb=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
     load=$(cut -d' ' -f1 /proc/loadavg)
-    last=$(cat "$STATE/admit.last" 2>/dev/null || echo 0)
+    last=0 lastpid=
+    read -r last lastpid < "$STATE/admit.last" 2>/dev/null
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    # The last admitted job may not be in the slice yet (systemd-run hasn't made its scope). Its pid is
+    # alive from admission on: this process becomes the job (exec systemd-run --scope, exec nice).
+    [ -n "$lastpid" ] && kill -0 "$lastpid" 2>/dev/null && busy=$((busy + 1))
     now=$(date +%s)
     if [ "$slice_kb" -lt $((total_kb * 70 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 15 / 100)) ] \
-       && awk "BEGIN{exit !($load < $cores * 0.85)}" && [ $((now - last)) -ge 10 ]; then
-      echo "$now" > "$STATE/admit.last"
+       && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - last)) -ge 10 ]; }; then
+      echo "$now $$" > "$STATE/admit.last"
       break
     fi
     [ $((waited % 60)) -eq 0 ] && echo "[shhtack-run] waiting for room: agent work $((slice_kb / 1024)) MB, available $((avail_kb / 1024)) MB, load $load" >&2
