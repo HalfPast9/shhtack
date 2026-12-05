@@ -1,0 +1,43 @@
+#!/bin/sh
+# Run one of shhtack's hooks from the Rust binary, building it first when it's missing or older than
+# its sources (once per plugin version: Claude Code installs a plugin as plain files, with no build step).
+#
+#   shhtack-hook <hook>     hook event JSON on stdin, hook output on stdout
+#
+# The build runs under the resource cap (bin/shhtack-run) and a lock, so hooks that fire together wait
+# for one build. If there's no binary after that, the guards deny (fail closed) and the others say so.
+set -u
+root=$(cd "$(dirname "$0")/.." && pwd)
+name=${1:-}
+target=${CARGO_TARGET_DIR:-$root/target}
+bin=$target/release/shhtack-hooks
+
+stale() {
+  [ ! -x "$bin" ] && return 0
+  [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -newer "$bin" 2>/dev/null | head -1)" ]
+}
+
+if stale; then
+  (
+    flock 9
+    if stale; then
+      SHHTACK_NOWAIT=1 CARGO_TARGET_DIR=$target "$root/bin/shhtack-run" \
+        cargo build --release --locked --quiet --manifest-path "$root/Cargo.toml" > "$root/build.log" 2>&1
+    fi
+  ) 9> "$root/.build.lock"
+fi
+
+if [ -x "$bin" ] && ! stale; then
+  exec "$bin" "$name"
+fi
+
+why="the hook binary couldn't be built (log: $root/build.log; needs cargo). Build it with: cargo build --release --manifest-path $root/Cargo.toml"
+case "$name" in
+  no_attribution|no_merge|heavy_commands)
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"shhtack: %s. Guards fail closed, so this command is blocked until then."}}\n' "$why"
+    ;;
+  session_start)
+    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"shhtack: shhri-mode did not load: %s. Tell Shri."}}\n' "$why"
+    ;;
+esac
+exit 0

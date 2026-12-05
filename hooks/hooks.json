@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" session_start",
+            "timeout": 600
           }
         ]
       }
@@ -16,7 +17,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/prompt_nudges.py\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" prompt_nudges",
+            "timeout": 600
           }
         ]
       }
@@ -27,15 +29,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/no_attribution.py\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" no_attribution",
+            "timeout": 600
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/no_merge.py\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" no_merge",
+            "timeout": 600
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/heavy_commands.py\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" heavy_commands",
+            "timeout": 600
           }
         ]
       }

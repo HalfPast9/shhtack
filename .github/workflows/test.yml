@@ -5,7 +5,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python3 -m unittest discover -s tests -v
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      # The launcher builds the release binary on first use, the way an installed plugin does.
+      - name: launcher builds and runs a hook
+        run: |
+          out=$(echo '{"tool_name":"Bash","tool_input":{"command":"git status"},"cwd":"."}' | bin/shhtack-hook no_merge)
+          test -z "$out"
+          test -x target/release/shhtack-hooks
