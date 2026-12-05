@@ -16,6 +16,11 @@ pub fn segments(command: &str) -> Vec<&str> {
     re(&SEGMENT, r"&&|\|\||;|\||\n").split(command).collect()
 }
 
+/// `segments`, also split at a lone `&`. Not written yet: the tests come first.
+pub fn segments_and_jobs(command: &str) -> Vec<&str> {
+    segments(command)
+}
+
 /// Replace the Nth quoted string ('...' or "..." with backslash escapes) with `'N'`, and return its
 /// text, unquoted the way the shell would, as the Nth item of the list.
 pub fn number_quotes(command: &str) -> (String, Vec<String>) {
@@ -32,6 +37,11 @@ pub fn number_quotes(command: &str) -> (String, Vec<String>) {
         format!("'{}'", texts.len() - 1)
     });
     (stripped.into_owned(), texts)
+}
+
+/// The commands the shell runs in `$(...)` and backticks. Not written yet: the tests come first.
+pub fn substitutions(_command: &str) -> Vec<&str> {
+    Vec::new()
 }
 
 /// Remove heredocs: from `<<WORD` (or `<<-WORD`, `<<'WORD'`, `<<"WORD"`) through the line where WORD
@@ -178,6 +188,29 @@ mod tests {
     }
 
     #[test]
+    fn splits_background_jobs_only_when_asked() {
+        // no_merge reads segments with the quotes still in: an `&` in a quoted path mustn't split it.
+        assert_eq!(segments("cd 'R&D' & b"), vec!["cd 'R&D' & b"]);
+        assert_eq!(segments_and_jobs("a && b & c 2>&1 &>> f <&3 & d"), vec!["a ", " b ", " c 2>&1 &>> f <&3 ", " d"]);
+    }
+
+    #[test]
+    fn finds_the_commands_the_shell_substitutes() {
+        assert_eq!(substitutions("x=$(a b) && echo \"$(c)\" `d`"), vec!["a b", "c", "d"]);
+        assert_eq!(substitutions("x=$(a $(b) \"$(c)\")"), vec!["a $(b) \"$(c)\""]);
+        assert_eq!(substitutions("echo '$(a)' \"\\$(b) \\`c\\`\" \\$(d)"), Vec::<&str>::new());
+        assert_eq!(substitutions("x=$(echo \")\" ')' (a))"), vec!["echo \")\" ')' (a)"]);
+    }
+
+    #[test]
+    fn finds_substitutions_in_heredocs_with_an_unquoted_delimiter_only() {
+        assert_eq!(substitutions("cat <<EOF\n$(a) `b`\nEOF"), vec!["a", "b"]);
+        assert_eq!(substitutions("cat <<'EOF'\n$(a)\nEOF\ncat <<\"E\"\n$(b)\nE\ncat <<\\E\n$(c)\nE"), Vec::<&str>::new());
+        let message = "echo \"$(cat <<'EOF'\nit's $(a) (b\nEOF\n)\" && $(c)";
+        assert_eq!(substitutions(message), vec!["cat <<'EOF'\nit's $(a) (b\nEOF\n", "c"]);
+    }
+
+    #[test]
     fn numbers_quoted_strings() {
         let (stripped, texts) = number_quotes(r#"git commit -m "fix \"x\" \$y" && echo 'a "b"'"#);
         assert_eq!(stripped, "git commit -m '0' && echo '1'");
@@ -188,7 +221,7 @@ mod tests {
     fn strips_heredoc_bodies() {
         let cmd = "git commit -F - <<'EOF'\nmake the build pass\nEOF\ngit push";
         assert_eq!(strip_heredocs(cmd), "git commit -F - \ngit push");
-        assert_eq!(strip_heredocs("cat <<-END > f\n\tx && y\n\tEND\nls"), "cat \nls");
+        assert_eq!(strip_heredocs("cat <<-END > f\n\tx && y\n\tEND\nls"), "cat  > f\nls");
         assert_eq!(strip_heredocs("cat <<\"X\"\nbody\nX"), "cat ");
     }
 
@@ -196,6 +229,7 @@ mod tests {
     fn leaves_unterminated_heredocs_and_here_strings() {
         assert_eq!(strip_heredocs("cat <<EOF\nno end"), "cat <<EOF\nno end");
         assert_eq!(strip_heredocs("grep x <<< \"$v\""), "grep x <<< \"$v\"");
+        assert_eq!(strip_heredocs("grep x <<< \"v\"\nv"), "grep x <<< \"v\"\nv");
     }
 
     #[test]

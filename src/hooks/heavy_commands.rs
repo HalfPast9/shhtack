@@ -296,6 +296,103 @@ mod tests {
     }
 
     #[test]
+    fn denies_heavy_work_in_command_substitution() {
+        assert!(denied("x=$(cargo test 2>&1)"));
+        assert!(denied("echo \"$(make)\""));
+        assert!(denied("out=`npx nx test ros`"));
+        assert!(denied("echo \"result: `cargo build`\""));
+        assert!(denied("x=$(echo $(cargo test))"));
+        assert!(denied("cat <<EOF\n$(cargo test)\nEOF"));
+        assert!(denied("W=/x/bin/shhtack-run; $W echo \"$(cargo test)\""));
+    }
+
+    #[test]
+    fn allows_wrapped_light_and_quoted_command_substitution() {
+        assert_eq!(decision("x=$(/x/bin/shhtack-run cargo test 2>&1)"), None);
+        assert_eq!(decision("W=/x/bin/shhtack-run; x=$($W cargo test 2>&1)"), None);
+        assert_eq!(decision("echo '$(cargo test)'"), None);
+        assert_eq!(decision("echo 'run `make` first'"), None);
+        assert_eq!(decision("git commit -m \"fix \\`make\\` target\""), None);
+        assert_eq!(decision("cat <<'EOF'\n$(cargo test)\nEOF"), None);
+        assert_eq!(decision("cat <<\\EOF\n`make`\nEOF"), None);
+        assert_eq!(decision("echo \"$(date)\""), None);
+        assert_eq!(decision("x=$(git rev-parse HEAD)"), None);
+        assert_eq!(decision("n=$(( 1 + 2 ))"), None);
+    }
+
+    #[test]
+    fn allows_messages_written_through_a_quoted_heredoc() {
+        // How agents write PR bodies and commit messages: the heavy commands in them are text.
+        let body = "## Verification\nRan `cargo test` and $(make), and it's fine (really).";
+        assert_eq!(decision(&format!("gh pr create --title t --body \"$(cat <<'EOF'\n{body}\nEOF\n)\"")), None);
+        assert_eq!(decision(&format!("git commit -m \"$(cat <<'EOF'\n{body}\nEOF\n)\" && git push")), None);
+    }
+
+    #[test]
+    fn names_the_heavy_command_inside_a_substitution() {
+        let out = run(&json!({"tool_input": {"command": "x=$(cargo test 2>&1)"}})).unwrap();
+        let reason = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        assert!(reason.starts_with("shhtack: `cargo test 2>&1` is heavy work"));
+    }
+
+    #[test]
+    fn denies_heavy_work_behind_runners() {
+        assert!(denied("sudo cargo test"));
+        assert!(denied("sudo -u bob -E make -j8"));
+        assert!(denied("nohup cargo build &"));
+        assert!(denied("exec cargo test"));
+        assert!(denied("command cargo test"));
+        assert!(denied("env cargo test"));
+        assert!(denied("env -i PATH=/usr/bin cargo test"));
+        assert!(denied("env -u FOO make"));
+        assert!(denied("stdbuf -oL cargo test"));
+        assert!(denied("ionice -c3 make -j8"));
+        assert!(denied("ionice -c 2 -n 7 make"));
+        assert!(denied("setsid cargo test"));
+        assert!(denied("timeout -s KILL 60 cargo test"));
+        assert!(denied("sudo nohup nice -n 5 make"));
+        assert!(denied("sudo bash -c 'cargo test'"));
+    }
+
+    #[test]
+    fn allows_light_work_behind_runners() {
+        assert_eq!(decision("sudo apt list --installed"), None);
+        assert_eq!(decision("command -v cargo"), None);
+        assert_eq!(decision("command -v make"), None);
+        assert_eq!(decision("env | grep PATH"), None);
+        assert_eq!(decision("nohup ./server &"), None);
+        assert_eq!(decision("sudo /x/bin/shhtack-run make install"), None);
+        assert_eq!(decision("exec > log 2>&1"), None);
+    }
+
+    #[test]
+    fn reads_a_quoted_or_pathed_command_word_as_the_command() {
+        assert!(denied("\"/usr/bin/make\" -j8"));
+        assert!(denied("\"cargo\" test"));
+        assert!(denied("'make'"));
+        assert!(denied("sudo \"/usr/bin/make\" install"));
+        assert!(denied("/usr/bin/make -j8"));
+        assert!(denied("~/.cargo/bin/cargo test"));
+        assert!(denied("\"$HOME\"/.cargo/bin/cargo test"));
+        assert_eq!(decision("\"$HOME/bin/x\" cargo test"), None);
+        assert_eq!(decision("\"$HOME/clonedrepos/shhtack/bin/shhtack-run\" cargo test"), None);
+        assert_eq!(decision("\"/x/bin/shhtack-run\" make"), None);
+        assert_eq!(decision("./make.sh"), None);
+    }
+
+    #[test]
+    fn denies_heavy_work_after_a_background_job() {
+        assert!(denied("sleep 1 & cargo test"));
+        assert_eq!(decision("cargo --version 2>&1 | tee log"), None);
+    }
+
+    #[test]
+    fn denies_heavy_work_on_the_line_that_opens_a_heredoc() {
+        assert!(denied("cat <<EOF > f && cargo test\nx\nEOF"));
+        assert_eq!(decision("cat <<EOF > f && echo ok\ncargo test\nEOF"), None);
+    }
+
+    #[test]
     fn python_strip_takes_its_separators() {
         assert_eq!(py_strip("\x1c make \u{3000}"), "make");
     }
