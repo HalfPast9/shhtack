@@ -1,7 +1,742 @@
-//! Port of hooks/prompt_nudges.py (in progress).
+//! UserPromptSubmit: log corrections and suggest pstack skills Shri would otherwise have to remember.
+//! Port of hooks/prompt_nudges.py.
+//!
+//! Nudges are suggestions for the agent to mention in one line. Nothing here runs a skill.
+//! - /pstack:correct  the same correction class came up twice in this repo within CORRECTION_WINDOW
+//! - /pstack:ketchup  Shri returns to a chat after KETCHUP_GAP of silence
+//! - /pstack:recall   the first prompt of a chat picks up earlier work
+//!
+//! The data files (`sessions.json`, `corrections.jsonl` in $CLAUDE_PLUGIN_DATA) are read and written
+//! byte for byte the way the Python hook does (json.dumps formatting, key order kept), so either
+//! implementation can pick up the other's files.
 
-use serde_json::Value;
+use regex::Regex;
+use serde_json::{Number, Value};
+use std::fs;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-pub fn run(_event: &Value) -> Option<Value> {
-    None
+use crate::out;
+use py::Json;
+
+const CORRECTION_WINDOW: f64 = 14.0 * 24.0 * 3600.0;
+const KETCHUP_GAP: f64 = 3.0 * 3600.0;
+const SESSION_TTL: f64 = 30.0 * 24.0 * 3600.0;
+
+// First match wins. Tune these from corrections.jsonl, not from guesses.
+const CORRECTION_CLASSES: [(&str, &str); 5] = [
+    (
+        "acted before go",
+        r"\b(no ?one said|nobody (said|asked)|only read|dont (make|change|edit|touch|do anything|implement)|didnt (say|ask)|research,? not implement)",
+    ),
+    ("stopped early", r"\b(keep going|dont stop|why did (u|you) stop|dont hand (it )?off|not blocked by me|run as long)"),
+    (
+        "guessed",
+        r"\b(stop inferring|dont (guess|infer|assume)|lay out (the )?facts|made (that|this|it) up|where did (u|you) get|thats not true)",
+    ),
+    ("wrong runner", r"\b(disregarding nx|use nx|use just|through nx)\b"),
+    (
+        "general",
+        r"\bwhy (did|are|would) (u|you)\b|\bthats (wrong|not what)|\bnot what i (said|asked|meant)|\bi (said|told (u|you))\b|^(undo|revert)\b",
+    ),
+];
+// The regex crate is built without unicode-case, so INJECTED's re.IGNORECASE is spelled out by
+// `ignore_case`. Python's \s also matches \x1c-\x1f; Rust's (Unicode White_Space) doesn't.
+const INJECTED_TAGS: [&str; 3] = ["agent-message", "task-notification", "system-reminder"];
+const INJECTED_TEXT: &str = "Another Claude session sent a message";
+const RECALL: &str = r"where were we|left off|pick (it |this |back |things )?up|continue (the|where|from|on)|(new|last|previous|other|old) chat|keep going|carry on";
+
+fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pattern).expect("valid regex"))
+}
+
+/// A literal matched the way Python's re.IGNORECASE matches it: each ASCII letter also matches its
+/// other case and the non-ASCII letters that lowercase (or case-fold) to it.
+fn ignore_case(literal: &str) -> String {
+    literal
+        .chars()
+        .map(|c| {
+            if !c.is_ascii_alphabetic() {
+                return regex::escape(&c.to_string());
+            }
+            let lower = c.to_ascii_lowercase();
+            let extra = match lower {
+                'i' => "\u{130}\u{131}",
+                'k' => "\u{212a}",
+                's' => "\u{17f}",
+                _ => "",
+            };
+            format!("[{lower}{}{extra}]", lower.to_ascii_uppercase())
+        })
+        .collect()
+}
+
+fn classes() -> &'static [(&'static str, Regex)] {
+    static CLASSES: OnceLock<Vec<(&str, Regex)>> = OnceLock::new();
+    CLASSES.get_or_init(|| {
+        CORRECTION_CLASSES.iter().map(|(name, p)| (*name, Regex::new(p).expect("valid regex"))).collect()
+    })
+}
+
+fn classify(text: &str) -> Option<&'static str> {
+    classes().iter().find(|(_, re)| re.is_match(text)).map(|(name, _)| *name)
+}
+
+fn normalize(prompt: &str) -> String {
+    let lowered: String = prompt.to_lowercase().chars().filter(|c| !matches!(c, '’' | '\'')).collect();
+    lowered.trim_matches(py::is_space).to_string()
+}
+
+/// A string field the way Python's `event.get(key, default)` feeds it on: a non-string value would
+/// crash the Python hook, so it panics here (no output either way).
+fn str_field<'a>(event: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+    event.get(key).map(|v| v.as_str().unwrap_or_else(|| panic!("{key} is not a string")))
+}
+
+pub fn run(event: &Value) -> Option<Value> {
+    // Python crashes (prints nothing, writes nothing) on stdin that isn't a JSON object.
+    let event = event.as_object()?;
+    let prompt = str_field(event, "prompt").unwrap_or("");
+    static INJECTED_RE: OnceLock<Regex> = OnceLock::new();
+    static RECALL_RE: OnceLock<Regex> = OnceLock::new();
+    let injected = INJECTED_RE.get_or_init(|| {
+        let tags: Vec<String> = INJECTED_TAGS.iter().map(|t| ignore_case(t)).collect();
+        let pattern = format!(r"\A[\s\x1c-\x1f]*(<({})\b|{})", tags.join("|"), ignore_case(INJECTED_TEXT));
+        Regex::new(&pattern).expect("valid regex")
+    });
+    if injected.is_match(prompt) {
+        return None; // a subagent hand-back or harness notice, not something Shri typed
+    }
+    // "now" lets tests pin the clock.
+    let now = match event.get("now") {
+        Some(v) => v.clone(),
+        None => {
+            let secs = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock after 1970").as_secs_f64();
+            Value::Number(Number::from_f64(secs).expect("finite"))
+        }
+    };
+    let now_f = py::num(&now);
+    let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
+    let text = normalize(prompt);
+    let cwd = match str_field(event, "cwd") {
+        Some(cwd) => PathBuf::from(cwd),
+        None => std::env::current_dir().expect("cwd"),
+    };
+    let repo = repo_key(&cwd);
+
+    let base = data_dir();
+    let state_path = base.join("sessions.json");
+    let log = base.join("corrections.jsonl");
+    let loaded = load_json(&state_path).unwrap_or(Json::Obj(Vec::new()));
+    let Json::Obj(loaded) = loaded else { panic!("sessions.json is not an object") };
+    let mut sessions: Vec<(String, Json)> = loaded
+        .into_iter()
+        .filter(|(_, s)| now_f - s.get("last").map_or(0.0, Json::num) <= SESSION_TTL)
+        .collect();
+    let existing = sessions.iter().position(|(sid, _)| *sid == session_id);
+    let mut nudges: Vec<String> = Vec::new();
+
+    let mut session = match existing {
+        None => {
+            if regex(&RECALL_RE, RECALL).is_match(&text) {
+                nudges.push(
+                    "Shri seems to be picking up earlier work in a new chat. \
+                     Suggest /pstack:recall to rebuild the working context."
+                        .into(),
+                );
+            }
+            Json::Obj(vec![
+                ("last".into(), Json::Leaf(now.clone())),
+                ("prompts".into(), Json::Leaf(0.into())),
+                ("nudged".into(), Json::Arr(Vec::new())),
+            ])
+        }
+        Some(i) => {
+            let session = sessions[i].1.clone();
+            let gap = now_f - session.key("last").num();
+            if gap >= KETCHUP_GAP {
+                let hours = gap / 3600.0;
+                nudges.push(format!(
+                    "Shri is back after {hours:.0}h away from this chat. \
+                     Suggest /pstack:ketchup to catch up on what changed and what waits on him."
+                ));
+            }
+            session
+        }
+    };
+
+    // A correction corrects something done earlier in this chat, so a chat's first prompt never counts.
+    let cls = if session.key("prompts").num() > 0.0 { classify(&text) } else { None };
+    if let Some(cls) = cls {
+        let short: String = prompt.chars().take(200).collect();
+        let entry = Json::Obj(vec![
+            ("ts".into(), Json::Leaf(now.clone())),
+            ("repo".into(), Json::Leaf(Value::String(repo.clone()))),
+            ("class".into(), Json::Leaf(Value::String(cls.into()))),
+            ("prompt".into(), Json::Leaf(Value::String(short))),
+        ]);
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(&log).expect("open corrections.jsonl");
+        f.write_all(format!("{}\n", entry.dumps()).as_bytes()).expect("append corrections.jsonl");
+        drop(f);
+        let (count, latest) = recent_corrections(&log, &repo, cls, now_f);
+        if count >= 2 {
+            let Some(Json::Arr(nudged)) = session.get_mut("nudged") else { panic!("session has no nudged list") };
+            if !nudged.iter().any(|n| matches!(n, Json::Leaf(Value::String(s)) if s == cls)) {
+                nudged.push(Json::Leaf(Value::String(cls.into())));
+                nudges.push(format!(
+                    "The '{cls}' correction has come up {count} times in this repo in the last 14 days \
+                     (latest: {}). Suggest /pstack:correct to turn it into a check.",
+                    latest.as_ref().map_or_else(|| "None".to_string(), py::repr),
+                ));
+            }
+        }
+    }
+
+    session.set("last", Json::Leaf(now));
+    let prompts = py::add_one(session.key("prompts"));
+    session.set("prompts", prompts);
+    match existing {
+        Some(i) => sessions[i].1 = session,
+        None => sessions.push((session_id, session)),
+    }
+    write_json(&state_path, &Json::Obj(sessions));
+
+    if nudges.is_empty() {
+        return None;
+    }
+    let context: Vec<String> =
+        nudges.iter().map(|n| format!("shhtack nudge: {n} Mention it in one line; don't run it.")).collect();
+    Some(out::context("UserPromptSubmit", &context.join("\n")))
+}
+
+fn data_dir() -> PathBuf {
+    let base = match std::env::var_os("CLAUDE_PLUGIN_DATA").filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let home = std::env::var_os("HOME").map(PathBuf::from).or_else(std::env::home_dir).expect("home");
+            home.join(".local").join("state").join("shhtack")
+        }
+    };
+    fs::create_dir_all(&base).expect("create data dir");
+    base
+}
+
+/// Python's non-strict `Path.resolve()`: absolute, symlinks resolved where the path exists, the rest
+/// taken as written.
+fn resolve(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().expect("cwd").join(path) };
+    let mut out = PathBuf::from("/");
+    for part in absolute.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => {
+                let next = out.join(name);
+                out = fs::canonicalize(&next).unwrap_or(next);
+            }
+        }
+    }
+    out
+}
+
+fn repo_key(cwd: &Path) -> String {
+    let path = resolve(cwd);
+    let root = path.ancestors().find(|c| c.join(".git").exists()).unwrap_or(&path);
+    root.to_string_lossy().into_owned()
+}
+
+/// Python's `Path.read_text()`: UTF-8 with universal newlines. A decode error is a ValueError.
+fn read_text(path: &Path) -> std::io::Result<Result<String, ()>> {
+    let bytes = fs::read(path)?;
+    Ok(String::from_utf8(bytes).map(|t| t.replace("\r\n", "\n").replace('\r', "\n")).map_err(|_| ()))
+}
+
+/// `load_json`: None (the default) when the file can't be read or isn't JSON.
+fn load_json(path: &Path) -> Option<Json> {
+    Json::parse(&read_text(path).ok()?.ok()?)
+}
+
+fn write_json(path: &Path, value: &Json) {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, value.dumps()).expect("write state");
+    fs::rename(&tmp, path).expect("replace state");
+}
+
+fn recent_corrections(log: &Path, repo: &str, cls: &str, now: f64) -> (usize, Option<Value>) {
+    let Ok(text) = read_text(log) else { return (0, None) };
+    let text = text.expect("corrections.jsonl is not UTF-8"); // Python doesn't catch this either
+    let (mut count, mut latest) = (0, None);
+    for line in py::splitlines(&text) {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
+        let entry = entry.as_object().expect("log entry is not an object");
+        if entry.get("repo").and_then(Value::as_str) == Some(repo)
+            && entry.get("class").and_then(Value::as_str) == Some(cls)
+            && now - entry.get("ts").map_or(0.0, py::num) <= CORRECTION_WINDOW
+        {
+            count += 1;
+            latest = Some(entry.get("prompt").cloned().unwrap_or(Value::Null));
+        }
+    }
+    (count, latest)
+}
+
+/// Python semantics the port has to reproduce: json.dumps formatting, repr(), str(), whitespace.
+/// Candidates for a shared module if another hook needs them.
+pub(crate) mod py {
+    use serde_json::{Number, Value};
+
+    /// A JSON value that keeps object key order, like a Python dict from json.loads.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Json {
+        Obj(Vec<(String, Json)>),
+        Arr(Vec<Json>),
+        Leaf(Value),
+    }
+
+    impl Json {
+        /// json.loads, keeping key order (a repeated key keeps its first place and its last value).
+        pub fn parse(text: &str) -> Option<Json> {
+            let mut p = Parser { s: text, i: 0 };
+            let value = p.value()?;
+            p.ws();
+            (p.i == text.len()).then_some(value)
+        }
+
+        /// json.dumps with its defaults: ", " and ": " separators, ensure_ascii.
+        pub fn dumps(&self) -> String {
+            let mut out = String::new();
+            self.write(&mut out);
+            out
+        }
+
+        fn write(&self, out: &mut String) {
+            match self {
+                Json::Obj(items) => {
+                    out.push('{');
+                    for (n, (k, v)) in items.iter().enumerate() {
+                        if n > 0 {
+                            out.push_str(", ");
+                        }
+                        dump_str(k, out);
+                        out.push_str(": ");
+                        v.write(out);
+                    }
+                    out.push('}');
+                }
+                Json::Arr(items) => {
+                    out.push('[');
+                    for (n, v) in items.iter().enumerate() {
+                        if n > 0 {
+                            out.push_str(", ");
+                        }
+                        v.write(out);
+                    }
+                    out.push(']');
+                }
+                Json::Leaf(v) => dump_value(v, out),
+            }
+        }
+
+        pub fn get(&self, key: &str) -> Option<&Json> {
+            match self {
+                Json::Obj(items) => items.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+                _ => panic!("not an object"), // Python: AttributeError on .get
+            }
+        }
+
+        /// `obj[key]`: a missing key is a KeyError in Python.
+        pub fn key(&self, key: &str) -> &Json {
+            self.get(key).unwrap_or_else(|| panic!("KeyError: {key}"))
+        }
+
+        pub fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
+            match self {
+                Json::Obj(items) => items.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
+                _ => panic!("not an object"),
+            }
+        }
+
+        /// `obj[key] = value`: replaces in place, or appends a new key.
+        pub fn set(&mut self, key: &str, value: Json) {
+            match self.get_mut(key) {
+                Some(slot) => *slot = value,
+                None => match self {
+                    Json::Obj(items) => items.push((key.into(), value)),
+                    _ => unreachable!(),
+                },
+            }
+        }
+
+        pub fn num(&self) -> f64 {
+            match self {
+                Json::Leaf(v) => num(v),
+                _ => panic!("not a number"),
+            }
+        }
+    }
+
+    /// A number as Python does arithmetic on it (bool is an int); anything else is a TypeError.
+    pub fn num(value: &Value) -> f64 {
+        match value {
+            Value::Number(n) => n.as_f64().expect("number"),
+            Value::Bool(b) => f64::from(u8::from(*b)),
+            _ => panic!("TypeError: not a number"),
+        }
+    }
+
+    /// `x + 1`, keeping int as int and float as float.
+    pub fn add_one(value: &Json) -> Json {
+        let Json::Leaf(v) = value else { panic!("TypeError: not a number") };
+        let n = match v {
+            Value::Bool(b) => Number::from(i64::from(*b) + 1),
+            Value::Number(n) if n.is_i64() => Number::from(n.as_i64().expect("i64") + 1),
+            Value::Number(n) if n.is_u64() => Number::from(n.as_u64().expect("u64") + 1),
+            Value::Number(n) => Number::from_f64(n.as_f64().expect("f64") + 1.0).expect("finite"),
+            _ => panic!("TypeError: not a number"),
+        };
+        Json::Leaf(Value::Number(n))
+    }
+
+    struct Parser<'a> {
+        s: &'a str,
+        i: usize,
+    }
+
+    impl Parser<'_> {
+        fn ws(&mut self) {
+            while matches!(self.s.as_bytes().get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                self.i += 1;
+            }
+        }
+
+        fn eat(&mut self, b: u8) -> bool {
+            self.ws();
+            let hit = self.s.as_bytes().get(self.i) == Some(&b);
+            if hit {
+                self.i += 1;
+            }
+            hit
+        }
+
+        fn value(&mut self) -> Option<Json> {
+            self.ws();
+            match *self.s.as_bytes().get(self.i)? {
+                b'{' => {
+                    self.i += 1;
+                    let mut items: Vec<(String, Json)> = Vec::new();
+                    if self.eat(b'}') {
+                        return Some(Json::Obj(items));
+                    }
+                    loop {
+                        self.ws();
+                        let Json::Leaf(Value::String(key)) = self.string()? else { return None };
+                        if !self.eat(b':') {
+                            return None;
+                        }
+                        let value = self.value()?;
+                        match items.iter_mut().find(|(k, _)| *k == key) {
+                            Some(slot) => slot.1 = value,
+                            None => items.push((key, value)),
+                        }
+                        if self.eat(b'}') {
+                            return Some(Json::Obj(items));
+                        }
+                        if !self.eat(b',') {
+                            return None;
+                        }
+                    }
+                }
+                b'[' => {
+                    self.i += 1;
+                    let mut items = Vec::new();
+                    if self.eat(b']') {
+                        return Some(Json::Arr(items));
+                    }
+                    loop {
+                        items.push(self.value()?);
+                        if self.eat(b']') {
+                            return Some(Json::Arr(items));
+                        }
+                        if !self.eat(b',') {
+                            return None;
+                        }
+                    }
+                }
+                b'"' => self.string(),
+                _ => {
+                    // A number or literal: up to the next delimiter, decoded by serde_json.
+                    let start = self.i;
+                    while self.s.as_bytes().get(self.i).is_some_and(|b| !b" \t\n\r,]}:".contains(b)) {
+                        self.i += 1;
+                    }
+                    serde_json::from_str(&self.s[start..self.i]).ok().map(Json::Leaf)
+                }
+            }
+        }
+
+        fn string(&mut self) -> Option<Json> {
+            let b = self.s.as_bytes();
+            if b.get(self.i) != Some(&b'"') {
+                return None;
+            }
+            let start = self.i;
+            self.i += 1;
+            loop {
+                match *b.get(self.i)? {
+                    b'"' => break,
+                    b'\\' => self.i += 2,
+                    _ => self.i += 1,
+                }
+            }
+            self.i += 1;
+            serde_json::from_str(self.s.get(start..self.i)?).ok().map(Json::Leaf)
+        }
+    }
+
+    fn dump_value(value: &Value, out: &mut String) {
+        match value {
+            Value::Null => out.push_str("null"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Number(n) if n.is_f64() => out.push_str(&float(n.as_f64().expect("f64"))),
+            Value::Number(n) => out.push_str(&n.to_string()),
+            Value::String(s) => dump_str(s, out),
+            Value::Array(items) => Json::Arr(items.iter().cloned().map(Json::Leaf).collect()).write(out),
+            Value::Object(map) => {
+                Json::Obj(map.iter().map(|(k, v)| (k.clone(), Json::Leaf(v.clone()))).collect()).write(out)
+            }
+        }
+    }
+
+    /// A string as json.dumps writes it with ensure_ascii: everything outside ' '..'~' escaped.
+    fn dump_str(s: &str, out: &mut String) {
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                '\u{8}' => out.push_str("\\b"),
+                '\u{c}' => out.push_str("\\f"),
+                ' '..='~' => out.push(c),
+                _ => {
+                    let mut units = [0u16; 2];
+                    for unit in c.encode_utf16(&mut units) {
+                        out.push_str(&format!("\\u{unit:04x}"));
+                    }
+                }
+            }
+        }
+        out.push('"');
+    }
+
+    /// repr(float): the shortest digits that round-trip, scientific below 1e-4 or from 1e16 up.
+    pub fn float(f: f64) -> String {
+        if f.is_nan() {
+            return "NaN".into();
+        }
+        if f.is_infinite() {
+            return if f > 0.0 { "Infinity" } else { "-Infinity" }.into();
+        }
+        let sci = format!("{f:e}");
+        let (mantissa, exp) = sci.split_once('e').expect("exponent");
+        let exp: i32 = exp.parse().expect("exponent");
+        let (sign, mantissa) = mantissa.strip_prefix('-').map_or(("", mantissa), |m| ("-", m));
+        let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+        if !(-4..16).contains(&exp) {
+            let sign_e = if exp < 0 { '-' } else { '+' };
+            return format!("{sign}{mantissa}e{sign_e}{:02}", exp.abs());
+        }
+        if exp < 0 {
+            return format!("{sign}0.{}{digits}", "0".repeat((-exp - 1) as usize));
+        }
+        let int_len = exp as usize + 1;
+        if digits.len() <= int_len {
+            format!("{sign}{digits}{}.0", "0".repeat(int_len - digits.len()))
+        } else {
+            format!("{sign}{}.{}", &digits[..int_len], &digits[int_len..])
+        }
+    }
+
+    /// str(x) for a value from json.loads.
+    pub fn str(value: &Value) -> String {
+        match value {
+            Value::String(s) => s.clone(),
+            other => repr(other),
+        }
+    }
+
+    /// repr(x) for a value from json.loads.
+    pub fn repr(value: &Value) -> String {
+        match value {
+            Value::Null => "None".into(),
+            Value::Bool(b) => if *b { "True" } else { "False" }.into(),
+            Value::Number(n) if n.is_f64() => match n.as_f64().expect("f64") {
+                f if f.is_nan() => "nan".into(),
+                f if f.is_infinite() => if f > 0.0 { "inf" } else { "-inf" }.into(),
+                f => float(f),
+            },
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => repr_str(s),
+            Value::Array(items) => format!("[{}]", items.iter().map(repr).collect::<Vec<_>>().join(", ")),
+            Value::Object(map) => format!(
+                "{{{}}}",
+                map.iter().map(|(k, v)| format!("{}: {}", repr_str(k), repr(v))).collect::<Vec<_>>().join(", ")
+            ),
+        }
+    }
+
+    /// repr(str): single quotes unless the text has ' and no ", printable characters kept as is.
+    pub fn repr_str(s: &str) -> String {
+        let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push(quote);
+        for c in s.chars() {
+            match c {
+                c if c == quote || c == '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+                c if (c as u32) < 0x7f || printable(c) => out.push(c),
+                c if (c as u32) <= 0xff => out.push_str(&format!("\\x{:02x}", c as u32)),
+                c if (c as u32) <= 0xffff => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push_str(&format!("\\U{:08x}", c as u32)),
+            }
+        }
+        out.push(quote);
+        out
+    }
+
+    /// str.isprintable() for a non-ASCII character: not a separator (Z*) or other (C*). Unassigned
+    /// code points (Cn) need the Unicode tables and count as printable here.
+    fn printable(c: char) -> bool {
+        let u = c as u32;
+        let separator = c.is_whitespace(); // Zs, Zl, Zp (and Cc, handled by is_control)
+        let format = matches!(u,
+            0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2 | 0x180E
+            | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF
+            | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F);
+        let private = matches!(u, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD);
+        !(c.is_control() || separator || format || private)
+    }
+
+    /// str.isspace().
+    pub fn is_space(c: char) -> bool {
+        c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
+    }
+
+    /// str.splitlines().
+    pub fn splitlines(text: &str) -> Vec<&str> {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut chars = text.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            if matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+                lines.push(&text[start..i]);
+                start = i + c.len_utf8();
+                if c == '\r' && chars.peek().map(|(_, n)| *n) == Some('\n') {
+                    chars.next();
+                    start += 1;
+                }
+            }
+        }
+        if start < text.len() {
+            lines.push(&text[start..]);
+        }
+        lines
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn floats_match_python_repr() {
+            for (f, want) in [
+                (1e16, "1e+16"),
+                (1.5e-5, "1.5e-05"),
+                (0.0001, "0.0001"),
+                (1e15, "1000000000000000.0"),
+                (100.0, "100.0"),
+                (0.0, "0.0"),
+                (-0.0, "-0.0"),
+                (1733400000.123456, "1733400000.123456"),
+                (1.2345e20, "1.2345e+20"),
+                (-2.5e-7, "-2.5e-07"),
+                (0.1, "0.1"),
+            ] {
+                assert_eq!(float(f), want);
+            }
+        }
+
+        #[test]
+        fn dumps_like_python() {
+            let text = r#"{"b": {"last": 1.5, "prompts": 2, "nudged": ["x"]}, "a": {}, "c": []}"#;
+            assert_eq!(Json::parse(text).unwrap().dumps(), text);
+            let compact = Json::parse(r#"{"z":1,"a":[1,2],"z":3}"#).unwrap();
+            assert_eq!(compact.dumps(), r#"{"z": 3, "a": [1, 2]}"#);
+            let s = Json::Leaf(Value::String("don’t \"x\"\n\u{7f}é😀\\".into()));
+            assert_eq!(s.dumps(), r#""don\u2019t \"x\"\n\u007f\u00e9\ud83d\ude00\\""#);
+            assert!(Json::parse("{\"a\": 1} x").is_none());
+            assert!(Json::parse("[1,]").is_none());
+        }
+
+        #[test]
+        fn repr_like_python() {
+            assert_eq!(repr_str("dont"), "'dont'");
+            assert_eq!(repr_str("don't"), "\"don't\"");
+            assert_eq!(repr_str("it's \"x\""), "'it\\'s \"x\"'");
+            assert_eq!(repr_str("a\nb\\\u{1}\u{a0}é’\u{200b}"), "'a\\nb\\\\\\x01\\xa0é’\\u200b'");
+            assert_eq!(repr(&Value::Null), "None");
+        }
+
+        #[test]
+        fn rounds_hours_like_python() {
+            // Python's f"{x:.0f}" rounds half to even.
+            for (x, want) in [(2.5, "2"), (3.5, "4"), (0.5, "0"), (4.5, "4"), (3.4999, "3")] {
+                assert_eq!(format!("{x:.0}"), want);
+            }
+        }
+
+        #[test]
+        fn splits_lines_like_python() {
+            assert_eq!(splitlines("a\r\nb\rc\n\nd\u{2028}e\n"), vec!["a", "b", "c", "", "d", "e"]);
+            assert_eq!(splitlines(""), Vec::<&str>::new());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_corrections() {
+        assert_eq!(classify("why are u changing the site? no one said to"), Some("acted before go"));
+        assert_eq!(classify("dont stop now"), Some("stopped early"));
+        assert_eq!(classify("where did you get that"), Some("guessed"));
+        assert_eq!(classify("use nx for that"), Some("wrong runner"));
+        assert_eq!(classify("undo that"), Some("general"));
+        assert_eq!(classify("add a watchdog test"), None);
+    }
+
+    #[test]
+    fn normalizes_quotes_and_case() {
+        assert_eq!(normalize("  Don’t TOUCH it's\u{1c} "), "dont touch its");
+    }
+
+    #[test]
+    fn resolves_missing_paths_lexically() {
+        assert_eq!(resolve(Path::new("/nonexistent-shhtack/a/../b/./c")), PathBuf::from("/nonexistent-shhtack/b/c"));
+    }
 }
