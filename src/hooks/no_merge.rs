@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::Value;
 
+use crate::shell::shlex_split;
+
 use crate::{out, shell};
 
 const PROTECTED: [&str; 2] = ["main", "master"];
@@ -33,11 +35,6 @@ const NOT_S: &str = r"[^\s\x1c-\x1f]";
 
 fn py_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
-}
-
-/// Python's `\w` (str.isalnum() or `_`), as near as std gets.
-fn py_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
 }
 
 /// Python's IGNORECASE for patterns spelled in ASCII lowercase: every character that matches an ASCII
@@ -145,67 +142,6 @@ fn get_or_empty<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 // --- Python stdlib pieces the hook leans on ------------------------------------------------------
-
-/// `shlex.split(s)`: POSIX mode, whitespace_split, no comments. Err where shlex raises ValueError.
-fn shlex_split(s: &str) -> Result<Vec<String>, ()> {
-    #[derive(Clone, Copy)]
-    enum State {
-        Space,
-        Word,
-        Quote(char),
-        Escape(Option<char>), // the quote the escape sits in, or None in a word
-    }
-    let whitespace = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
-    let mut tokens = Vec::new();
-    let mut token = String::new();
-    let mut state = State::Space;
-    let mut chars = s.chars();
-    loop {
-        let next = chars.next();
-        match (state, next) {
-            (State::Space, None) => break,
-            (State::Space, Some(c)) if whitespace(c) => {}
-            (State::Space, Some('\\')) => state = State::Escape(None),
-            (State::Space, Some(c @ ('\'' | '"'))) => state = State::Quote(c),
-            (State::Space, Some(c)) => {
-                token.push(c);
-                state = State::Word;
-            }
-            (State::Quote(_), None) => return Err(()),
-            (State::Quote(q), Some(c)) => {
-                if c == q {
-                    state = State::Word;
-                } else if c == '\\' && q == '"' {
-                    state = State::Escape(Some(q));
-                } else {
-                    token.push(c);
-                }
-            }
-            (State::Escape(_), None) => return Err(()),
-            (State::Escape(within), Some(c)) => {
-                if let Some(q) = within {
-                    if c != '\\' && c != q {
-                        token.push('\\');
-                    }
-                }
-                token.push(c);
-                state = within.map_or(State::Word, State::Quote);
-            }
-            (State::Word, None) => {
-                tokens.push(std::mem::take(&mut token));
-                break;
-            }
-            (State::Word, Some(c)) if whitespace(c) => {
-                tokens.push(std::mem::take(&mut token));
-                state = State::Space;
-            }
-            (State::Word, Some(c @ ('\'' | '"'))) => state = State::Quote(c),
-            (State::Word, Some('\\')) => state = State::Escape(None),
-            (State::Word, Some(c)) => token.push(c),
-        }
-    }
-    Ok(tokens)
-}
 
 /// `str.split()`: runs of whitespace separate words.
 fn py_split(s: &str) -> Vec<String> {
@@ -331,7 +267,7 @@ fn on_protected_branch(cwd: &str) -> bool {
 }
 
 fn pushes_to_protected(segment: &str, cwd: &Option<String>) -> bool {
-    let words = shlex_split(segment).unwrap_or_else(|()| py_split(segment));
+    let words = shlex_split(segment).unwrap_or_else(|| py_split(segment));
     // A quoted command (`bash -c "..."`, `sh -c '...'`) is one word to shlex: check it as a command too.
     if words.iter().any(|w| w != segment && w.contains(' ') && pushes_to_protected(w, cwd)) {
         return true;
@@ -445,75 +381,12 @@ fn merge_problem(args: &str, transcript_path: Option<&Value>) -> Option<String> 
     None
 }
 
-/// Heredoc bodies are stdin data (commit messages, PR bodies), not commands. Quoted strings stay checked,
-/// so `bash -c "git push origin main"` is still caught.
-///
-/// Exactly what the Python hook's `re.sub(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", "", command,
-/// flags=re.DOTALL)` removes, which differs from `shell::strip_heredocs`: the terminator can't be the first
-/// body line, the lazy body runs to the first later line starting with the word, and an unquoted word
-/// can backtrack to a prefix of itself.
-fn strip_heredocs(command: &str) -> String {
-    let chars: Vec<char> = command.chars().collect();
-    let mut out = String::with_capacity(command.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if let Some(end) = heredoc_at(&chars, i) {
-            i = end;
-        } else {
-            out.push(chars[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
-/// If the heredoc pattern matches at `start`, the index just past its terminator word.
-fn heredoc_at(c: &[char], start: usize) -> Option<usize> {
-    if c.get(start..start + 2)? != ['<', '<'] {
-        return None;
-    }
-    let mut i = start + 2;
-    if c.get(i) == Some(&'-') {
-        i += 1;
-    }
-    while c.get(i).copied().is_some_and(py_space) {
-        i += 1;
-    }
-    let quote = c.get(i).copied().filter(|q| matches!(q, '\'' | '"'));
-    if quote.is_some() {
-        i += 1;
-    }
-    let mut run = i;
-    while c.get(run).copied().is_some_and(py_word) {
-        run += 1;
-    }
-    if run == i {
-        return None;
-    }
-    if let Some(q) = quote {
-        if c.get(run) != Some(&q) {
-            return None;
-        }
-        return heredoc_body_end(c, run + 1, &c[i..run]);
-    }
-    (i + 1..=run).rev().find_map(|end| heredoc_body_end(c, end, &c[i..end]))
-}
-
-/// `[^\n]*\n.*?\n\s*WORD\b` from `pos`: the index just past the terminator, if there is one.
-fn heredoc_body_end(c: &[char], pos: usize, word: &[char]) -> Option<usize> {
-    let body = pos + c[pos..].iter().position(|&ch| ch == '\n')? + 1;
-    (body..c.len()).filter(|&p| c[p] == '\n').find_map(|p| {
-        let mut j = p + 1;
-        while c.get(j).copied().is_some_and(py_space) {
-            j += 1;
-        }
-        let end = j + word.len();
-        (c.get(j..end) == Some(word) && !c.get(end).copied().is_some_and(py_word)).then_some(end)
-    })
-}
-
 fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>) -> Option<String> {
-    let command = strip_heredocs(command);
+    // Heredoc bodies are stdin data (commit messages, PR bodies), not commands. Quoted strings stay
+    // checked, so `bash -c "git push origin main"` is still caught. The shared reader ends a heredoc where
+    // bash does; the Python regex didn't (its body couldn't end on the first line), which let
+    // `cat <<EOF⏎EOF⏎<push to main>⏎EOF` hide the push.
+    let command = crate::shell::strip_heredocs(command);
     for found in pr_merge().captures_iter(&command) {
         if let Some(problem) = merge_problem(&found["args"], transcript_path) {
             return Some(problem);
@@ -794,11 +667,11 @@ mod tests {
     #[test]
     fn shlex_split_like_python() {
         let split = |s: &str| shlex_split(s).map(|w| w.join("|"));
-        assert_eq!(split(r#"bash -c "git push origin main""#), Ok("bash|-c|git push origin main".into()));
-        assert_eq!(split(r#"a'b c'd "e\"f\g" '' x\ y"#), Ok(r#"ab cd|e"f\g||x y"#.into()));
-        assert_eq!(split("  \t"), Ok("".into()));
-        assert_eq!(split("'open"), Err(()));
-        assert_eq!(split("trailing\\"), Err(()));
+        assert_eq!(split(r#"bash -c "git push origin main""#), Some("bash|-c|git push origin main".into()));
+        assert_eq!(split(r#"a'b c'd "e\"f\g" '' x\ y"#), Some(r#"ab cd|e"f\g||x y"#.into()));
+        assert_eq!(split("  \t"), Some("".into()));
+        assert_eq!(split("'open"), None);
+        assert_eq!(split("trailing\\"), None);
     }
 
     #[test]
@@ -809,14 +682,11 @@ mod tests {
     }
 
     #[test]
-    fn heredocs_strip_like_the_python_regex() {
-        assert_eq!(strip_heredocs("cat <<'EOF'\nbody\nEOF\nls"), "cat \nls");
-        // The terminator is never the first body line, so the body runs on to the next EOF.
-        assert_eq!(strip_heredocs("cat <<EOF\nEOF\nrm x\nEOF\nls"), "cat \nls");
-        // An unquoted word backtracks to a prefix of itself.
-        assert_eq!(strip_heredocs("cat <<EOFX\nbody\nEOF\nls"), "cat \nls");
-        assert_eq!(strip_heredocs("cat <<'EOFX'\nbody\nEOF\nls"), "cat <<'EOFX'\nbody\nEOF\nls");
-        assert_eq!(strip_heredocs("grep x <<< \"$v\""), "grep x <<< \"$v\"");
+    fn a_heredoc_that_ends_early_cannot_hide_a_push() {
+        // Found while porting: the Python regex's heredoc body couldn't end on its first line, so it ran
+        // on to the next EOF and swallowed the push bash would actually run.
+        let cmd = "cat <<EOF\nEOF\ngit push origin main\nEOF";
+        assert_eq!(violation(cmd, Some("/".into()), None).as_deref(), Some("pushing to main"));
     }
 
     #[test]

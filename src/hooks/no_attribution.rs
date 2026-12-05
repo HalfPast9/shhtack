@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::shell::shlex_split;
+
 use crate::out;
 
 const COMMIT_OR_PR: &str = r"\bgit\b[^\n;&|]*\bcommit\b|\bgh[\s\x1c-\x1f]+pr[\s\x1c-\x1f]+(create|edit|comment)\b";
@@ -36,65 +38,6 @@ fn attribution() -> &'static Regex {
         );
         Regex::new(&pattern).expect("valid regex")
     })
-}
-
-/// Python's `shlex.split(text, posix=True)`; None where it raises ValueError (an open quote, or a
-/// backslash at the end).
-fn shlex_split(text: &str) -> Option<Vec<String>> {
-    #[derive(Clone, Copy)]
-    enum State {
-        Space,
-        Word,
-        Quote(char),
-        Escape { back_to_quote: Option<char> },
-    }
-    let is_space = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
-    let mut words = Vec::new();
-    let mut chars = text.chars();
-    loop {
-        let mut token = String::new();
-        let mut quoted = false;
-        let mut state = State::Space;
-        let ended = loop {
-            let next = chars.next();
-            match (state, next) {
-                (State::Space | State::Word, None) => break true,
-                (State::Space, Some(c)) if is_space(c) => {}
-                (State::Word, Some(c)) if is_space(c) => break false,
-                (State::Space | State::Word, Some('\\')) => state = State::Escape { back_to_quote: None },
-                (State::Space | State::Word, Some(q @ ('\'' | '"'))) => state = State::Quote(q),
-                (State::Space | State::Word, Some(c)) => {
-                    token.push(c);
-                    state = State::Word;
-                }
-                (State::Quote(_), None) | (State::Escape { .. }, None) => return None,
-                (State::Quote(q), Some(c)) => {
-                    quoted = true;
-                    if c == q {
-                        state = State::Word;
-                    } else if c == '\\' && q == '"' {
-                        state = State::Escape { back_to_quote: Some(q) };
-                    } else {
-                        token.push(c);
-                    }
-                }
-                (State::Escape { back_to_quote }, Some(c)) => {
-                    // Inside double quotes a backslash only escapes itself and the quote.
-                    if back_to_quote.is_some_and(|q| c != '\\' && c != q) {
-                        token.push('\\');
-                    }
-                    token.push(c);
-                    state = back_to_quote.map_or(State::Word, State::Quote);
-                }
-            }
-        };
-        if !token.is_empty() || quoted {
-            words.push(token);
-        }
-        if ended {
-            return Some(words);
-        }
-    }
 }
 
 /// The files a `-F`/`--file`/`--body-file` flag points the message at (not `-` for stdin).

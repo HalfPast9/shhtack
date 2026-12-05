@@ -40,7 +40,18 @@ fn run_bin(bin: &Path, hook: &str, event: &Value, env: &[(&str, &Path)], unset: 
     for (key, value) in env {
         cmd.env(key, value);
     }
-    let mut child = cmd.spawn().unwrap();
+    // A binary just copied by this test can be "text file busy" for a moment: a parallel test's fork can
+    // still hold the copy's write descriptor. Retry briefly instead of failing at random.
+    let mut tries = 0;
+    let mut child = loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => break other.unwrap(),
+        }
+    };
     child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{hook} failed: {}", String::from_utf8_lossy(&output.stderr));

@@ -40,8 +40,6 @@ const LIGHT: &str = r"\s--(version|help)\b|\s-h\s*$";
 /// the same names, since no name can start with it.
 const WRAPPER_VAR: &str = r#"\b([A-Za-z_][A-Za-z0-9_]*)=["']?\S*shhtack-run["']?(?:\s|;|&|$)"#;
 const VAR_USE: &str = r"^\s*(?:\(\s*)?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\s";
-/// shell::strip_quotes, but `\\.` also takes a newline, as Python's re.DOTALL does.
-const QUOTED: &str = r#"(?s)'[^']*'|"(?:[^"\\]|\\.)*""#;
 
 /// Compile a pattern written in Python's re syntax, with Python's `\s` (Rust's plus \x1c-\x1f).
 fn py_regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
@@ -59,7 +57,6 @@ fn py_strip(text: &str) -> &str {
 /// The first segment of `command` that is heavy work not run through the wrapper, stripped.
 fn unwrapped_heavy(command: &str) -> Option<String> {
     static WRAPPER_VAR_RE: OnceLock<Regex> = OnceLock::new();
-    static QUOTED_RE: OnceLock<Regex> = OnceLock::new();
     static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
     static VAR_USE_RE: OnceLock<Regex> = OnceLock::new();
     static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
@@ -70,7 +67,7 @@ fn unwrapped_heavy(command: &str) -> Option<String> {
         .map(|c| c.get(1).expect("group 1").as_str())
         .collect();
     // Text inside heredocs and quotes (commit messages, PR bodies) is data, not commands.
-    let command = py_regex(&QUOTED_RE, QUOTED).replace_all(&shell::strip_heredocs(command), "''").into_owned();
+    let command = shell::strip_quotes(&shell::strip_heredocs(command));
     let heavy = py_regex(&HEAVY_RE, &format!("(?x){ENV_PREFIX}{HEAVY}"));
     for segment in shell::segments(&command) {
         if segment.contains("shhtack-run") || py_regex(&LIGHT_RE, LIGHT).is_match(segment) {
