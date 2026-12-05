@@ -103,6 +103,8 @@ class HeavyCommands(unittest.TestCase):
         self.assertEqual(self.decision("cd ros && npx nx test ros"), "deny")
         self.assertEqual(self.decision("docker run --rm -v $PWD:/work arc-dev colcon build"), "deny")
         self.assertEqual(self.decision("PYTHONPATH=src .venv/bin/python -m pytest -q"), "deny")
+        # Missed in the first real-session check: pytest behind uv run's own flags.
+        self.assertEqual(self.decision("cd /tmp/x && uv run --no-project --with pytest python3 -m pytest -q -s"), "deny")
 
     def test_allows_wrapped_and_light_commands(self):
         self.assertIsNone(self.decision("cd ros && /x/bin/shhtack-run npx nx test ros"))

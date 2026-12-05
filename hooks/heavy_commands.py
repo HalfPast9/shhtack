@@ -29,6 +29,8 @@ HEAVY = re.compile(ENV_PREFIX + r"""(
   | ros2\s+launch\b | gz\s+sim\b
   | next\s+build\b | tsc\b | gradle\b | mvn\b
 )""", re.VERBOSE)
+# Heavy work launched through another runner (uv run, poetry run, xargs), matched anywhere in a segment.
+ANYWHERE = re.compile(r"\bpython3?(\.\d+)?\s+-m\s+pytest\b|\b(uv|poetry|pdm|hatch)\s+run\b.*\bpytest\b")
 LIGHT = re.compile(r"\s--(version|help)\b|\s-h\s*$")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", re.DOTALL)
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", re.DOTALL)
@@ -40,7 +42,7 @@ def unwrapped_heavy(command):
     for segment in SEGMENT.split(command):
         if "shhtack-run" in segment or LIGHT.search(segment):
             continue
-        if HEAVY.search(segment):
+        if HEAVY.search(segment) or ANYWHERE.search(segment):
             return segment.strip()
     return None
 
