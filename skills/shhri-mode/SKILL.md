@@ -38,6 +38,8 @@ The session-start context gives the path to `poteto-mode`. If it is missing, tak
 - deleting data
 - any outbound message (email, chat, a comment on someone else's issue or PR), one confirmation per message
 
+Pushing branches and opening PRs are not on the list: do them without asking. Never merge.
+
 "new task", or a new open question, returns to Talk.
 
 ## Standard first
