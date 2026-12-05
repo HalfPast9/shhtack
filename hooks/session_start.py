@@ -37,6 +37,7 @@ def main():
         f"shhri-mode is loaded (shhtack SessionStart hook, source: {source}). "
         "Follow it for this whole session.\n"
         f"pstack poteto-mode: {poteto or 'not installed'}\n"
+        f"shhtack-run (capped wrapper for heavy commands): {ROOT / 'bin' / 'shhtack-run'}\n"
     )
     context = header + strip_frontmatter(MODE.read_text())
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))

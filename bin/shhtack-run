@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Run a heavy command (build, test, install, sim, docker) inside one capped systemd slice shared by
+# every agent, so agent work can't take the laptop down. Generalized from the hackathon's pnt-work/run.
+#
+#   shhtack-run <command...>
+#
+# The cap: shhtack-work.slice gets 85% of RAM and CPU (MemoryHigh 80%). A job that outgrows it is
+# killed (exit 137), not the laptop. Docker containers join the slice via --cgroup-parent.
+# Admission: before starting, wait until the slice holds < 70% of RAM, MemAvailable > 15% of RAM,
+# 1-min load < 85% of cores, and 10 s have passed since the last admission. SHHTACK_NOWAIT=1 skips it.
+# Without a systemd user manager (macOS, containers) it only nices the command.
+set -u
+SLICE=shhtack-work.slice
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/shhtack"
+mkdir -p "$STATE"
+
+if ! command -v systemd-run >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
+  exec nice -n 10 "$@"
+fi
+
+total_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+cores=$(nproc)
+unit="$HOME/.config/systemd/user/$SLICE"
+want="# Caps all agent work (shhtack bin/shhtack-run). Delete to remove.
+[Slice]
+CPUQuota=$((cores * 85))%
+MemoryHigh=$((total_kb * 80 / 100))K
+MemoryMax=$((total_kb * 85 / 100))K
+MemorySwapMax=2G
+TasksMax=4000"
+if [ "$(cat "$unit" 2>/dev/null)" != "$want" ]; then
+  mkdir -p "$(dirname "$unit")" && printf '%s\n' "$want" > "$unit" && systemctl --user daemon-reload
+fi
+
+if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
+  exec 9>"$STATE/admit.lock"
+  flock 9
+  waited=0
+  while :; do
+    cg=$(systemctl --user show "$SLICE" -p ControlGroup --value 2>/dev/null)
+    slice_kb=$(awk '/^anon /{print int($2/1024)}' "/sys/fs/cgroup$cg/memory.stat" 2>/dev/null)
+    case "$slice_kb" in ''|*[!0-9]*) slice_kb=0 ;; esac
+    avail_kb=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+    load=$(cut -d' ' -f1 /proc/loadavg)
+    last=$(cat "$STATE/admit.last" 2>/dev/null || echo 0)
+    now=$(date +%s)
+    if [ "$slice_kb" -lt $((total_kb * 70 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 15 / 100)) ] \
+       && awk "BEGIN{exit !($load < $cores * 0.85)}" && [ $((now - last)) -ge 10 ]; then
+      echo "$now" > "$STATE/admit.last"
+      break
+    fi
+    [ $((waited % 60)) -eq 0 ] && echo "[shhtack-run] waiting for room: agent work $((slice_kb / 1024)) MB, available $((avail_kb / 1024)) MB, load $load" >&2
+    sleep 5; waited=$((waited + 5))
+  done
+  [ "$waited" -gt 0 ] && echo "[shhtack-run] admitted after ${waited}s" >&2
+  exec 9>&-
+fi
+
+# Containers run under dockerd, not this process, so put them in the slice explicitly.
+if [ "${1:-}" = docker ] && { [ "${2:-}" = run ] || [ "${2:-}" = create ]; }; then
+  set -- docker "$2" --cgroup-parent="$SLICE" "${@:3}"
+fi
+
+exec systemd-run --user --slice="$SLICE" --scope --quiet nice -n 10 "$@"

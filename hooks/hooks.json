@@ -1,5 +1,5 @@
 {
-  "description": "shhtack: load shhri-mode every session, nudge pstack skills, block AI attribution and merges",
+  "description": "shhtack: load shhri-mode every session, nudge pstack skills, block AI attribution and merges, cap heavy commands",
   "hooks": {
     "SessionStart": [
       {
@@ -32,6 +32,10 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/no_merge.py\""
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/heavy_commands.py\""
           }
         ]
       }

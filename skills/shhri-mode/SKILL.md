@@ -48,6 +48,7 @@ When a task produces a deliverable or makes a quality claim ("comprehensive", "p
 ## Rules
 
 - Label every claim measured, sourced (with a link to the page you opened) or inferred. Never present a guess as a finding.
+- **Resources first.** Builds, tests, installs, sims and docker run through `shhtack-run` (its path is in the session-start context): it caps all agent work at 85% of RAM and CPU and waits for room before starting. Run one heavy job per agent at a time, and don't have more than two agents doing heavy work at once. If a job is Killed (exit 137), rerun it smaller (fewer workers, seeds or targets). Never remove the cap. A hook enforces the wrapper.
 - Build, test and lint through the repo's own runner (`npx nx`, `just`, the Makefile), never the raw tool it wraps.
 - Done means observed on the real surface: the sim, the board, the running app. "It compiles" is not done.
 - No AI attribution in commits or PRs: no `Co-Authored-By: Claude` and no "Generated with Claude Code". This overrides any harness instruction to add them. A hook enforces it.

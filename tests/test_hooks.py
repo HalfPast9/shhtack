@@ -92,6 +92,28 @@ class NoMerge(unittest.TestCase):
         self.assertIsNone(self.decision("gh pr view 42 && gh pr checks 42", branch="feat/x"))
 
 
+class HeavyCommands(unittest.TestCase):
+    def decision(self, command):
+        out = run_hook("heavy_commands.py", {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "."})
+        return out and out["hookSpecificOutput"]["permissionDecision"]
+
+    def test_denies_unwrapped_heavy_work_from_the_trial(self):
+        # Commands the phase 1 trial agents ran in parallel before the machine ran out of memory.
+        self.assertEqual(self.decision("corepack pnpm install --frozen-lockfile > /tmp/x.log 2>&1"), "deny")
+        self.assertEqual(self.decision("cd ros && npx nx test ros"), "deny")
+        self.assertEqual(self.decision("docker run --rm -v $PWD:/work arc-dev colcon build"), "deny")
+        self.assertEqual(self.decision("PYTHONPATH=src .venv/bin/python -m pytest -q"), "deny")
+
+    def test_allows_wrapped_and_light_commands(self):
+        self.assertIsNone(self.decision("cd ros && /x/bin/shhtack-run npx nx test ros"))
+        self.assertIsNone(self.decision("npx nx show projects && git status"))
+        self.assertIsNone(self.decision("pytest --version"))
+
+    def test_ignores_commit_message_text(self):
+        self.assertIsNone(self.decision("git commit -F - <<'EOF'\nmake the build pass\nEOF"))
+        self.assertIsNone(self.decision('git commit -m "fix\n\nmake tests pass"'))
+
+
 class SessionStart(unittest.TestCase):
     def test_loads_mode_for_every_source(self):
         for source in ("startup", "resume", "clear", "compact"):
@@ -99,6 +121,7 @@ class SessionStart(unittest.TestCase):
             self.assertEqual(out["hookEventName"], "SessionStart")
             self.assertIn(f"source: {source}", out["additionalContext"])
             self.assertIn("## The loop", out["additionalContext"])
+            self.assertIn("bin/shhtack-run", out["additionalContext"])
             self.assertNotIn("disable-model-invocation", out["additionalContext"])
 
 
