@@ -27,6 +27,7 @@ CORRECTION_CLASSES = [
     ("general", r"\bwhy (did|are|would) (u|you)\b|\bthats (wrong|not what)|\bnot what i (said|asked|meant)"
                 r"|\bi (said|told (u|you))\b|^(undo|revert)\b"),
 ]
+INJECTED = re.compile(r"\A\s*(<(agent-message|task-notification|system-reminder)\b|Another Claude session sent a message)", re.IGNORECASE)
 RECALL = re.compile(
     r"where were we|left off|pick (it |this |back |things )?up|continue (the|where|from|on)"
     r"|(new|last|previous|other|old) chat|keep going|carry on"
@@ -91,6 +92,8 @@ def recent_corrections(log, repo, cls, now):
 
 def main():
     event = json.load(sys.stdin)
+    if INJECTED.search(event.get("prompt", "")):
+        return  # a subagent hand-back or harness notice, not something Shri typed
     now = event.get("now", time.time())  # "now" lets tests pin the clock
     session_id = event.get("session_id", "unknown")
     text = normalize(event.get("prompt", ""))

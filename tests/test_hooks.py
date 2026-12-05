@@ -151,6 +151,14 @@ class PromptNudges(unittest.TestCase):
         self.assertIn("acted before go", nudge)
         self.assertEqual(self.prompt("i didnt say go", session="b", now=1_100_200), "")
 
+    def test_subagent_handbacks_are_not_corrections(self):
+        handback = '<agent-message from="a090946bd92abba6e">\n[Subagent hand-back] dont make changes, no one said to'
+        self.prompt("mine the transcripts", session="a")
+        self.prompt(handback, session="a", now=1_000_100)
+        self.prompt("look at slice C", session="b", now=1_100_000)
+        self.assertEqual(self.prompt(handback, session="b", now=1_100_100), "")
+        self.assertFalse(Path(self.tmp.name, "corrections.jsonl").exists())
+
     def test_first_prompt_of_a_chat_is_never_a_correction(self):
         self.prompt("dont change anything yet, wanna talk", session="a")
         self.prompt("dont change anything yet, wanna talk", session="b")
