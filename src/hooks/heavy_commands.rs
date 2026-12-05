@@ -191,6 +191,80 @@ mod tests {
     }
 
     #[test]
+    fn denies_heavy_work_after_a_variable_that_is_not_the_wrapper() {
+        assert!(denied("$W cargo test"));
+        assert!(denied("W=/x/bin/foo; $W cargo test"));
+        assert!(denied("W=/x/bin/foo; \"$W\" cargo test"));
+        assert!(denied("W=/x/bin/foo; ${W} cargo test"));
+    }
+
+    #[test]
+    fn denies_heavy_work_inside_loops_branches_and_groups() {
+        assert!(denied("for t in a b; do cargo test $t; done"));
+        assert!(denied("if true; then cargo test; fi"));
+        assert!(denied("if false; then :; else cargo test; fi"));
+        assert!(denied("while true; do npx nx test ros; done"));
+        assert!(denied("cd a && { cargo test; }"));
+        assert!(denied("! cargo test"));
+        assert!(denied("(cargo test)"));
+        assert!(denied("time cargo test"));
+    }
+
+    #[test]
+    fn denies_heavy_work_in_a_shell_command_string() {
+        assert!(denied("bash -c \"cargo test\""));
+        assert!(denied("sh -c 'cd a && make -j8'"));
+        assert!(denied("zsh -lc \"npx nx test ros\""));
+    }
+
+    #[test]
+    fn denies_heavy_work_behind_xargs() {
+        assert!(denied("echo x | xargs cargo test"));
+        assert!(denied("ls | xargs -n1 -P 4 cargo test"));
+        assert!(denied("ls | xargs -I{} sh -c 'cargo test {}'"));
+    }
+
+    #[test]
+    fn allows_the_wrapper_variable_in_every_form() {
+        assert_eq!(decision("W=/x/bin/shhtack-run; $W cargo test"), None);
+        assert_eq!(decision("W=/x/bin/shhtack-run; \"$W\" cargo test"), None);
+        assert_eq!(decision("W=/x/bin/shhtack-run; ${W} cargo test"), None);
+        assert_eq!(decision("W=/x/bin/shhtack-run; \"${W}\" cargo test"), None);
+        assert_eq!(decision("export W=/x/bin/shhtack-run; $W cargo test"), None);
+        assert_eq!(decision("W=$HOME/s/bin/shhtack-run; $W cargo test"), None);
+        assert_eq!(decision("R=/x/bin/shhtack-run; for t in a b; do $R cargo test $t; done"), None);
+        assert_eq!(decision("W=/x/bin/shhtack-run; time $W cargo test"), None);
+    }
+
+    #[test]
+    fn allows_a_wrapped_shell_command_string() {
+        assert_eq!(decision("/x/bin/shhtack-run bash -c \"cargo test\""), None);
+        assert_eq!(decision("W=/x/bin/shhtack-run; $W bash -c 'cargo test'"), None);
+        assert_eq!(decision("W=/x/bin/shhtack-run; bash -c \"$W cargo test\""), None);
+        assert_eq!(decision("bash -c \"git status\""), None);
+    }
+
+    #[test]
+    fn keywords_and_shell_strings_in_quoted_text_stay_data() {
+        assert_eq!(decision("cargo --version"), None);
+        assert_eq!(decision("git commit -m \"run cargo test\""), None);
+        assert_eq!(decision("echo \"do cargo test\""), None);
+        assert_eq!(decision("git commit -m \"bash -c 'cargo test'\""), None);
+        assert_eq!(decision("git commit -F - <<'EOF'\nthen cargo test\nEOF"), None);
+        assert_eq!(decision("gh pr create --title x --body \"for t in a; do cargo test; done\""), None);
+    }
+
+    #[test]
+    fn names_the_heavy_command_with_its_quotes_emptied() {
+        let reason = |command: &str| {
+            let out = run(&json!({"tool_input": {"command": command}})).unwrap();
+            out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string()
+        };
+        assert!(reason("bash -c 'cd a && cargo test'").starts_with("shhtack: `cargo test` is heavy work"));
+        assert!(reason("cargo test -p 'x'").starts_with("shhtack: `cargo test -p ''` is heavy work"));
+    }
+
+    #[test]
     fn wrapper_variable_needs_a_delimiter_after_it() {
         assert!(denied("W=/x/bin/shhtack-runner; $W python3 -m pytest"));
         assert_eq!(decision("W='/x/bin/shhtack-run'\n$W python3 -m pytest"), None);
