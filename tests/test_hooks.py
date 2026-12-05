@@ -4,6 +4,7 @@ python3 -m unittest discover -s tests
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -205,6 +206,15 @@ class SessionStart(unittest.TestCase):
             self.assertIn("skills/shhri-mode/playbooks", out["additionalContext"])
             self.assertTrue((Path(__file__).resolve().parent.parent / "skills/shhri-mode/playbooks/sim-verification.md").exists())
             self.assertNotIn("disable-model-invocation", out["additionalContext"])
+
+
+class Playbooks(unittest.TestCase):
+    def test_every_playbook_the_mode_routes_to_exists(self):
+        mode = HOOKS.parent / "skills" / "shhri-mode"
+        named = re.findall(r"`playbooks/([\w-]+\.md)`", (mode / "SKILL.md").read_text())
+        self.assertGreaterEqual(len(named), 2)
+        for name in named:
+            self.assertTrue((mode / "playbooks" / name).exists(), name)
 
 
 class PromptNudges(unittest.TestCase):
