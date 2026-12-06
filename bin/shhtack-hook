@@ -20,7 +20,7 @@ target=${CARGO_TARGET_DIR:-$root/target}
 bin=$target/release/shhtack-hooks
 
 stale() {
-  [ ! -x "$bin" ] && return 0
+  [ -x "$bin" ] && [ -s "$bin" ] || return 0
   [ -e "$root/.git" ] || return 1
   [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -newer "$bin" 2>/dev/null | head -1)" ]
 }
