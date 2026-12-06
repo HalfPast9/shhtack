@@ -21,20 +21,23 @@ export SHHTACK_VERIFY_RUN=~/.local/state/shhtack/verify/<run-id>   # the line pr
 - `repo-main` (on `main`) and `repo-feature` (on `feat/x`), cloned from a local bare `origin.git`;
 - `fakes/`: fake `su sudo doas ssh scp gh cargo make docker npm …` that log their argv and cwd and do nothing, and a `git` that is real except `push`, which it logs with the branch.
 
-Ready means `bin/doctor` prints no FAIL. The baseline is the plugin Claude Code runs: the `shhtack` directory marketplace (`~/clonedrepos/shhtack`), or `SHHTACK_VERIFY_BASELINE`, which must be a git checkout. The helpers ignore `CARGO_TARGET_DIR`, so each side runs its own binary.
+Ready means `bin/doctor` prints no FAIL. The baseline is the plugin Claude Code runs: the `shhtack` directory marketplace (`~/clonedrepos/shhtack`), or `SHHTACK_VERIFY_BASELINE`, which must be a git checkout. `SHHTACK_VERIFY_BASELINE` counts only when `prep` runs (or `doctor` without a run): `prep` writes the baseline into `run.env`, and the run keeps it. With a run set, every helper refuses to start while `SHHTACK_VERIFY_BASELINE` names a different checkout. To compare against another baseline, prep a new run. The helpers ignore `CARGO_TARGET_DIR`, so each side runs its own binary.
 
 ## Doctor
 
 `bin/doctor` is read-only. It checks the tools (cargo 1.89+, claude, jq, prlimit), that the baseline binary is current, and, with a run set, that the candidate worktree is at the prepped commit with a current binary and the scratch repos are on their branches. Run it first, and again whenever a result looks wrong. A stale binary makes the launcher rebuild mid-measurement, so `hook` refuses to run until it's current.
 
+After changing a helper, run `tests/selftest`. It preps a `live` run under a scratch state dir, checks the helpers' baseline, chat and clock handling, and cleans up.
+
 ## Drive
 
 Put each case's exact text in its own file: the Bash command for a guard, the prompt for `prompt_nudges`. Write case files with the file tool, not `echo` or `printf`: the live guards read your own Bash command's text, so a command that mentions a merge or a push is denied before it writes the file.
 
-- **Hook level, candidate against baseline:** `bin/hook <hook> [--cwd main|feature|DIR] [--said TEXT] [--fresh] <case>...`. One line per case and side: decision (ALLOW, DENY, ASK, CONTEXT, SILENT, NONJSON), seconds, peak memory, exit code and reason. `<< differs` marks a candidate whose decision differs from the baseline's. Each side runs under `prlimit --as=2G` and `timeout 60`.
+- **Hook level, candidate against baseline:** `bin/hook <hook> [--cwd main|feature|DIR] [--said TEXT] [--fresh | --session NAME] [--now SECONDS] <case>...`. One line per case and side: decision (ALLOW, DENY, ASK, CONTEXT, SILENT, NONJSON), seconds, peak memory, exit code and reason. `<< differs` marks a candidate whose decision differs from the baseline's. Each side runs under `prlimit --as=2G` and `timeout 60`.
   - `--said` writes a transcript whose last user message is TEXT, for `no_merge`'s merge rules.
-  - `--fresh` gives `prompt_nudges` an empty data dir per case. Without it, the cases in one call share a data dir per side, like prompts in one chat.
-  - `--event` sends the case files as whole event JSON.
+  - Each call is a new chat: a new `session_id` and empty plugin data dirs, one per side, which `prompt_nudges` keeps its state in. The call's cases are that chat's prompts, in order. `--fresh` makes every case a new chat. `--session NAME` continues chat `NAME` from earlier calls in the run, so every command in a multi-call chat names it. The data dirs stay in the evidence.
+  - `--now SECONDS` sets `prompt_nudges`' clock (Unix seconds) for the call's cases. For a gap, run `--session s --now 1000 hi.case`, then `--session s --now 16000 hi.case`.
+  - `--event` sends the case files as whole event JSON. The event's own `session_id` and `now` count; the chat options still pick the data dirs.
   - `--corpus FILE` runs a `{"want","cmd"}` JSONL table through the candidate and prints only mismatches, e.g. `tests/cases/heavy_commands.jsonl` in the candidate worktree.
 - **What bash does:** `bin/oracle [--run] [--cwd …] <case>...`. Without `--run`, it only runs `bash -n`. With `--run`, it runs the case with bash in a scratch repo, with the fakes first on PATH and a scratch HOME, and prints the fake calls it made. A push that reaches `FAKE git … branch=main push` is a push bash really makes.
 - **Real surface:** `bin/live [--full] [--cwd …] <case>`. It runs `claude -p` (haiku) in a scratch repo with the candidate as the only plugin (`--plugin-dir`, `--setting-sources project`) and the fakes on PATH. It asks the model to run the case once, then prints the command the model ran, BLOCKED, RAN or ERROR, the tool result, and the fake calls. By default the plugin keeps only its PreToolUse guards in `hooks.json`. Without that, `session_start` loads shhri-mode and the model refuses a push to main itself, so the guard never sees it. `--full` loads every hook.
@@ -45,7 +48,8 @@ The feature map in `features/` gives the cases and proofs for each feature. Star
 
 Everything goes to `$SHHTACK_VERIFY_RUN/evidence/` under `~/.local/state`, which survives cleanup and a reboot (a reboot has wiped `/tmp` twice):
 - `results.txt`: every result line;
-- `hook/<n>-<case>/`: the event, each side's stdout, stderr, time and memory;
+- `hook/<n>-<case>/`: the event, each side's stdout, stderr, time and memory, and with `--fresh` the case's data dirs;
+- `hook/call-<n>/` and `hook/sessions/<NAME>/`: each chat's data dirs (`cand/`, `base/`), such as `sessions.json` and `corrections.jsonl`;
 - `live/<time>-<case>/`: `stream.jsonl`, `debug.log`, `hooks.json` and `summary.txt`;
 - `fakes.log`: every fake call with its cwd;
 - `build.log` and `run.env`.
@@ -66,3 +70,4 @@ A proof names the run dir and quotes the lines. Proof standards:
 - `oracle --run` and `live` really run commands. The fakes cover pushes, merges, builds, su, sudo and ssh, but `rm`, `mv`, `cp` and interpreters are real, and the network is reachable: unprivileged namespaces are refused on this machine, so there's no sandbox. Run only case files you have read, and both helpers refuse a cwd outside the run's scratch dir.
 - Never point anything at `~/.claude/plugins/data/shhtack-shhtack` (Shri's real `prompt_nudges` state). `hook` sets its own data dirs.
 - Never check out a branch in `~/clonedrepos/shhtack`. It's the live plugin. `prep` uses a detached worktree.
+- `prep` and `cleanup` write to the baseline checkout's `.git`, which is the live plugin's by default. For a PR or branch, `prep` runs `git fetch` there and `git worktree add`. `cleanup` runs `git worktree remove` and `git worktree prune`. Neither checks out a branch or touches the working tree.

@@ -7,7 +7,9 @@
 #   --cwd main|feature|DIR   the event's cwd and where the hook runs (default: feature, the repo on feat/x)
 #   --said TEXT              no_merge: the user's latest message, written to a scratch transcript
 #   --event                  the case files are whole event JSON, sent as is
-#   --fresh                  prompt_nudges: a new data dir for every case (default: one per side for the call)
+#   --session NAME           continue chat NAME: its session_id and data dirs carry over between calls
+#   --fresh                  every case is a new chat (default: the call's cases are one new chat)
+#   --now SECONDS            prompt_nudges: the event's clock, in Unix seconds
 #   --side cand|base|both    default both
 #   --corpus FILE            a .jsonl of {"want": "allow"|"deny", "cmd": ...} lines (e.g. tests/cases/*.jsonl):
 #                            runs the candidate only and prints each case whose decision differs from want
@@ -20,7 +22,7 @@ load_run
 hook=${1:-}
 [ -n "$hook" ] || die "usage: hook <hook> [options] <case-file>..."
 shift
-cwd=feature said= raw=0 fresh=0 side=both corpus=
+cwd=feature said= raw=0 fresh=0 side=both corpus= session= now=
 cases=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -28,12 +30,21 @@ while [ $# -gt 0 ]; do
     --said) said=$2; shift 2 ;;
     --event) raw=1; shift ;;
     --fresh) fresh=1; shift ;;
+    --session) session=$2; shift 2 ;;
+    --now) now=$2; shift 2 ;;
     --side) side=$2; shift 2 ;;
     --corpus) corpus=$2; side=cand; shift 2 ;;
     *) cases+=("$1"); shift ;;
   esac
 done
 cwd=$(resolve_cwd "$cwd")
+[ -z "$session" ] || [ "$fresh" = 0 ] || die "--fresh makes every case a new chat, so it can't continue --session $session"
+case $session in *[!A-Za-z0-9_-]*) die "--session takes letters, digits, _ and -: $session" ;; esac
+if [ -n "$now" ]; then
+  [ "$hook" = prompt_nudges ] || die "--now applies only to prompt_nudges"
+  [ "$raw" = 0 ] || die "--now with --event: put \"now\" in the event"
+  [[ $now =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--now takes Unix seconds: $now"
+fi
 
 for root in "$CAND_ROOT" "$BASE_ROOT"; do
   launcher_stale "$root" && die "$root/bin/shhtack-hook would build its binary before running the hook; run doctor"
@@ -51,20 +62,22 @@ if [ -n "$said" ]; then
 fi
 
 event_for() {
-  python3 -I - "$hook" "$1" "$cwd" "$transcript" "$raw" <<'PY'
+  python3 -I - "$hook" "$1" "$cwd" "$transcript" "$raw" "$2" "$now" <<'PY'
 import json, sys
-hook, path, cwd, transcript, raw = sys.argv[1:]
+hook, path, cwd, transcript, raw, chat, now = sys.argv[1:]
 text = open(path, encoding="utf-8", errors="surrogateescape").read()
 if raw == "1":
     sys.stdout.write(text)
     sys.exit()
 if text.endswith("\n"):
     text = text[:-1]
-base = {"session_id": "verify", "transcript_path": transcript, "cwd": cwd}
+base = {"session_id": chat, "transcript_path": transcript, "cwd": cwd}
 if hook in ("no_merge", "heavy_commands", "no_attribution"):
     ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": text}}
 elif hook == "prompt_nudges":
     ev = {"hook_event_name": "UserPromptSubmit", "prompt": text}
+    if now:
+        ev["now"] = json.loads(now)
 elif hook == "session_start":
     ev = {"hook_event_name": "SessionStart", "source": text}
 elif hook == "subagent_start":
@@ -113,7 +126,9 @@ run_side() {
   printf '%s\t%s\n' "${s%% *}" "$(printf '%s %ss %skB %s' "${s%% *}" "$secs" "$kb" "${s#* }")"
 }
 
-data_cand=$SCRATCH/data-cand data_base=$SCRATCH/data-base
+# A chat is a session_id plus the plugin data dirs (one per side) that hold its prompt_nudges state.
+if [ -n "$session" ]; then chat=$session data=$ev/sessions/$session; else chat=call-$n data=$ev/call-$n; fi
+mkdir -p "$data/cand" "$data/base"
 if [ -n "$corpus" ]; then
   mkdir -p "$ev/corpus-$n"
   i=0 bad=0
@@ -122,8 +137,8 @@ if [ -n "$corpus" ]; then
     i=$((i + 1))
     want=$(jq -r .want <<<"$line")
     jq -j .cmd <<<"$line" > "$ev/corpus-$n/$i.case"
-    event_for "$ev/corpus-$n/$i.case" > "$ev/corpus-$n/$i.event"
-    got=$(run_side "$CAND_ROOT" "$i.cand" "$ev/corpus-$n/$i.event" "$ev/corpus-$n" "$data_cand" | cut -f1)
+    event_for "$ev/corpus-$n/$i.case" "$chat" > "$ev/corpus-$n/$i.event"
+    got=$(run_side "$CAND_ROOT" "$i.cand" "$ev/corpus-$n/$i.event" "$ev/corpus-$n" "$data/cand" | cut -f1)
     [ "$got" = DENY ] && got=deny || got=allow
     if [ "$got" != "$want" ]; then
       bad=$((bad + 1))
@@ -141,12 +156,14 @@ for case in "${cases[@]}"; do
   dir=$ev/$n-$(basename -- "$case")
   mkdir -p "$dir"
   cp -- "$case" "$dir/case"
-  event_for "$case" > "$dir/event.json"
-  if [ "$fresh" = 1 ]; then data_cand=$dir/data-cand data_base=$dir/data-base; fi
-  mkdir -p "$data_cand" "$data_base"
+  if [ "$fresh" = 1 ]; then
+    chat=$(basename -- "$dir") data=$dir/data
+    mkdir -p "$data/cand" "$data/base"
+  fi
+  event_for "$case" "$chat" > "$dir/event.json"
   c= b=
-  if [ "$side" != base ]; then c=$(run_side "$CAND_ROOT" cand "$dir/event.json" "$dir" "$data_cand"); fi
-  if [ "$side" != cand ]; then b=$(run_side "$BASE_ROOT" base "$dir/event.json" "$dir" "$data_base"); fi
+  if [ "$side" != base ]; then c=$(run_side "$CAND_ROOT" cand "$dir/event.json" "$dir" "$data/cand"); fi
+  if [ "$side" != cand ]; then b=$(run_side "$BASE_ROOT" base "$dir/event.json" "$dir" "$data/base"); fi
   mark=
   [ -n "$c" ] && [ -n "$b" ] && [ "${c%%	*}" != "${b%%	*}" ] && mark='  << differs'
   line=
