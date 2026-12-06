@@ -1190,6 +1190,8 @@ mod tests {
             ("check every 5m. .", None),
             ("check every 5 minutesx", None),
             ("check every 5 m", Some("check")),
+            ("x every 5D", Some("x")),
+            ("x every 5 miſ", None),
             ("check\u{3000}every\u{a0}12\u{2003}h", Some("check")),
             ("check every\n2\nhrs", Some("check")),
             ("check every minute", Some("check")),

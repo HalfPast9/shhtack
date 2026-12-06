@@ -391,6 +391,18 @@ fn a_loop_line_outlasts_many_other_command_lines() {
 }
 
 #[test]
+fn a_typed_loop_line_outlasts_the_line_it_fires() {
+    let t = Nudges::new();
+    t.prompt_at("/loop 5m /x a", "a", 1_000);
+    for n in 0..31 {
+        t.prompt_at(&format!("/pstack:interrogate topic {n}"), "a", 1_100 + n);
+    }
+    // 33 lines: the fired `/x a` went in before the typed line, so it is the one pushed out.
+    assert_eq!(t.prompt_at("/loop 5m /x a", "a", 1_200 + 4 * 3600), "");
+    assert!(t.prompt_at("ok", "a", 1_260 + 4 * 3600).contains("/pstack:ketchup"), "the typed line is still known");
+}
+
+#[test]
 fn a_loops_command_firing_leaves_the_away_clock() {
     let t = Nudges::new();
     for (n, opener) in [
@@ -520,6 +532,33 @@ fn a_failed_write_leaves_no_temp_file() {
     let temps = |dir: &Path| fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().ends_with(".tmp")).count();
     assert_eq!(temps(&commands), 0);
     assert_eq!(temps(&t.tmp.0), 0);
+}
+
+#[test]
+fn a_write_cut_short_leaves_no_temp_file() {
+    let t = Nudges::new();
+    t.prompt_at("/x a", "a", 1_000);
+    // With no room to write (ulimit -f 0, SIGXFSZ ignored), each temp file is created but its write fails.
+    let event = json!({"session_id": "a", "prompt": "/x b", "cwd": t.repo.to_str().unwrap(), "now": 2_000});
+    let mut child = Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$0\" prompt_nudges", BIN])
+        .env("CLAUDE_PLUGIN_DATA", &t.tmp.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+    child.wait().unwrap();
+    let temps = |dir: &Path| fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().ends_with(".tmp")).count();
+    assert_eq!(temps(&t.tmp.0.join("commands")) + temps(&t.tmp.0), 0);
+}
+
+#[test]
+fn a_store_that_cant_be_written_gives_no_nudge() {
+    let t = Nudges::new();
+    fs::create_dir(t.tmp.0.join("sessions.json")).unwrap();
+    // Nothing would record the nudge, so it would come back on every prompt.
+    assert_eq!(t.prompt_at("picking up where we left off", "a", 1_000), "");
 }
 
 #[test]
