@@ -135,6 +135,28 @@ corpus_calls_are_separate_chats() {
   logs=$(grep -rl --include=events.jsonl corpus-marker "$sev/hook")
   [ "$(wc -l <<< "$logs")" = 2 ] && [ "$(cat $logs | wc -l)" = 4 ]
 }
+corpus_decided_by() {
+  local call
+  call=$(shook heavy_commands "$@" | sed -n 's/.*(evidence: \(.*\))$/\1/p' | head -1)
+  grep -rhoE --include='*.out' 'Reason":"(cand|base) chat=[^ ]* seen=[0-9]+' "$call" | sed 's/.*"//' | sort | paste -sd' '
+}
+corpus_honours_side_and_fresh() {
+  printf '{"want":"allow","cmd":"a"}\n{"want":"deny","cmd":"b"}\n' > "$tmp/two.jsonl"
+  local got
+  got=$(corpus_decided_by --corpus "$tmp/two.jsonl" | sed 's/ chat=[^ ]*//g')
+  [ "$got" = "cand seen=1 cand seen=2" ] || { echo "  no --side: $got"; return 1; }
+  got=$(corpus_decided_by --corpus "$tmp/two.jsonl" --side base | sed 's/ chat=[^ ]*//g')
+  [ "$got" = "base seen=1 base seen=2" ] || { echo "  --side base: $got"; return 1; }
+  got=$(corpus_decided_by --side base --corpus "$tmp/two.jsonl" | sed 's/ chat=[^ ]*//g')
+  [ "$got" = "base seen=1 base seen=2" ] || { echo "  --side base first: $got"; return 1; }
+  got=$(corpus_decided_by --corpus "$tmp/two.jsonl" --side both | sed 's/ chat=[^ ]*//g')
+  [ "$got" = "base seen=1 base seen=2 cand seen=1 cand seen=2" ] || { echo "  --side both: $got"; return 1; }
+  got=$(shook heavy_commands --corpus "$tmp/two.jsonl" --side both | grep -oE '^MISMATCH #[0-9]+ [a-z]+|: [0-9/]+ as' | paste -sd' ')
+  [ "$got" = "MISMATCH #2 cand MISMATCH #2 base : 1/2 as : 1/2 as" ] || { echo "  --side both output: $got"; return 1; }
+  got=$(corpus_decided_by --corpus "$tmp/two.jsonl" --fresh)
+  [ "$(grep -o 'seen=[0-9]*' <<< "$got" | paste -sd' ')" = "seen=1 seen=1" ] \
+    && [ "$(grep -o 'chat=[^ ]*' <<< "$got" | sort -u | wc -l)" = 2 ] || { echo "  --fresh: $got"; return 1; }
+}
 baseline_spellings_accepted() {
   ln -s "$stub" "$tmp/stub-link"
   SHHTACK_VERIFY_BASELINE=$stub/./ shook prompt_nudges --side cand "$cases/hello" > /dev/null \
@@ -239,6 +261,10 @@ check "--side base runs the baseline and --side cand the candidate" side_picks_t
 check "doctor checks the run's baseline, not the default one" doctor_reports_the_runs_baseline
 check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats
 check "each --corpus call is its own chat" corpus_calls_are_separate_chats
+check "--corpus runs the --side it is given, and --fresh makes each line a new chat" corpus_honours_side_and_fresh
+check "--corpus with case files is refused" helper_refuses "--corpus" hook heavy_commands --corpus "$tmp/two.jsonl" "$cases/hello"
+check "--said with --event is refused" refuses "--said" prompt_nudges --event --said hi "$cases/at-1000.json"
+check "oracle --cwd without --run is refused" helper_refuses "--cwd" oracle --cwd main "$cases/hello"
 check "the run's baseline spelled with ./ or through a symlink is accepted" baseline_spellings_accepted
 check "10 hook calls at once are 10 chats with their own data dirs" parallel_calls_are_separate_chats
 check "every helper refuses a baseline other than the run's" every_helper_refuses_another_baseline
