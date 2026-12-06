@@ -44,9 +44,11 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
   flock 9
   waited=0
   admitted_at_or_zero() {
-    case "$1" in ''|*[!0-9]*) echo 0; return ;; esac
+    local at=$1
+    case "$at" in ''|*[!0-9]*) echo 0; return ;; esac
+    while [ "${at#0}" != "$at" ]; do at=${at#0}; done
     # bash's [ -le ] prints an error for a number past 64 bits, so compare the lengths first.
-    if [ "${#1}" -le "${#now}" ] && [ "$1" -le "$now" ]; then echo "$1"; else echo 0; fi
+    if [ "${#at}" -le "${#now}" ] && [ "${at:-0}" -le "$now" ]; then echo "${at:-0}"; else echo 0; fi
   }
   while :; do
     cg=$(systemctl --user show "$SLICE" -p ControlGroup --value 2>/dev/null)
