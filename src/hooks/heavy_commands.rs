@@ -223,6 +223,18 @@ mod tests {
     }
 
     #[test]
+    fn reads_what_eval_runs() {
+        assert!(denied("eval \"cargo test\""));
+        assert!(denied("eval cargo test"));
+        assert!(denied("builtin eval 'cd a && make -j8'"));
+        assert!(denied("eval 'eval \"make\"'"));
+        assert_eq!(decision("eval 'echo cargo test'"), None);
+        // eval runs in the shell itself, so what it sets stays set.
+        assert_eq!(decision("eval 'W=/x/bin/shhtack-run'; $W cargo test"), None);
+        assert!(denied("eval '(W=/x/bin/shhtack-run)'; $W cargo test"));
+    }
+
+    #[test]
     fn denies_cargo_with_a_toolchain() {
         assert!(denied("cargo +nightly test"));
         assert!(denied("cargo +1.88 build --release"));

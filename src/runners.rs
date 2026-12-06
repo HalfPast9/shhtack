@@ -42,8 +42,10 @@ const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
 pub enum Runs {
     /// A program and its arguments.
     Program(Vec<Word>),
-    /// A script a shell reads: `bash -c '...'`.
+    /// A script another shell reads: `bash -c '...'`.
     Script(String),
+    /// A script this shell reads, so what it sets stays set: `eval '...'`.
+    Eval(String),
     /// Nothing known: `command -v make`, or a variable that may be empty.
     Unknown,
 }
@@ -82,6 +84,11 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>) -> (Vec<String>, Ru
             }
             words = rest;
             continue;
+        }
+        if name == "eval" {
+            runners.push(name.to_string());
+            let args: Vec<&str> = words[1..].iter().map(|w| w.text.as_str()).collect();
+            return (runners, Runs::Eval(args.join(" ")));
         }
         if SHELLS.contains(&name) {
             if let Some(script) = shell_command_string(&words[1..]) {
