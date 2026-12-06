@@ -721,6 +721,19 @@ mod tests {
     }
 
     #[test]
+    fn heredoc_bodies_end_only_where_bash_ends_them() {
+        let fx = Fixture::new();
+        for command in [
+            "cat <<EOF\n  EOF\ngh pr review --approve\nEOF",
+            "cat <<EOF\nbody\nEOF trailing\ngh pr review --approve\nEOF",
+            "cat <<EOF\nbody\nEOF  \ngh pr review --approve\nEOF",
+            "cat <<A <<B\nx\nA\nEOF2 gh pr review --approve\nB",
+        ] {
+            check(&fx, command, "feat/x", None, None);
+        }
+    }
+
+    #[test]
     fn cds_past_the_limit_are_denied_not_read_as_main_did() {
         // Main's reading misses a push through a variable: past the walk's own limit, deny.
         let cds: String = (0..7).map(|i| format!("true || cd d{i}; ")).collect();
