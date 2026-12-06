@@ -60,8 +60,10 @@ fn a_nul_byte_is_denied() {
 
 #[test]
 fn many_heredocs_answer_in_time() {
+    // Main's heredoc stripper rescans the rest of the command for each heredoc: past its budget, deny.
     let start = std::time::Instant::now();
-    assert_eq!(decision("no_merge", &"cat <<A\n".repeat(40_000)), "allow");
+    assert_eq!(decision("no_merge", &"cat <<A\n".repeat(40_000)), "deny");
+    assert_eq!(decision("no_merge", &"cat <<A\n".repeat(2_000)), "allow");
     assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
 }
 

@@ -132,7 +132,9 @@ pub fn run(event: &Value) -> Option<Value> {
     let command = out::bash_command(event);
     let found = match unwrapped_heavy(command) {
         Ok(found) => found?,
-        Err(unread) if unread.parser_failed && shell::bash_accepts(command) => text_reading::unwrapped_heavy(command)?,
+        Err(unread) if unread.parser_failed && !shell::too_costly_to_strip(command) && shell::bash_accepts(command) => {
+            text_reading::unwrapped_heavy(command)?
+        }
         Err(shell::Unread { why, .. }) => {
             return Some(out::deny(&format!(
                 "shhtack: heavy_commands couldn't read this command as bash ({why}), and guards fail closed. \

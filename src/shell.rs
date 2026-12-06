@@ -2,7 +2,7 @@
 //! brush-parser, a bash-compatible parser) and the directory and variables each runs with, heredoc bodies
 //! dropped from the text, and Python's shlex.split.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::iter::Peekable;
 use std::str::Chars;
@@ -271,6 +271,8 @@ struct Walk {
     arithmetic_seen: Option<Vec<String>>,
     /// Reading a `$(...)`, `<(...)` or `>(...)` with no backquotes nearer.
     in_substitution: bool,
+    /// Reading inside backquotes, at any depth of `$(...)` within them.
+    backquoted: bool,
     vars_follow_attributes: bool,
     /// The command may make a repository (`git clone`, `git worktree add`, `git init`): a directory
     /// missing now may be one when a cd runs.
@@ -296,6 +298,7 @@ impl Default for Walk {
             parsing_top_level: Arc::default(),
             arithmetic_seen: None,
             in_substitution: false,
+            backquoted: false,
             vars_follow_attributes: false,
             makes_repositories: false,
         }
@@ -618,6 +621,10 @@ impl Walk {
             // A body whose delimiter was quoted is data; otherwise its expansions run.
             ast::IoRedirect::HereDocument(fd, doc) => {
                 let raw = doc.here_end.value.trim_end_matches('\n');
+                // Shri, 2026-12-06: bash and brush-parser disagree on where these end, so none is read.
+                if self.backquoted {
+                    return Err(self.past(format!("the heredoc <<{raw} is inside backquotes")));
+                }
                 let brush_end = if raw.contains(['\\', '\'', '"']) { brush_parser::unquote_str(raw) } else { raw.to_string() };
                 if bash_delimiter(raw).as_deref() != Some(brush_end.as_str()) {
                     return Err(self.past(format!("brush-parser ends the heredoc <<{raw} somewhere other than bash does")));
@@ -782,9 +789,11 @@ impl Walk {
         if self.nested == MAX_NESTED_SCRIPTS {
             return Err(self.past(format!("it runs scripts inside scripts more than {MAX_NESTED_SCRIPTS} deep")));
         }
-        self.nested += 1;
+        // bash parses `eval`, `bash -c` and trap strings at their own top level.
+        let outer = (self.in_substitution, self.backquoted);
+        (self.nested, self.in_substitution, self.backquoted) = (self.nested + 1, false, false);
         let walked = self.script(text, state.clone(), false);
-        self.nested -= 1;
+        (self.nested, self.in_substitution, self.backquoted) = (self.nested - 1, outer.0, outer.1);
         walked
     }
 
@@ -931,8 +940,10 @@ impl Walk {
                     // bash reads backquotes' text as a script of its own, with no `)` to end a heredoc at.
                     let parenthesized = matches!(p.piece, WordPiece::CommandSubstitution(_));
                     let outer = std::mem::replace(&mut self.in_substitution, parenthesized);
+                    let outer_backquoted = self.backquoted;
+                    self.backquoted |= !parenthesized;
                     let walked = self.subshell(s, state);
-                    self.in_substitution = outer;
+                    (self.in_substitution, self.backquoted) = (outer, outer_backquoted);
                     walked?;
                     let output = self.echoed.take().filter(|_| !s.contains([';', '&', '|', '\n', '`', '$', '(', '<', '>']));
                     match output.as_deref().map(|o| o.trim_end_matches('\n')) {
@@ -1273,106 +1284,85 @@ pub fn expanduser(path: &str) -> String {
     }
 }
 
-/// Remove heredocs as bash reads them: the `<<WORD` operator, and from the next line the body through
-/// the line that is exactly WORD with its quotes removed (after leading tabs with `<<-`). Several on one
-/// line take their bodies in turn. A `<<` in quotes or a comment starts none. The body is stdin data (a
-/// commit message, a PR description), not commands. A heredoc with no terminator is left alone, with
-/// the rest of the command.
+/// Remove heredocs: from `<<WORD` (or `<<-WORD`, `<<'WORD'`, `<<"WORD"`) through the line where WORD
+/// ends the body. The body is stdin data (a commit message, a PR description), not commands. A heredoc
+/// with no terminator is left alone.
 pub fn strip_heredocs(command: &str) -> String {
-    if !command.contains("<<") {
-        return command.to_string();
-    }
-    let lines = Lines::new(command);
-    let b = command.as_bytes();
+    let bytes = command.as_bytes();
     let mut out = String::with_capacity(command.len());
-    let mut copied = 0;
-    // Heredoc operators on the current line: their span, delimiter, and whether tabs are stripped.
-    let mut pending: Vec<(usize, usize, String, bool, bool)> = Vec::new();
-    // Open quotes, backquotes and parentheses, innermost last; `$` for the `(` of `$(`, `<(` or `>(`.
-    let mut open: Vec<u8> = Vec::new();
     let mut i = 0;
-    while i < b.len() {
-        match (open.last().copied(), b[i]) {
-            (Some(b'\''), b'\'') | (Some(b'"'), b'"') | (Some(b'`'), b'`') | (Some(b'(' | b'$'), b')') => drop(open.pop()),
-            (Some(b'\''), _) => {}
-            (Some(b'"'), b'$') if b.get(i + 1) == Some(&b'(') => {
-                open.push(b'$');
-                i += 1;
-            }
-            (Some(b'"'), b'`') => open.push(b'`'),
-            (Some(b'"'), b'\\') | (_, b'\\') => i += 1,
-            (Some(b'"'), _) => {}
-            (_, b'(') if i > 0 && b"$<>".contains(&b[i - 1]) => open.push(b'$'),
-            (_, c @ (b'\'' | b'"' | b'`' | b'(')) => open.push(c),
-            (_, b'#') if i == 0 || b" \t\n;&|()".contains(&b[i - 1]) => {
-                i = b[i..].iter().position(|&c| c == b'\n').map_or(b.len(), |n| i + n);
-                continue;
-            }
-            (_, b'<') if b[i..].starts_with(b"<<") && !b[i..].starts_with(b"<<<") => {
-                if let Some((end, delimiter, tabs)) = heredoc_operator(command, i) {
-                    pending.push((i, end, delimiter, tabs, open.iter().rev().find(|&&c| c == b'$' || c == b'`') == Some(&b'$')));
-                    i = end;
-                    continue;
-                }
-            }
-            (_, b'\n') if !pending.is_empty() => {
-                let mut body_end = i + 1;
-                for (start, end, delimiter, tabs, nested) in std::mem::take(&mut pending) {
-                    let after = lines.terminator(&delimiter, tabs, body_end);
-                    let Some(after) = after.filter(|&after| !(nested && ends_early(&command[body_end..after], &delimiter, tabs))) else {
-                        out.push_str(&command[copied..]);
-                        return out;
-                    };
-                    out.push_str(&command[copied..start]);
-                    copied = end;
-                    body_end = after;
-                }
-                out.push_str(&command[copied..=i]);
-                copied = body_end;
-                i = body_end;
-                continue;
-            }
-            _ => {}
+    while i < bytes.len() {
+        if let Some(end) = heredoc_end(command, i) {
+            i = end;
+            continue;
         }
-        i += 1;
+        let ch = command[i..].chars().next().expect("in bounds");
+        out.push(ch);
+        i += ch.len_utf8();
     }
-    out.push_str(&command[copied..]);
     out
 }
 
-/// The `<<WORD` or `<<-WORD` starting at `start`: where it ends, WORD with its quotes removed, and
-/// whether the body's leading tabs are stripped.
-fn heredoc_operator(command: &str, start: usize) -> Option<(usize, String, bool)> {
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// If a heredoc starts at byte `start`, the byte index just past its terminator word.
+fn heredoc_end(command: &str, start: usize) -> Option<usize> {
     let b = command.as_bytes();
+    if !command[start..].starts_with("<<") || command[start + 2..].starts_with('<') {
+        return None;
+    }
     let mut i = start + 2;
-    let tabs = b.get(i) == Some(&b'-');
-    if tabs {
+    if b.get(i) == Some(&b'-') {
         i += 1;
     }
     while matches!(b.get(i), Some(b' ' | b'\t')) {
         i += 1;
     }
-    let word = i;
-    let mut quote = None;
-    while let Some(&c) = b.get(i) {
-        match (quote, c) {
-            (None | Some(b'"' | b'$'), b'\\') => i += 1,
-            (Some(b'$'), b'\'') => quote = None,
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, b'$') if b.get(i + 1) == Some(&b'\'') => {
-                quote = Some(b'$');
-                i += 1;
-            }
-            (None, b'\'' | b'"') => quote = Some(c),
-            (None, b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>' | b'(' | b')') => break,
-            (None, _) => {}
+    let quote = match b.get(i) {
+        Some(q @ (b'\'' | b'"')) => {
+            i += 1;
+            Some(*q)
+        }
+        _ => None,
+    };
+    let word_start = i;
+    while b.get(i).copied().is_some_and(is_word) {
+        i += 1;
+    }
+    if i == word_start {
+        return None;
+    }
+    let word = &command[word_start..i];
+    if let Some(q) = quote {
+        if b.get(i) != Some(&q) {
+            return None;
         }
         i += 1;
     }
-    let end = i.min(b.len());
-    let delimiter = bash_delimiter(&command[word..end]).filter(|d| !d.is_empty())?;
-    Some((end, delimiter, tabs))
+    // The body starts on the next line; the terminator is the first later line that is WORD.
+    let mut line_start = command[i..].find('\n')? + i + 1;
+    loop {
+        let line_end = command[line_start..].find('\n').map_or(command.len(), |n| line_start + n);
+        let line = &command[line_start..line_end];
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix(word) {
+            if !rest.bytes().next().is_some_and(is_word) {
+                return Some(line_start + (line.len() - trimmed.len()) + word.len());
+            }
+        }
+        if line_end >= command.len() {
+            return None;
+        }
+        line_start = line_end + 1;
+    }
+}
+
+/// Whether [`strip_heredocs`], which looks for each heredoc's end through the rest of the command, would
+/// take longer than reading the command allows (about 0.3 s): such a command is denied instead.
+pub fn too_costly_to_strip(command: &str) -> bool {
+    command.matches("<<").count().saturating_mul(command.len()) > 1 << 28
 }
 
 /// The delimiter bash ends a heredoc at, from the word after `<<`: the word with its quotes removed,
@@ -1459,31 +1449,6 @@ fn ends_early(body: &str, delimiter: &str, tabs: bool) -> bool {
         let line = if tabs { line.trim_start_matches('\t') } else { line };
         line.strip_prefix(delimiter).is_some_and(|rest| rest.contains(')'))
     })
-}
-
-struct Lines<'a> {
-    command: &'a str,
-    exact: HashMap<&'a str, Vec<usize>>,
-    untabbed: HashMap<&'a str, Vec<usize>>,
-}
-
-impl<'a> Lines<'a> {
-    fn new(command: &'a str) -> Self {
-        let (mut exact, mut untabbed) = (HashMap::<&str, Vec<usize>>::new(), HashMap::<&str, Vec<usize>>::new());
-        let mut start = 0;
-        for line in command.split('\n') {
-            exact.entry(line).or_default().push(start);
-            untabbed.entry(line.trim_start_matches('\t')).or_default().push(start);
-            start += line.len() + 1;
-        }
-        Lines { command, exact, untabbed }
-    }
-
-    fn terminator(&self, delimiter: &str, tabs: bool, from: usize) -> Option<usize> {
-        let starts = if tabs { &self.untabbed } else { &self.exact }.get(delimiter)?;
-        let start = *starts.get(starts.partition_point(|&at| at < from))?;
-        Some(self.command[start..].find('\n').map_or(self.command.len(), |n| start + n + 1))
-    }
 }
 
 /// Python's `shlex.split(text, posix=True)`; None where it raises ValueError (an open quote, or a

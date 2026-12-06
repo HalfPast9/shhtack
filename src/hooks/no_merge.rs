@@ -711,6 +711,9 @@ fn merge_rules(text: &str, transcript_path: Option<&Value>) -> Option<String> {
 fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>) -> Option<String> {
     // The command's text, as main read it, and then each program bash runs: the text's heredoc bodies
     // are cut by pattern, so a `<<` in quotes or an odd delimiter can hide a line bash runs.
+    if shell::too_costly_to_strip(command) {
+        return Some("running a command with too many heredocs to check".into());
+    }
     if let Some(problem) = merge_rules(&shell::strip_heredocs(command), transcript_path) {
         return Some(problem);
     }
