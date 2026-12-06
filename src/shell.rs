@@ -27,15 +27,31 @@ pub struct Word {
     pub file_text: Option<String>,
     /// `$(cmd)`, `"$(cmd)"`: the command it substitutes, trimmed.
     pub substitution: Option<String>,
+    /// The text with the variables and `$(echo ...)` the walk knows put in, when that differs.
+    pub expanded: Option<String>,
 }
 
 impl Word {
-    /// The word as a path: `$(git rev-parse --show-toplevel)` is the top of the repository it's run
-    /// in, on the same branch, so it reads as `.`.
-    pub fn path(self) -> String {
-        match self.substitution.as_deref() {
-            Some(command) if command.split_whitespace().eq(["git", "rev-parse", "--show-toplevel"]) => ".".to_string(),
-            _ => self.text,
+    fn push(&mut self, text: &str, expanded: &str) {
+        self.text.push_str(text);
+        self.expanded.get_or_insert_default().push_str(expanded);
+    }
+
+    /// The text with what the walk knows put in.
+    pub fn expanded(&self) -> &str {
+        self.expanded.as_deref().unwrap_or(&self.text)
+    }
+
+    /// The word as git reads it: `$(git rev-parse --show-toplevel)` is the top of the repository it's
+    /// run in, on the same branch, so it reads as `.`, and the current branch's name as `HEAD`.
+    pub fn resolved(self) -> String {
+        let command: Option<Vec<&str>> = self.substitution.as_deref().map(|c| c.split_whitespace().collect());
+        match command.as_deref() {
+            Some(["git", "rev-parse", "--show-toplevel"]) => ".".to_string(),
+            Some(["git", "branch", "--show-current"] | ["git", "rev-parse", "--abbrev-ref", "HEAD"] | ["git", "symbolic-ref", "--short", "HEAD"]) => {
+                "HEAD".to_string()
+            }
+            _ => self.expanded.unwrap_or(self.text),
         }
     }
 }
@@ -216,6 +232,8 @@ struct Walk {
     enclosing_runners: Vec<String>,
     piped_stdin: Option<String>,
     last_printed: Option<String>,
+    /// What the last simple command printed, when the walk knows it exactly: `echo WORDS`, `printf TEXT`.
+    echoed: Option<String>,
     nested: usize,
     /// It stopped at one of its own limits, not brush-parser's.
     past_limit: bool,
@@ -239,6 +257,7 @@ impl Default for Walk {
             enclosing_runners: Vec::new(),
             piped_stdin: None,
             last_printed: None,
+            echoed: None,
             nested: 0,
             past_limit: false,
             lastpipe: false,
@@ -541,7 +560,7 @@ impl Walk {
             ast::IoRedirect::HereDocument(fd, doc) => {
                 if doc.requires_expansion {
                     let pieces = brush_parser::word::parse_heredoc(&doc.doc.value, &options()).map_err(|e| e.to_string())?;
-                    self.pieces(&pieces, &doc.doc.value, &mut Word::default(), state)?;
+                    self.pieces(&pieces, &doc.doc.value, &mut Word::default(), state, true)?;
                 }
                 Ok(stdin(fd).then(|| doc.doc.value.clone()))
             }
@@ -589,16 +608,20 @@ impl Walk {
             self.charge(assigned.iter().map(|(name, value)| name.len() + value.as_ref().map_or(0, String::len)).sum())?;
             let vars = self.vars_mut(&mut after)?;
             for (name, value) in assigned {
+                if !name.ends_with("[@]") {
+                    vars.remove(&format!("{name}[@]"));
+                }
                 match value {
                     Some(text) => vars.insert(name, text),
                     None => vars.remove(&name),
                 };
             }
         }
-        if unknown.iter().any(|name| after.vars.contains_key(*name)) {
+        if unknown.iter().any(|name| after.vars.contains_key(*name) || after.vars.contains_key(&format!("{name}[@]"))) {
             let vars = self.vars_mut(&mut after)?;
             for name in unknown {
                 vars.remove(name);
+                vars.remove(&format!("{name}[@]"));
             }
         }
         let outer = std::mem::replace(&mut self.command_env, command_env);
@@ -609,6 +632,12 @@ impl Walk {
 
     fn run(&mut self, words: &[Word], state: &State, stdin: Option<&str>) -> Result<Option<State>, String> {
         let alias = words.first().filter(|w| !w.has_quotes && w.lone_var.is_none()).and_then(|w| self.aliases.get(&w.text));
+        // `"${a[@]}"`, `${a[*]}`: the items of an array the walk knows.
+        let array = words.first().and_then(|w| {
+            let name = w.text.strip_prefix("${")?.strip_suffix("[@]}").or_else(|| w.text.strip_prefix("${")?.strip_suffix("[*]}"))?;
+            state.vars.get(&format!("{name}[@]"))
+        });
+        let alias = alias.or(array);
         let (peeled, runs) = match alias {
             Some(text) => (vec![], Runs::Eval(std::iter::once(text.clone()).chain(words[1..].iter().map(|w| quoted(&w.text))).collect::<Vec<_>>().join(" "))),
             None => runners::peel(words, &state.vars, stdin),
@@ -659,6 +688,7 @@ impl Walk {
             + runners.iter().map(|r| r.len() + std::mem::size_of::<String>()).sum::<usize>();
         self.charge(kept)?;
         self.last_printed = runners::printed(&words, stdin);
+        self.echoed = echoed(&words);
         let git_env = GIT_ENV
             .iter()
             .filter_map(|name| Some((name.to_string(), state.vars.get(*name)?.clone())))
@@ -712,14 +742,25 @@ impl Walk {
                 Ok(())
             }
             I::AssignmentWord(a, w) => {
+                let mut array = None;
                 let value = match &a.value {
                     ast::AssignmentValue::Scalar(v) => Some(self.word(v, state)?.text),
                     ast::AssignmentValue::Array(items) => {
+                        // `a=(git push origin main)`: kept as `a[@]`, its items quoted, for `"${a[@]}"`.
+                        let mut elements = Some(Vec::new());
                         for (k, v) in items {
                             if let Some(k) = k {
                                 self.word(k, state)?;
+                                elements = None;
                             }
-                            self.word(v, state)?;
+                            let v = self.word(v, state)?;
+                            elements = elements.filter(|_| !runners::unresolved(v.expanded())).map(|mut e| {
+                                e.push(quoted(v.expanded()));
+                                e
+                            });
+                        }
+                        if let (ast::AssignmentName::VariableName(name), false, Some(elements)) = (&a.name, a.append, elements) {
+                            array = Some((format!("{name}[@]"), Some(elements.join(" "))));
                         }
                         None
                     }
@@ -736,7 +777,12 @@ impl Walk {
                     words.push(Word { lone_var: None, ..arg });
                 }
                 let value = value.filter(|_| matches!(a.name, ast::AssignmentName::VariableName(_)) && !a.append);
+                // With `set -x`, bash expands PS4 before each command it traces.
+                if let Some(ps4) = value.as_ref().filter(|_| name == "PS4") {
+                    self.index(ps4, state)?;
+                }
                 assigned.push((name.clone(), value));
+                assigned.extend(array);
                 Ok(())
             }
             I::ProcessSubstitution(_, sub) => {
@@ -750,7 +796,8 @@ impl Walk {
     fn word(&mut self, w: &ast::Word, state: &State) -> Result<Word, String> {
         let pieces = brush_parser::word::parse(&w.value, &options()).map_err(|e| e.to_string())?;
         let mut word = Word::default();
-        self.pieces(&pieces, &w.value, &mut word, state)?;
+        self.pieces(&pieces, &w.value, &mut word, state, false)?;
+        word.expanded = word.expanded.filter(|expanded| *expanded != word.text);
         let inner = match pieces.as_slice() {
             [p] => match &p.piece {
                 WordPiece::DoubleQuotedSequence(inner) => inner.as_slice(),
@@ -775,46 +822,81 @@ impl Walk {
         Ok(word)
     }
 
-    fn pieces(&mut self, pieces: &[WordPieceWithSource], src: &str, word: &mut Word, state: &State) -> Result<(), String> {
+    /// Read `pieces` into `word`. In its expanded text, a variable the walk knows, or the output of
+    /// `echo`/`printf` in `$(...)`, is put in as its text when bash would keep it one word: `quoted` (in `"..."`), or holding no
+    /// character `IFS` splits on or a glob reads.
+    fn pieces(&mut self, pieces: &[WordPieceWithSource], src: &str, word: &mut Word, state: &State, quoted: bool) -> Result<(), String> {
+        let one_word = |text: &str| {
+            let ifs = state.vars.get("IFS").map_or(" \t\n", String::as_str);
+            quoted || !text.contains(|c: char| ifs.contains(c) || matches!(c, '*' | '?' | '['))
+        };
         for p in pieces {
             let source = src.get(p.start_index..p.end_index).unwrap_or("");
             match &p.piece {
-                WordPiece::Text(t) => word.text.push_str(t),
+                WordPiece::Text(t) => word.push(t, t),
                 WordPiece::SingleQuotedText(t) | WordPiece::AnsiCQuotedText(t) => {
                     word.has_quotes = true;
-                    word.text.push_str(t);
+                    word.push(t, t);
                 }
                 WordPiece::DoubleQuotedSequence(inner) | WordPiece::GettextDoubleQuotedSequence(inner) => {
                     word.has_quotes = true;
-                    self.pieces(inner, src, word, state)?;
+                    self.pieces(inner, src, word, state, true)?;
                 }
-                WordPiece::EscapeSequence(e) => word.text.push_str(e.strip_prefix('\\').unwrap_or(e)),
+                WordPiece::EscapeSequence(e) => {
+                    let e = e.strip_prefix('\\').unwrap_or(e);
+                    word.push(e, e);
+                }
                 WordPiece::CommandSubstitution(s) | WordPiece::BackquotedCommandSubstitution(s) => {
-                    word.text.push_str(SUBSTITUTION_OUTPUT);
+                    self.echoed = None;
                     self.subshell(s, state)?;
+                    // One command: its output is what it echoed, less trailing newlines.
+                    let output = self.echoed.take().filter(|_| !s.contains([';', '&', '|', '\n', '`', '$', '(', '<', '>']));
+                    match output.as_deref().map(|o| o.trim_end_matches('\n')) {
+                        Some(output) if one_word(output) => word.push(output, output),
+                        _ => word.push(SUBSTITUTION_OUTPUT, SUBSTITUTION_OUTPUT),
+                    }
                 }
                 WordPiece::ParameterExpansion(e) => {
-                    word.text.push_str(source);
+                    let known = match e {
+                        ParameterExpr::Parameter { parameter: Parameter::Named(name), indirect: false } => {
+                            state.vars.get(name).filter(|text| !runners::unresolved(text) && one_word(text))
+                        }
+                        _ => None,
+                    };
+                    word.push(source, known.map_or(source, String::as_str));
                     self.expansion(e, state)?;
                 }
                 WordPiece::ArithmeticExpression(e) => {
-                    word.text.push_str(source);
+                    word.push(source, source);
                     self.arithmetic(e, state)?;
                 }
-                WordPiece::TildeExpansion(_) => word.text.push_str(source),
+                WordPiece::TildeExpansion(_) => word.push(source, source),
             }
         }
         Ok(())
     }
 
-    /// Arithmetic is data (`$((make+1))`), except the substitutions in it.
+    /// Arithmetic is data (`$((make+1))`), except the substitutions in it, and in the variables it
+    /// names: bash reads `x` in `$((x))` as arithmetic too, so `x='a[$(cmd)]'` runs cmd.
     fn arithmetic(&mut self, e: &ast::UnexpandedArithmeticExpr, state: &State) -> Result<(), String> {
-        self.index(&e.value, state)
+        self.arithmetic_text(&e.value, state, &mut Vec::new())
+    }
+
+    fn arithmetic_text(&mut self, text: &str, state: &State, seen: &mut Vec<String>) -> Result<(), String> {
+        self.index(text, state)?;
+        let names = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|n| n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'));
+        for name in names {
+            if let Some(value) = state.vars.get(name).filter(|_| !seen.iter().any(|s| s == name)) {
+                seen.push(name.to_string());
+                self.arithmetic_text(&value.clone(), state, seen)?;
+            }
+        }
+        Ok(())
     }
 
     fn index(&mut self, text: &str, state: &State) -> Result<(), String> {
         let pieces = brush_parser::word::parse_heredoc(text, &options()).map_err(|e| e.to_string())?;
-        self.pieces(&pieces, text, &mut Word::default(), state)
+        self.pieces(&pieces, text, &mut Word::default(), state, true)
     }
 
     fn expansion(&mut self, e: &ParameterExpr, state: &State) -> Result<(), String> {
@@ -846,10 +928,21 @@ impl Walk {
         }
         for text in texts {
             let pieces = brush_parser::word::parse(text, &options()).map_err(|e| e.to_string())?;
-            self.pieces(&pieces, text, &mut Word::default(), state)?;
+            self.pieces(&pieces, text, &mut Word::default(), state, true)?;
         }
         arithmetic.into_iter().try_for_each(|e| self.arithmetic(e, state))
     }
+}
+
+/// What `echo WORDS` (no options) or `printf TEXT` (no `%` or `\\`) prints, with its newline.
+fn echoed(words: &[Word]) -> Option<String> {
+    let args: Vec<&str> = words[1..].iter().map(|w| w.text.as_str()).collect();
+    let printed = match (words[0].text.as_str(), args.as_slice()) {
+        ("echo", args) if args.iter().all(|a| !a.starts_with('-') && !a.contains('\\')) => format!("{}\n", args.join(" ")),
+        ("printf", [text]) if !text.contains(['%', '\\']) && !text.starts_with('-') => text.to_string(),
+        _ => return None,
+    };
+    (!runners::unresolved(&printed) && !printed.contains(SUBSTITUTION_OUTPUT)).then_some(printed)
 }
 
 /// The variables a simple command sets to text the walk can't know: `read x`, `printf -v x ...`, and a
@@ -913,13 +1006,14 @@ fn cd(words: &[Word], state: &State) -> Option<Cwds> {
         (_, [_, _, ..]) => return None, // "too many arguments"
         (_, []) => "~".to_string(),
         (_, [w]) => {
-            if w.clone().path() == "." {
+            let target = w.clone().resolved();
+            if target == "." && w.substitution.is_some() {
                 return None;
             }
-            if w.text == "-" || runners::unresolved(&w.text) || w.text.contains(SUBSTITUTION_OUTPUT) {
+            if target == "-" || runners::unresolved(&target) || target.contains(SUBSTITUTION_OUTPUT) {
                 return unknown();
             }
-            w.text.clone()
+            target
         }
     };
     let target = expanduser(&target);

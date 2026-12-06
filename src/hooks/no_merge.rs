@@ -446,7 +446,7 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
         Err(shell::Unread { why, .. }) => return Some(format!("running a command it can't read as bash ({why})")),
     };
     for program in &programs {
-        let line: Vec<&str> = program.words.iter().map(|w| w.text.as_str()).collect();
+        let line: Vec<&str> = program.words.iter().map(shell::Word::expanded).collect();
         if let Some(problem) = merge_rules(&line.join(" "), transcript_path) {
             return Some(problem);
         }
@@ -459,7 +459,7 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
 /// command lines count as scripts it runs.
 fn any_push(programs: Vec<shell::Program>) -> bool {
     programs.into_iter().any(|program| {
-        let words: Vec<String> = program.words.into_iter().map(shell::Word::path).collect();
+        let words: Vec<String> = program.words.into_iter().map(shell::Word::resolved).collect();
         let scripts = || words[1..].iter().filter(|w| w.trim().contains(char::is_whitespace));
         program.cwds.iter().any(|cwd| {
             pushes_to_protected(&words, cwd, &program.git_env)
@@ -693,11 +693,13 @@ mod tests {
             format!("if false; then cd {o}; fi; git push"),
             format!("false && cd {o}; git push"),
             format!("cd \"$(git -C {o} rev-parse --show-toplevel)\" && git push"),
-            format!("cd $(echo {o}) && git push"),
+            format!("cd $(echo {o} x) && git push"),
         ] {
             check(&fx, &command, "main", None, DENY);
         }
         check(&fx, &format!("if true; then cd {o}; else cd {o}; fi; git push"), "main", None, None);
+        // The walk knows what `echo` prints.
+        check(&fx, &format!("cd $(echo {o}) && git push"), "main", None, None);
         check(&fx, &format!("{{ cd {o}; }}; git push"), "main", None, None);
         check(&fx, &format!("cd {o} && (git push)"), "main", None, None);
         let r = fx.repo.path();
@@ -889,6 +891,35 @@ mod tests {
             assert_eq!(decide(command.clone()).as_deref(), DENY, "{command}");
         }
         assert_eq!(decide(format!("(cd {r}); git push")), None);
+    }
+
+    #[test]
+    fn a_push_named_through_variables_counts() {
+        let fx = Fixture::new();
+        for command in [
+            "b=main; git push origin $b",
+            "b=main; git push origin \"$b\"",
+            "git push origin $BRANCH",
+            "c=merge; gh pr $c 42",
+            "a=(git push origin main); \"${a[@]}\"",
+            "IFS=_; c=git_push_origin_main; $c",
+            "eval \"$(printf 'git push origin main')\"",
+            "PS4='$(git push origin main)'; set -x; true",
+            "x='a[$(git push origin main)]'; echo $((x))",
+            "x='a[$(git push origin main)]'; (( x ))",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        for command in [
+            "b=feat/x; git push origin $b",
+            "git push -u origin \"$(git branch --show-current)\"",
+            "git push origin \"$(git rev-parse --abbrev-ref HEAD)\"",
+            "a=(git status); \"${a[@]}\"",
+            "x=3; echo $((x + 1))",
+        ] {
+            check(&fx, command, "feat/x", None, None);
+        }
+        check(&fx, "git push -u origin \"$(git branch --show-current)\"", "main", None, DENY);
     }
 
     #[test]

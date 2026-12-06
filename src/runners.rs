@@ -300,7 +300,8 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
                 let named: Vec<Word> = if first.has_quotes {
                     vec![Word { text: text.clone(), ..Word::default() }]
                 } else {
-                    text.split_whitespace().map(|t| Word { text: t.to_string(), ..Word::default() }).collect()
+                    let ifs = vars.get("IFS").map_or(" \t\n", String::as_str);
+                    text.split(|c| ifs.contains(c)).filter(|t| !t.is_empty()).map(|t| Word { text: t.to_string(), ..Word::default() }).collect()
                 };
                 let mut commands = vec![[named, words[1..].to_vec()].concat()];
                 if words.get(1).is_some_and(|next| !next.has_quotes) {
