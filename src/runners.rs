@@ -70,6 +70,20 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
                 words = &words[1..];
                 continue;
             }
+            // `c=cargo; $c test` runs what the variable was set to, when that's text with no expansions.
+            // The words after it are still read on their own: `W=/x/bin/foo; $W cargo test` may run them.
+            if let Some(text) = vars.get(var).filter(|text| !text.contains(['$', '`'])) {
+                let named: Vec<Word> = if first.has_quotes {
+                    vec![Word { text: text.clone(), ..Word::default() }]
+                } else {
+                    text.split_whitespace().map(|t| Word { text: t.to_string(), ..Word::default() }).collect()
+                };
+                let mut commands = vec![[named, words[1..].to_vec()].concat()];
+                if words.get(1).is_some_and(|next| !next.has_quotes) {
+                    commands.push(words[1..].to_vec());
+                }
+                return (runners, Runs::Commands(commands));
+            }
             // `$X make` runs make when X is empty; a quoted word after it may be an argument.
             words = &words[1..];
             match words.first() {

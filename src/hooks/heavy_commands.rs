@@ -286,6 +286,13 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_command_name_from_a_variable_set_before_it() {
+        assert!(denied("c=cargo; $c test"));
+        assert!(denied("c='cargo test'; $c"));
+        assert!(denied("m=make && cd a && \"$m\" -j8"));
+    }
+
+    #[test]
     fn denies_cargo_with_a_toolchain() {
         assert!(denied("cargo +nightly test"));
         assert!(denied("cargo +1.88 build --release"));
