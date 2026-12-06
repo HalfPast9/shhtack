@@ -690,6 +690,13 @@ const MERGE_RULE: &str = "**Agents never merge on their own.**";
 #[test]
 fn the_read_first_line_and_critical_block_fit_the_preview() {
     let home = home_with_pstack_at(66 + 10);
+    let mode = fs::read_to_string(Path::new(ROOT).join("skills/shhri-mode/SKILL.md")).unwrap();
+    // Each rule's whole paragraph as SKILL.md has it, marker lines dropped, so text left outside the markers fails.
+    let paragraph = |rule: &str| {
+        let at = mode.find(&format!("\n{rule}")).unwrap() + 1;
+        let lines = mode[at..].lines().take_while(|l| !l.trim().is_empty()).filter(|l| !l.starts_with("<!-- "));
+        lines.collect::<Vec<_>>().join("\n")
+    };
     for (hook, event) in MODE_HOOKS {
         let out = run_hook(hook, &serde_json::from_str(event).unwrap(), &[("HOME", &home.0)]).unwrap();
         let text = context(&out).replace(ROOT, &"r".repeat(59 + 10));
@@ -698,7 +705,7 @@ fn the_read_first_line_and_critical_block_fit_the_preview() {
         let head = &text[..text.find("\npstack skills: ").expect("paths")];
         assert!(head.chars().count() < 1800, "{hook}: read-first line and critical block take {} characters", head.chars().count());
         for rule in [STOP_LIST, MERGE_RULE] {
-            assert!(head.contains(&format!("\n{rule}")), "{hook}: the critical block lacks {rule}");
+            assert!(head.contains(&format!("\n{}", paragraph(rule))), "{hook}: the critical block lacks all or part of the {rule} paragraph");
             assert_eq!(text.matches(&format!("\n{rule}")).count(), 1, "{hook}: a paragraph starts with {rule} more than once");
         }
         let preview: String = text.chars().take(2000).collect();
@@ -708,10 +715,19 @@ fn the_read_first_line_and_critical_block_fit_the_preview() {
     }
 }
 
-/// Without well-formed markers, shhri-mode goes out whole, after the paths, as before the block existed.
+/// Without well-formed markers (each a whole line, once, start first), shhri-mode goes out whole, after the
+/// paths, as before the block existed.
 #[test]
 fn a_mode_without_well_formed_markers_goes_out_whole() {
-    for text in ["# mode\n<!-- critical -->\nstop\n", "# mode\n<!-- /critical -->\nstop\n<!-- critical -->\n", "# mode\nstop\n"] {
+    for text in [
+        "# mode\n<!-- critical -->\nstop\n",
+        "# mode\n<!-- /critical -->\nstop\n<!-- critical -->\n",
+        "# mode\nstop\n",
+        "# mode\n<!-- critical -->\nstop\n<!-- /critical -->\n<!-- critical -->\nmore\n<!-- /critical -->\n",
+        "# mode\nsee <!-- critical -->\nstop\n<!-- /critical -->\n",
+        "# mode\n<!-- critical -->\nstop <!-- /critical -->\nrest\n",
+        "# mode\n```\n<!-- critical -->\n```\n<!-- critical -->\nstop\n<!-- /critical -->\n",
+    ] {
         let plugin = plugin_with_mode(text);
         for (hook, event) in MODE_HOOKS {
             let out = run_hook(hook, &serde_json::from_str(event).unwrap(), &[("CLAUDE_PLUGIN_ROOT", &plugin.0)]).unwrap();

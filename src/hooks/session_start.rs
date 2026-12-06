@@ -68,9 +68,14 @@ fn mode_context(event_name: &str, first_line: impl Fn(&Path, &Path) -> String) -
 const CRITICAL_START: &str = "<!-- critical -->\n";
 const CRITICAL_END: &str = "<!-- /critical -->\n";
 
-/// The marked block and the body without it, or None when the markers are missing or out of order.
+/// The marked block and the body without it, or None unless each marker is a whole line, appears once, and
+/// the start comes first.
 fn split_critical(body: &str) -> Option<(&str, String)> {
-    let (start, end) = (body.find(CRITICAL_START)?, body.find(CRITICAL_END)?);
+    let once = |marker: &str| match body.match_indices(marker).map(|(i, _)| i).collect::<Vec<_>>()[..] {
+        [i] if i == 0 || body.as_bytes()[i - 1] == b'\n' => Some(i),
+        _ => None,
+    };
+    let (start, end) = (once(CRITICAL_START)?, once(CRITICAL_END)?);
     let block = body.get(start + CRITICAL_START.len()..end)?.trim_end();
     Some((block, format!("{}{}", &body[..start], body[end + CRITICAL_END.len()..].trim_start_matches('\n'))))
 }
