@@ -39,12 +39,22 @@ seen=$(wc -l < "$CLAUDE_PLUGIN_DATA/events.jsonl")
 field() { printf '%s' "$event" | jq -r "$1"; }
 said=-
 [ "$(field .transcript_path)" = /dev/null ] || said=$(jq -r .message.content "$(field .transcript_path)")
-printf 'cwd=%s evcwd=%s said=%s as=%s under=%s\n' "$(pwd -P)" "$(field .cwd)" "$said" "$(ulimit -v)" \
-  "$(ps -o comm= -p "$(ps -o ppid= -p "$PPID" | tr -d ' ')")" >> "$CLAUDE_PLUGIN_DATA/env.log"
+under=- p=$PPID
+for _ in 1 2 3; do
+  [ "$(ps -o comm= -p "$p")" = timeout ] && { under=$(ps -o args= -p "$p" | cut -d' ' -f1,2 | tr ' ' _); break; }
+  p=$(ps -o ppid= -p "$p" | tr -d ' ')
+done
+printf 'cwd=%s evcwd=%s said=%s as=%s under=%s\n' "$(pwd -P)" "$(field .cwd)" "$said" "$(ulimit -v)" "$under" \
+  >> "$CLAUDE_PLUGIN_DATA/env.log"
 case $(field '.tool_input.command // ""') in
   *quiet*) exit 0 ;;
+  *denycrash*) echo '{"hookSpecificOutput":{"permissionDecision":"deny"}}'; exit 3 ;;
   *crash*) exit 3 ;;
+  *timesout*) exit 124 ;;
   *garbage*) echo garbage; exit 0 ;;
+  *jsonarray*) echo '[1]'; exit 0 ;;
+  *hsostring*) echo '{"hookSpecificOutput":"deny"}'; exit 0 ;;
+  *pdnumber*) echo '{"hookSpecificOutput":{"permissionDecision":1}}'; exit 0 ;;
 esac
 printf '%s' "$event" | jq -c --arg side "$(cat "$root/side")" --argjson seen "$seen" '
   "\($side) chat=\(.session_id) seen=\($seen) now=\(.now // "-")" as $r
@@ -345,7 +355,7 @@ hook_runs_in_the_cwd_given() {
 each_side_runs_capped() {
   local d
   d=$(call_dir "$(shook no_merge "$cases/hello")")
-  [ "$(cut -d' ' -f4,5 "$d/cand/env.log" "$d/base/env.log" | sort -u)" = "as=2097152 under=timeout" ]
+  [ "$(cut -d' ' -f4,5 "$d/cand/env.log" "$d/base/env.log" | sort -u)" = "as=2097152 under=timeout_60" ]
 }
 decisions_read_as_themselves() {
   local c
@@ -422,6 +432,98 @@ a_link_out_of_scratch_is_refused() {
   rm -f -- "$tmp/claude.log"
   ! live --cwd "$lscratch/out-link" "$cases/hello" > /dev/null 2>&1 && [ ! -e "$tmp/claude.log" ]
 }
+call_count() { find "$sev/hook" -mindepth 1 -maxdepth 1 -name 'call-*' | wc -l; }
+each_option_once() {
+  local opt
+  for opt in "--cwd main" "--said hi" "--session once" "--now 1000" "--side cand" "--corpus $tmp/two.jsonl"; do
+    helper_refuses "${opt%% *} is given twice" hook prompt_nudges $opt $opt "$cases/hello" || return 1
+  done
+  helper_refuses "--event is given twice" hook prompt_nudges --event --event "$cases/at-1000.json" \
+    && helper_refuses "--fresh is given twice" hook prompt_nudges --fresh --fresh "$cases/hello" \
+    && helper_refuses "--side is given twice" hook prompt_nudges --side cand --side base "$cases/hello"
+}
+the_hook_name_is_always_checked() {
+  helper_refuses "no hook named heavy_comands" hook heavy_comands --event "$cases/at-1000.json" \
+    && helper_refuses "no hook named heavy_comands" hook heavy_comands "$cases/hello"
+}
+said_reaches_no_merge() {
+  local d
+  d=$(call_dir "$(shook no_merge --said said-marker "$cases/hello")")
+  [ "$(cut -d' ' -f3 "$d/cand/env.log" "$d/base/env.log" | sort -u)" = said=said-marker ]
+}
+a_bad_first_call_commits_nothing() {
+  local n
+  printf 'ls\n' > "$tmp/locked-case"
+  cp "$cases/at-1000.json" "$tmp/locked-event"
+  chmod 000 "$tmp/locked-case" "$tmp/locked-event"
+  printf 'nope\n' > "$tmp/bad-corpus.jsonl"
+  n=$(call_count)
+  helper_refuses "can't read $tmp/locked-event" hook prompt_nudges --event --session bad-first --side base "$tmp/locked-event" \
+    && helper_refuses "can't read $tmp/locked-case" hook prompt_nudges --session bad-first --side base "$cases/hello" "$tmp/locked-case" \
+    && helper_refuses "line 1" hook heavy_commands --session bad-first --side base --corpus "$tmp/bad-corpus.jsonl" \
+    && helper_refuses "is not UTF-8" hook prompt_nudges --session bad-first --side base "$cases/hello" "$cases/not-utf8" \
+    && [ "$(call_count)" = "$n" ] && [ ! -e "$sev/hook/sessions/bad-first" ] \
+    && [ "$(shook prompt_nudges --session bad-first --side cand "$cases/hello" | cut -d' ' -f2)" = cand ] || return 1
+  chmod 644 "$tmp/locked-case" "$tmp/locked-event"
+}
+first_calls_of_a_session_agree_on_its_side() {
+  local t pa pb ra rb out=$tmp/side-race
+  mkdir -p "$out"
+  for t in 1 2 3 4 5 6 7 8 9 10; do
+    shook prompt_nudges --session race-$t --side cand "$cases/hello" > "$out/$t.a" 2>&1 & pa=$!
+    shook prompt_nudges --session race-$t --side base "$cases/hello" > "$out/$t.b" 2>&1 & pb=$!
+    ra=0 rb=0
+    wait $pa || ra=1
+    wait $pb || rb=1
+    [ $((ra + rb)) = 1 ] || { echo "  race-$t: cand rc=$ra base rc=$rb"; return 1; }
+    [ "$(cat "$sev/hook/sessions/race-$t/sides")" = "$([ $ra = 0 ] && echo cand || echo base)" ] || return 1
+  done
+}
+a_cr_reaches_the_event_exactly() {
+  local d
+  printf 'echo a\r\necho b\rc\n' > "$cases/cr"
+  d=$(call_dir "$(shook heavy_commands --side cand "$cases/cr")")
+  [ "$(jq -c .tool_input.command "$d/cand/events.jsonl")" = '"echo a\r\necho b\rc"' ] || { echo "  case file"; return 1; }
+  printf '%s\n' '{"want":"allow","cmd":"# note\rcargo build\r"}' > "$tmp/cr.jsonl"
+  d=$(shook heavy_commands --corpus "$tmp/cr.jsonl" | sed -n 's/.*(evidence: \(.*\))$/\1/p')
+  [ "$(jq -c .tool_input.command "$d/cand/events.jsonl")" = '"# note\rcargo build\r"' ] || { echo "  corpus"; return 1; }
+}
+a_timeout_says_so() {
+  local out
+  printf 'timesout\n' > "$cases/timesout"
+  out=$(shook no_merge --side cand "$cases/timesout" "$cases/hello") || { echo "  hook exited non-zero"; return 1; }
+  [ "$(cut -d' ' -f3,6 <<< "$out" | paste -sd' ')" = "TIMEOUT rc=124 ALLOW rc=0" ] || { echo "  $out"; return 1; }
+}
+odd_json_reads_as_json() {
+  local c
+  for c in jsonarray hsostring pdnumber; do printf '%s\n' "$c" > "$cases/$c"; done
+  [ "$(shook no_merge --side cand "$cases/jsonarray" "$cases/hsostring" "$cases/pdnumber" | cut -d' ' -f3 | paste -sd' ')" \
+    = "JSON JSON JSON" ]
+}
+corpus_counts_a_deny_that_crashed_as_a_crash() {
+  printf '%s\n' '{"want":"deny","cmd":"denycrash"}' > "$tmp/denycrash.jsonl"
+  shook heavy_commands --corpus "$tmp/denycrash.jsonl" | grep -q '^MISMATCH #1 cand want=deny got=crash(rc=3) '
+}
+no_attribution_reads_quiet_as_allow() {
+  [ "$(shook no_attribution --side cand "$cases/quiet" | cut -d' ' -f3)" = ALLOW ]
+}
+a_dir_named_like_scratch_is_outside_it() {
+  local lscratch
+  mkdir -p "${scratch}-sibling"
+  helper_refuses "--run only inside the run's scratch dir" oracle --run --cwd "${scratch}-sibling" "$cases/touch" || return 1
+  [ ! -e "${scratch}-sibling/ran-here" ] || return 1
+  lscratch=$(. "$run/run.env" && printf '%s' "$SCRATCH")
+  mkdir -p "${lscratch}-sibling"
+  rm -f -- "$tmp/claude.log"
+  ! live --cwd "${lscratch}-sibling" "$cases/hello" > /dev/null 2>&1 && [ ! -e "$tmp/claude.log" ]
+}
+oracle_checks_the_cwd_before_each_case() {
+  mkdir -p "$scratch/sub"
+  printf 'cd .. && rm -rf sub && ln -s %q sub\n' "$tmp/outside" > "$cases/swap"
+  rm -f -- "$tmp/outside/ran-here"
+  ! s "$bin/oracle" --run --cwd "$scratch/sub" "$cases/swap" "$cases/touch" > /dev/null 2>&1 && [ ! -e "$tmp/outside/ran-here" ]
+}
+
 fake_run() {
   local d=$tmp/fake-run-$1 kv
   shift
@@ -491,7 +593,7 @@ check "every helper refuses a baseline other than the run's" every_helper_refuse
 check "--said reaches the hook as the transcript's last user message" said_reaches_the_hook
 check "<< differs marks a candidate whose decision differs from the baseline's" differs_marks_a_changed_decision
 check "--cwd sets the event's cwd and where the hook runs" hook_runs_in_the_cwd_given
-check "each side runs under prlimit --as=2G and timeout" each_side_runs_capped
+check "each side runs under prlimit --as=2G and timeout 60" each_side_runs_capped
 check "each decision reads as itself, and a crash keeps its exit code" decisions_read_as_themselves
 check "a stale launcher stops hook, and doctor exits non-zero exactly when it prints a FAIL" a_stale_launcher_stops_hook_and_fails_doctor
 check "results.txt gets every result line" results_keep_every_line
@@ -501,6 +603,18 @@ check "oracle --run refuses a cwd outside the scratch dir" oracle_runs_only_in_s
 check "live runs claude in the scratch repo with the fakes and the guards-only plugin" live_drives_claude_in_the_scratch_repo
 check "live refuses a cwd outside the scratch dir" live_runs_only_in_scratch
 check "oracle --run and live refuse a link in the scratch dir that leads out of it" a_link_out_of_scratch_is_refused
+check "every option is refused when given twice" each_option_once
+check "the hook name is checked, with --event too" the_hook_name_is_always_checked
+check "--said reaches no_merge too" said_reaches_no_merge
+check "a call that can't read a case, event or corpus refuses before it claims a call dir or fixes a session's side" a_bad_first_call_commits_nothing
+check "two first calls of a session at once: one runs and fixes the side, the other is refused" first_calls_of_a_session_agree_on_its_side
+check "a CR in a case file or a --corpus cmd reaches the event exactly" a_cr_reaches_the_event_exactly
+check "a hook that times out reads TIMEOUT, and the call goes on" a_timeout_says_so
+check "JSON of another shape reads as JSON" odd_json_reads_as_json
+check "--corpus counts a deny with a non-zero exit as a crash" corpus_counts_a_deny_that_crashed_as_a_crash
+check "no_attribution reads no output as ALLOW" no_attribution_reads_quiet_as_allow
+check "oracle --run and live refuse a dir whose name only starts with the scratch dir's" a_dir_named_like_scratch_is_outside_it
+check "oracle --run checks the cwd before each case" oracle_checks_the_cwd_before_each_case
 check "doctor fails a candidate worktree off the prepped commit" doctor_checks_the_candidate_commit
 check "cleanup removes only the run's own scratch dir" cleanup_removes_only_the_runs_scratch
 check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
