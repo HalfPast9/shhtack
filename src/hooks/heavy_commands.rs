@@ -14,9 +14,10 @@ use serde_json::Value;
 use crate::{out, shell};
 
 /// What can stand before the command's name: `(`, `{`, `!`, the keywords that open a branch or loop
-/// body, variable assignments, `time`, `nice`, `timeout`, `xargs` and its flags, and `$VAR` (the wrapper
-/// when VAR holds its path, else skipped).
-const PREFIX: &str = r"^\s*(?:\(\s*|(?:[{!]|do|then|else|elif|if|while|until|time)\s+|(?:env\s+)?[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nice\s+(?:-n\s*-?\d+\s+)?|timeout\s+\S+\s+|xargs\s+(?:-[0-9A-Za-z]*[adEILnPs]\s+\S+\s+|-\S+\s+)*|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\s+)*";
+/// body, variable assignments, the runners that start the command they're given (`time`, `nohup`, `env`,
+/// `sudo`, `exec`, `command`, `stdbuf`, `ionice`, `setsid`, `nice`, `timeout`, `xargs`) with their flags,
+/// and `$VAR` (the wrapper when VAR holds its path, else skipped).
+const PREFIX: &str = r"^\s*(?:\(\s*|(?:[{!]|do|then|else|elif|if|while|until|time|nohup)\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+|env\s+(?:-[A-Za-z]*[uCSP]\s+\S+\s+|-\S*\s+)*|sudo\s+(?:-[A-Za-z]*[CDghprtTUu]\s+\S+\s+|-\S+\s+)*|exec\s+(?:-a\s+\S+\s+|-\S+\s+)*|command\s+(?:-p\s+)?|stdbuf\s+(?:-[ioe]\s*\S+\s+|-\S+\s+)*|ionice\s+(?:-[A-Za-z]*[cnpPu]\s*\S+\s+|-\S+\s+)*|setsid\s+(?:-\S+\s+)*|nice\s+(?:-n\s*-?\d+\s+)?|timeout\s+(?:-[sk]\s+\S+\s+|-\S+\s+)*\S+\s+|xargs\s+(?:-[0-9A-Za-z]*[adEILnPs]\s+\S+\s+|-\S+\s+)*|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\s+)*";
 const HEAVY: &str = r"(
     (npx\s+|pnpm\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
   | pnpm\s+(install|i|add|build|test|run|dlx|-r|--recursive|--filter)\b
@@ -85,14 +86,20 @@ fn first_unwrapped(command: &str, wrappers: &HashSet<&str>) -> Option<String> {
     static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
     static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
 
+    // The shell runs a command substitution before the command it sits in, so a wrapper in front of
+    // that command doesn't cover it.
+    if let Some(found) = shell::substitutions(command).into_iter().find_map(|inner| first_unwrapped(inner, wrappers)) {
+        return Some(found);
+    }
     let command = shell::strip_heredocs(command);
     let command = py_regex(&QUOTED_VAR_RE, QUOTED_VAR).replace_all(&command, "$${${1}}");
     // Text inside heredocs and quotes (commit messages, PR bodies) is data, not commands, except the
-    // command string of `bash -c`.
+    // command string of `bash -c` and a quoted command name.
     let (command, quoted) = shell::number_quotes(&command);
     let heavy = py_regex(&HEAVY_RE, &format!("(?x){PREFIX}{HEAVY}"));
-    for segment in shell::segments(&command) {
+    for segment in shell::segments_and_jobs(&command) {
         let prefix = py_regex(&PREFIX_RE, PREFIX).find(segment).map_or("", |m| m.as_str());
+        let segment = &named_by_file(segment, prefix.len(), &quoted);
         let wrapped = segment.contains("shhtack-run")
             || py_regex(&VAR_RE, VAR).captures_iter(prefix).any(|c| wrappers.contains(&c[1]));
         if wrapped || py_regex(&LIGHT_RE, LIGHT).is_match(segment) {
@@ -108,6 +115,20 @@ fn first_unwrapped(command: &str, wrappers: &HashSet<&str>) -> Option<String> {
         }
     }
     None
+}
+
+/// `segment` with its command word (the word at byte `at`) unquoted and cut to its file name, so
+/// `"/usr/bin/make"` and `~/.cargo/bin/cargo` read as `make` and `cargo`. A file name with a dot
+/// (`./make.sh`) stays whole: it names a script, not the tool.
+fn named_by_file(segment: &str, at: usize, quoted: &[String]) -> String {
+    static NUMBERED_RE: OnceLock<Regex> = OnceLock::new();
+    let (head, rest) = segment.split_at(at);
+    let (word, tail) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+    let word = py_regex(&NUMBERED_RE, r"'(\d+)'")
+        .replace_all(word, |c: &regex::Captures| quoted[c[1].parse::<usize>().expect("a number")].clone());
+    let name = word.rsplit('/').next().expect("rsplit yields one");
+    let word = if !name.is_empty() && !name.contains('.') { name } else { &word };
+    format!("{head}{word}{tail}")
 }
 
 /// The wrapper's path: under $CLAUDE_PLUGIN_ROOT, else under the nearest ancestor of this binary that
@@ -293,6 +314,103 @@ mod tests {
     fn wrapper_variable_needs_a_delimiter_after_it() {
         assert!(denied("W=/x/bin/shhtack-runner; $W python3 -m pytest"));
         assert_eq!(decision("W='/x/bin/shhtack-run'\n$W python3 -m pytest"), None);
+    }
+
+    #[test]
+    fn denies_heavy_work_in_command_substitution() {
+        assert!(denied("x=$(cargo test 2>&1)"));
+        assert!(denied("echo \"$(make)\""));
+        assert!(denied("out=`npx nx test ros`"));
+        assert!(denied("echo \"result: `cargo build`\""));
+        assert!(denied("x=$(echo $(cargo test))"));
+        assert!(denied("cat <<EOF\n$(cargo test)\nEOF"));
+        assert!(denied("W=/x/bin/shhtack-run; $W echo \"$(cargo test)\""));
+    }
+
+    #[test]
+    fn allows_wrapped_light_and_quoted_command_substitution() {
+        assert_eq!(decision("x=$(/x/bin/shhtack-run cargo test 2>&1)"), None);
+        assert_eq!(decision("W=/x/bin/shhtack-run; x=$($W cargo test 2>&1)"), None);
+        assert_eq!(decision("echo '$(cargo test)'"), None);
+        assert_eq!(decision("echo 'run `make` first'"), None);
+        assert_eq!(decision("git commit -m \"fix \\`make\\` target\""), None);
+        assert_eq!(decision("cat <<'EOF'\n$(cargo test)\nEOF"), None);
+        assert_eq!(decision("cat <<\\EOF\n`make`\nEOF"), None);
+        assert_eq!(decision("echo \"$(date)\""), None);
+        assert_eq!(decision("x=$(git rev-parse HEAD)"), None);
+        assert_eq!(decision("n=$(( 1 + 2 ))"), None);
+    }
+
+    #[test]
+    fn allows_messages_written_through_a_quoted_heredoc() {
+        // How agents write PR bodies and commit messages: the heavy commands in them are text.
+        let body = "## Verification\nRan `cargo test` and $(make), and it's fine (really).";
+        assert_eq!(decision(&format!("gh pr create --title t --body \"$(cat <<'EOF'\n{body}\nEOF\n)\"")), None);
+        assert_eq!(decision(&format!("git commit -m \"$(cat <<'EOF'\n{body}\nEOF\n)\" && git push")), None);
+    }
+
+    #[test]
+    fn names_the_heavy_command_inside_a_substitution() {
+        let out = run(&json!({"tool_input": {"command": "x=$(cargo test 2>&1)"}})).unwrap();
+        let reason = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        assert!(reason.starts_with("shhtack: `cargo test 2>&1` is heavy work"));
+    }
+
+    #[test]
+    fn denies_heavy_work_behind_runners() {
+        assert!(denied("sudo cargo test"));
+        assert!(denied("sudo -u bob -E make -j8"));
+        assert!(denied("nohup cargo build &"));
+        assert!(denied("exec cargo test"));
+        assert!(denied("command cargo test"));
+        assert!(denied("env cargo test"));
+        assert!(denied("env -i PATH=/usr/bin cargo test"));
+        assert!(denied("env -u FOO make"));
+        assert!(denied("stdbuf -oL cargo test"));
+        assert!(denied("ionice -c3 make -j8"));
+        assert!(denied("ionice -c 2 -n 7 make"));
+        assert!(denied("setsid cargo test"));
+        assert!(denied("timeout -s KILL 60 cargo test"));
+        assert!(denied("sudo nohup nice -n 5 make"));
+        assert!(denied("sudo bash -c 'cargo test'"));
+    }
+
+    #[test]
+    fn allows_light_work_behind_runners() {
+        assert_eq!(decision("sudo apt list --installed"), None);
+        assert_eq!(decision("command -v cargo"), None);
+        assert_eq!(decision("command -v make"), None);
+        assert_eq!(decision("env | grep PATH"), None);
+        assert_eq!(decision("nohup ./server &"), None);
+        assert_eq!(decision("sudo /x/bin/shhtack-run make install"), None);
+        assert_eq!(decision("exec > log 2>&1"), None);
+    }
+
+    #[test]
+    fn reads_a_quoted_or_pathed_command_word_as_the_command() {
+        assert!(denied("\"/usr/bin/make\" -j8"));
+        assert!(denied("\"cargo\" test"));
+        assert!(denied("'make'"));
+        assert!(denied("sudo \"/usr/bin/make\" install"));
+        assert!(denied("/usr/bin/make -j8"));
+        assert!(denied("~/.cargo/bin/cargo test"));
+        assert!(denied("\"$HOME\"/.cargo/bin/cargo test"));
+        assert_eq!(decision("\"$HOME/bin/x\" cargo test"), None);
+        assert_eq!(decision("\"$HOME/clonedrepos/shhtack/bin/shhtack-run\" cargo test"), None);
+        assert_eq!(decision("\"/x/bin/shhtack-run\" make"), None);
+        assert_eq!(decision("./make.sh"), None);
+    }
+
+    #[test]
+    fn denies_heavy_work_after_a_background_job() {
+        assert!(denied("sleep 1 & cargo test"));
+        assert_eq!(decision("cargo --version 2>&1 | tee log"), None);
+    }
+
+    #[test]
+    fn denies_heavy_work_on_the_line_that_opens_a_heredoc() {
+        assert!(denied("cat <<EOF > f && cargo test\nx\nEOF"));
+        assert_eq!(decision("cat <<EOF > f && echo ok\ncargo test\nEOF"), None);
     }
 
     #[test]
