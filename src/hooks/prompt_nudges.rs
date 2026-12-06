@@ -141,7 +141,7 @@ const INJECTED_TAGS: [&str; 21] = [
 const INJECTED_TEXTS: [&str; 7] = [
     "Another Claude session sent a message",
     "A peer session sent a message",
-    "This session is being continued from a previous conversation",
+    "This session is being continued from a previous conversation that ran out of context.",
     "# Autonomous loop check",
     "# Autonomous loop tick",
     "# /loop tick \u{2014}",
