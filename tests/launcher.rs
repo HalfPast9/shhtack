@@ -180,6 +180,15 @@ fn guards_fail_closed_on_a_broken_binary() {
 }
 
 #[test]
+fn a_built_binary_runs_without_cargo() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::new("prebuilt");
+    plugin.install_hooks();
+    assert_guard_runs("first call", &plugin);
+    assert_eq!(plugin.cargo_calls(), Vec::<String>::new());
+}
+
+#[test]
 fn a_stand_in_with_an_old_mtime_never_runs() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::new("stand-in");
@@ -298,6 +307,35 @@ fn the_repair_command_runs_from_a_path_with_spaces() {
         assert_eq!(plugin.cargo_calls().len(), 2, "{repair}");
         plugin.cargo("exit 101");
     }
+}
+
+#[test]
+fn hooks_that_fire_together_check_the_binary_once() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::new("together");
+    let probes = plugin.root.join("probes");
+    plugin.install(format!("#!/bin/sh\n[ \"$1\" = --version ] && echo >> '{}'\nexec '{HOOKS}' \"$@\"\n", probes.display()));
+    let lock = plugin.root.join(".build.lock");
+    let mut holder = Command::new("flock").arg(&lock).args(["sleep", "2"]).spawn().unwrap();
+    while Command::new("flock").arg("-n").arg(&lock).arg("true").status().unwrap().success() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let hooks: Vec<Child> = (0..3).map(|_| plugin.spawn("no_merge", "ls")).collect();
+    holder.wait().unwrap();
+    for hook in hooks {
+        assert_eq!(finish("no_merge", hook), "");
+    }
+    assert_eq!(fs::read_to_string(&probes).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn an_old_binary_never_eats_the_event() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::new("old binary");
+    plugin.install("#!/bin/sh\ncat > /dev/null\n");
+    plugin.cargo_builds(Path::new(HOOKS));
+    let reason = denial("old binary", &plugin.run("no_attribution", ATTRIBUTED));
+    assert!(reason.contains("AI attribution line"), "{reason}");
 }
 
 #[test]
