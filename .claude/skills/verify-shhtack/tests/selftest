@@ -178,6 +178,17 @@ options_need_a_value() {
     && helper_refuses "--cwd takes a value" oracle --cwd --run "$cases/hello" \
     && helper_refuses "--side takes cand, base or both" hook prompt_nudges --side bogus "$cases/hello"
 }
+relative_baseline_is_kept_absolute() {
+  local out rrun got
+  out=$(cd "$tmp" && SHHTACK_VERIFY_BASELINE=stub "$bin/prep" live 2> /dev/null) || return 1
+  rrun=${out#SHHTACK_VERIFY_RUN=}
+  runs+=("$rrun")
+  printf 'deny me\n' > "$cases/deny"
+  got=$(cd / && SHHTACK_VERIFY_RUN=$rrun "$bin/hook" no_merge --cwd main "$cases/deny" | cut -d' ' -f2,3,6 | paste -sd' ')
+  [ "$got" = "cand DENY rc=0 base DENY rc=0" ] || { echo "  from /: $got"; return 1; }
+  (cd / && SHHTACK_VERIFY_RUN=$rrun "$bin/doctor" 2> /dev/null) | grep -q "^ok    baseline $stub at " || return 1
+  ! (cd "$other" && SHHTACK_VERIFY_RUN=$rrun SHHTACK_VERIFY_BASELINE=. "$bin/hook" prompt_nudges "$cases/hello" > /dev/null 2>&1)
+}
 parallel_calls_are_separate_chats() {
   local k out=$tmp/parallel
   mkdir -p "$out"
@@ -216,6 +227,7 @@ check "--now with two dots is refused" refuses "--now" prompt_nudges --now 1.2.3
 check "--now takes only Unix seconds without a leading zero, up to 12 digits" now_needs_usable_unix_seconds
 check "an event the hook can't parse reads NOEVENT, not SILENT" unreadable_event_is_not_silent
 check "every option that takes a value refuses a missing, empty or dash-prefixed one" options_need_a_value
+check "a relative SHHTACK_VERIFY_BASELINE is kept as an absolute path" relative_baseline_is_kept_absolute
 check "--now with --event is refused" refuses "--now" prompt_nudges --event --now 1000 "$cases/at-1000.json"
 check "--session outside letters, digits, _ and - is refused" refuses "--session" prompt_nudges --session ../../../escape "$cases/hello"
 check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
