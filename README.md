@@ -39,6 +39,18 @@ Nudges are suggestions the agent mentions. The agent never runs a nudged skill o
 
 `shhtack:shhri-agent` (`agents/shhri-agent.md`) is the delegate shhri-mode spawns wherever poteto-mode says `poteto-agent`. It reads shhri-mode (the SubagentStart hook puts it in context), then pstack's poteto-mode and `worker.md`, so it keeps pstack's playbooks and principles but stops on Shri's stop list and never merges.
 
+## Skill button
+
+When a user-only pstack skill fits, the agent ends its reply with one line:
+
+```
+Skill: /pstack:<name> — <why>
+```
+
+`hooks/skill-button.tsx` turns that line into a row above the prompt, `💡 /pstack:<name> — <why>`, with a **Run** button and a **Dismiss** button. Run runs the command as if you had typed it. The row goes away when you press either button or send your next prompt, and each new reply replaces it. Only the main conversation's replies count, not subagents', and only commands this session has: a line naming a skill that doesn't exist shows nothing.
+
+This part is TypeScript, not Rust or bash: Claude Code loads a mod only as a TypeScript or JavaScript hooks module (the plugin-authoring skill that ships with Claude Code says a hooks module is a `.ts`, `.tsx` or `.js` file). `hooks/hooks.json` lists it under `modules`, beside the command hooks. Its `$.state` contract is `types/index.d.ts`, and `tsconfig.json` is the one Claude Code writes for a mod, so `tsc -p .` type-checks it once a session has loaded the plugin from this folder.
+
 ## Status line
 
 `statusline/statusline.sh` is a two-line Claude Code status line:
@@ -63,6 +75,7 @@ To change the badge, set `SHHTACK_STATUSLINE_LABEL` and `SHHTACK_STATUSLINE_COLO
 
 ```
 bin/shhtack-run cargo test
+bin/shhtack-run claude plugin test .
 ```
 
 ## License
