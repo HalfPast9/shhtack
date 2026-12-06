@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -142,18 +143,23 @@ pub fn programs(script: &str, cwd: Option<String>) -> Result<Vec<Program>, Unrea
     let script = script.to_string();
     let budget = SPARE_BYTES.saturating_add(script.len().saturating_mul(BYTES_PER_INPUT_BYTE));
     let deadline = Instant::now() + READ_TIME;
+    let parsing = Arc::new(AtomicBool::new(false));
+    let parsing_now = Arc::clone(&parsing);
     thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
-            let mut walk = Walk { bytes_left: budget, deadline, ..Walk::default() };
+            let mut walk = Walk { bytes_left: budget, deadline, parsing, ..Walk::default() };
             let start = State { cwds: Arc::new(BTreeSet::from([cwd])), vars: Arc::default() };
-            let read = walk.script(&script, start);
+            let read = walk.script(&script, start, true);
             let parser_failed = !walk.past_limit && !matches!(&read, Err(why) if why.contains(BRUSH_NESTING_LIMIT));
             let _ = send.send(read.map(|_| walk.out).map_err(|why| Unread { why, parser_failed }));
         })
         .map_err(|e| unread(&format!("it couldn't start reading it ({e})")))?;
-    // A walk past its deadline stops at its next command; brush-parser can't be stopped mid-parse.
-    receive.recv_timeout(READ_TIME + PARSE_GRACE).unwrap_or_else(|_| Err(unread("it took too long to read")))
+    // A walk past its deadline stops within its next step; brush-parser can't be stopped mid-parse. Only
+    // brush-parser still parsing the command itself means bash may read it after all.
+    receive.recv_timeout(READ_TIME + PARSE_GRACE).unwrap_or_else(|_| {
+        Err(Unread { why: "it took too long to read".into(), parser_failed: parsing_now.load(Ordering::SeqCst) })
+    })
 }
 
 /// How long past READ_TIME a parse already under way may finish before the command counts as unread.
@@ -247,6 +253,11 @@ struct Walk {
     command_env: Vec<(String, String)>,
     bytes_left: usize,
     deadline: Instant,
+    /// Set while brush-parser parses the command itself (not a script the command runs).
+    parsing: Arc<AtomicBool>,
+    /// The variables one arithmetic expansion has read so far, `$((...))` in their values included:
+    /// each is read once, so `a='$((b))+$((b))'` chains stay linear and `x='$((x))'` ends.
+    arithmetic_seen: Option<Vec<String>>,
 }
 
 impl Default for Walk {
@@ -265,6 +276,8 @@ impl Default for Walk {
             command_env: Vec::new(),
             bytes_left: usize::MAX,
             deadline: Instant::now() + READ_TIME,
+            parsing: Arc::default(),
+            arithmetic_seen: None,
         }
     }
 }
@@ -281,6 +294,13 @@ impl Walk {
     fn past(&mut self, why: String) -> String {
         self.past_limit = true;
         why
+    }
+
+    fn on_time(&mut self) -> Result<(), String> {
+        if Instant::now() > self.deadline {
+            return Err(self.past("it took too long to read".into()));
+        }
+        Ok(())
     }
 
     fn charge(&mut self, bytes: usize) -> Result<(), String> {
@@ -326,23 +346,30 @@ impl Walk {
         }
     }
 
-    fn script(&mut self, script: &str, mut state: State) -> Result<State, String> {
-        if self.nested > 0 {
+    /// Walk `script`: the command itself when `top`, else a script it runs.
+    fn script(&mut self, script: &str, mut state: State, top: bool) -> Result<State, String> {
+        if !top {
             self.charge(script.len())?;
         }
+        // A script read inside an arithmetic expansion starts its own.
+        let arithmetic_seen = self.arithmetic_seen.take();
         let mut rest = script;
         loop {
-            let (program, used) = parse_piece(rest)?;
+            self.parsing.store(top, Ordering::SeqCst);
+            let parsed = parse_piece(rest);
+            self.parsing.store(false, Ordering::SeqCst);
+            let (program, used) = parsed?;
             state = program.complete_commands.iter().try_fold(state, |state, list| self.list(list, state))?;
             rest = &rest[used..];
             if rest.is_empty() {
+                self.arithmetic_seen = arithmetic_seen;
                 return Ok(state);
             }
         }
     }
 
     fn subshell(&mut self, script: &str, state: &State) -> Result<(), String> {
-        self.script(script, state.clone()).map(drop)
+        self.script(script, state.clone(), false).map(drop)
     }
 
     fn list(&mut self, list: &ast::CompoundList, mut state: State) -> Result<State, String> {
@@ -407,9 +434,7 @@ impl Walk {
     }
 
     fn command(&mut self, c: &ast::Command, state: State) -> Result<State, String> {
-        if Instant::now() > self.deadline {
-            return Err(self.past("it took too long to read".into()));
-        }
+        self.on_time()?;
         self.last_printed = None;
         let piped = self.piped_stdin.take();
         let after = match c {
@@ -629,6 +654,7 @@ impl Walk {
     }
 
     fn run(&mut self, words: &[Word], state: &State, stdin: Option<&str>) -> Result<Option<State>, String> {
+        self.on_time()?;
         let alias = words.first().filter(|w| !w.has_quotes && w.lone_var.is_none()).and_then(|w| self.aliases.get(&w.text));
         let array = words.first().and_then(|w| {
             let name = w.text.strip_prefix("${")?.strip_suffix("[@]}").or_else(|| w.text.strip_prefix("${")?.strip_suffix("[*]}"))?;
@@ -645,7 +671,10 @@ impl Walk {
             Runs::Program(words) => self.keep(words, state, stdin).map(|()| None),
             Runs::Unknown => Ok(None),
             Runs::Unnamed(words) => self.unnamed(words, state, stdin).map(|()| None),
-            Runs::Commands(commands) => commands.iter().try_for_each(|words| self.run(words, state, None).map(drop)).map(|()| None),
+            Runs::Commands(commands) => self
+                .charge(commands.iter().flatten().map(word_bytes).sum())
+                .and_then(|()| commands.iter().try_for_each(|words| self.run(words, state, None).map(drop)))
+                .map(|()| None),
             Runs::Script(text) => self.nested_script(&text, state).map(|_| None),
             Runs::Eval(text) => self.nested_script(&text, state).map(Some),
             Runs::Trap { action, exit_only } => self.trap(action, exit_only, state).map(|()| None),
@@ -678,9 +707,8 @@ impl Walk {
             }
         }
         let runners = self.enclosing_runners.clone();
-        let word_bytes = std::mem::size_of::<Word>() + std::mem::size_of::<String>();
         let kept = std::mem::size_of::<Program>()
-            + words.iter().map(|w| w.text.len() + w.file_text.as_ref().map_or(0, String::len) + word_bytes).sum::<usize>()
+            + words.iter().map(word_bytes).sum::<usize>()
             + runners.iter().map(|r| r.len() + std::mem::size_of::<String>()).sum::<usize>();
         self.charge(kept)?;
         self.last_printed = runners::printed(&words, stdin);
@@ -699,7 +727,7 @@ impl Walk {
             return Err(self.past(format!("it runs scripts inside scripts more than {MAX_NESTED_SCRIPTS} deep")));
         }
         self.nested += 1;
-        let walked = self.script(text, state.clone());
+        let walked = self.script(text, state.clone(), false);
         self.nested -= 1;
         walked
     }
@@ -826,6 +854,7 @@ impl Walk {
             quoted || !text.contains(|c: char| ifs.contains(c) || matches!(c, '*' | '?' | '['))
         };
         for p in pieces {
+            self.on_time()?;
             let source = src.get(p.start_index..p.end_index).unwrap_or("");
             match &p.piece {
                 WordPiece::Text(t) => word.push(t, t),
@@ -873,16 +902,24 @@ impl Walk {
     /// Arithmetic is data (`$((make+1))`), except the substitutions in it, and in the variables it
     /// names: bash reads `x` in `$((x))` as arithmetic too, so `x='a[$(cmd)]'` runs cmd.
     fn arithmetic(&mut self, e: &ast::UnexpandedArithmeticExpr, state: &State) -> Result<(), String> {
-        self.arithmetic_text(&e.value, state, &mut Vec::new())
+        let outermost = self.arithmetic_seen.is_none();
+        self.arithmetic_seen.get_or_insert_default();
+        let read = self.arithmetic_text(&e.value, state);
+        if outermost {
+            self.arithmetic_seen = None;
+        }
+        read
     }
 
-    fn arithmetic_text(&mut self, text: &str, state: &State, seen: &mut Vec<String>) -> Result<(), String> {
+    fn arithmetic_text(&mut self, text: &str, state: &State) -> Result<(), String> {
+        self.on_time()?;
         self.index(text, state)?;
         let names = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|n| n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'));
         for name in names {
+            let seen = self.arithmetic_seen.get_or_insert_default();
             if let Some(value) = state.vars.get(name).filter(|_| !seen.iter().any(|s| s == name)) {
                 seen.push(name.to_string());
-                self.arithmetic_text(&value.clone(), state, seen)?;
+                self.arithmetic_text(value, state)?;
             }
         }
         Ok(())
@@ -926,6 +963,11 @@ impl Walk {
         }
         arithmetic.into_iter().try_for_each(|e| self.arithmetic(e, state))
     }
+}
+
+/// What a word takes to keep.
+fn word_bytes(w: &Word) -> usize {
+    std::mem::size_of::<Word>() + [&w.file_text, &w.substitution, &w.expanded].iter().map(|t| t.as_ref().map_or(0, String::len)).sum::<usize>() + w.text.len()
 }
 
 /// What `echo WORDS` (no options) or `printf TEXT` (no `%` or `\\`) prints, with its newline.

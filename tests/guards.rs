@@ -143,3 +143,48 @@ fn an_event_a_guard_cannot_read_is_denied() {
         assert_eq!(raw_output(hook, b"not json"), (true, String::new()), "{hook}");
     }
 }
+
+/// 26 variables, each `$((next))+$((next))`: read afresh in every nested `$((...))`, they took 2^26 steps.
+fn slow_arithmetic() -> String {
+    let chain: String = (0..26).map(|i| format!("a{i}='$((a{n}))+$((a{n}))'\n", n = i + 1)).collect();
+    format!("{chain}a26=1\nfalse && echo $((a0))\n")
+}
+
+#[test]
+fn a_slow_walk_is_denied_not_read_as_main_did() {
+    // A walk still running at the reading's time limit was read the way main reads text, which misses
+    // all of these.
+    let slow = slow_arithmetic();
+    assert_eq!(decision("heavy_commands", &format!("{slow}sudo cargo build")), "deny");
+    assert_eq!(decision("heavy_commands", &format!("{slow}echo $(cargo build)")), "deny");
+    assert_eq!(decision("no_merge", &format!("{slow}x=$(git push origin main)")), "deny");
+    for runner in ["env ", "sudo "] {
+        assert_eq!(decision("heavy_commands", &format!("{}cargo build", runner.repeat(50_000))), "deny", "{runner}");
+    }
+    assert_eq!(decision("heavy_commands", &format!("echo $(cargo build)\n{}ls", "env ".repeat(16_000))), "deny");
+}
+
+#[test]
+fn arithmetic_reads_each_variable_once() {
+    let start = std::time::Instant::now();
+    assert_eq!(decision("heavy_commands", &format!("{}echo ok", slow_arithmetic())), "allow");
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "took {:?}", start.elapsed());
+    // A variable whose arithmetic names itself recursed until the stack overflowed.
+    assert_eq!(decision("heavy_commands", "x='a[$((x))]'; false && echo $((x)); echo ok"), "allow");
+}
+
+#[test]
+fn a_runner_chain_keeps_to_the_memory_budget() {
+    // Each xargs copied the rest of the chain: 10,000 of them took 1.8 GB.
+    let (decision, reason) = reasoned("heavy_commands", &format!("{}ls", "xargs ".repeat(10_000)), Some(128 << 20));
+    assert!(decision == "deny" && reason.contains("too large to check"), "{reason}");
+}
+
+#[test]
+fn git_is_asked_once_per_directory_and_question() {
+    // 60 directories the shell may be in, and 200 runs of an alias git looks up in each: 22 s.
+    let cds: String = (0..60).map(|i| format!(": || cd /d{i}; ")).collect();
+    let start = std::time::Instant::now();
+    decision("no_merge", &format!("{cds}\n{}", "git lg -1\n".repeat(200)));
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
+}
