@@ -1027,7 +1027,6 @@ fn quoted(text: &str) -> String {
     }
 }
 
-/// `os.path.join(a, b)`.
 /// Where `cd`, `pushd` or `popd` (also after `builtin` or `command`) moves the shell from `state`'s
 /// directories, or None when it doesn't move it. A target the walk can't resolve, `cd -`, `popd` and a
 /// `pushd` that rotates the stack move it to [`UNKNOWN_DIR`]; `$(git rev-parse --show-toplevel)` is the
@@ -1098,6 +1097,7 @@ fn cd(words: &[Word], state: &State) -> Option<Cwds> {
     Some(moved)
 }
 
+/// `os.path.join(a, b)`.
 pub fn join(a: &str, b: &str) -> String {
     if b.starts_with('/') || a.is_empty() {
         b.to_string()
