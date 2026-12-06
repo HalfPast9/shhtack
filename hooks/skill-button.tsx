@@ -7,15 +7,13 @@ const suggestion = atom({ plugin: 'shhtack', key: 'suggestion' } as const, null)
 
 const SKILL_LINE = /^Skill: \/(?<command>pstack:[a-z0-9-]+) — (?<why>\S.*)$/
 
-function lastSkillLine(answer: string): Suggestion | null {
-  for (const line of answer.split('\n').reverse()) {
-    const groups = SKILL_LINE.exec(line.trim())?.groups
-    if (groups?.command && groups.why) {
-      return { command: groups.command, why: groups.why }
-    }
-  }
+function finalSkillLine(answer: string): Suggestion | null {
+  const lines = answer.trimEnd().split('\n')
+  const last = lines.pop() ?? ''
+  const fences = lines.filter(line => /^\s*(```|~~~)/.test(line)).length
+  const groups = fences % 2 === 0 ? SKILL_LINE.exec(last)?.groups : undefined
 
-  return null
+  return groups?.command && groups.why ? { command: groups.command, why: groups.why } : null
 }
 
 export const register: Register = on => {
@@ -24,10 +22,11 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const found = e.reason === 'answer' ? lastSkillLine(e.answer) : null
+    const found = e.reason === 'answer' ? finalSkillLine(e.answer) : null
     const commands = found ? await $.command.list() : []
-    const isKnown = commands.some(command => command.name === found?.command)
-    await update($, suggestion, () => (isKnown ? found : null))
+    const named = commands.filter(command => command.name === found?.command)
+    const isPstack = named.length === 1 && named[0]?.plugin === 'pstack'
+    await update($, suggestion, () => (isPstack ? found : null))
 
     return next(e)
   })
