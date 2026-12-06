@@ -45,7 +45,7 @@ The phrase lists in `src/hooks/prompt_nudges.rs` were tuned by replaying Shri's 
 
 `shhtack:shhri-agent` (`agents/shhri-agent.md`) is the delegate shhri-mode spawns. It reads shhri-mode (the SubagentStart hook puts it in context), then shhtack's agent rules (`skills/shhri-mode/agent-rules.md`), and not pstack's `poteto-mode` or `worker.md`. It opens pstack's playbooks and principles by path, stops on Shri's stop list and never merges. shhri-mode resumes an agent when its context helps the next task, and keeps one fix owner per PR across review rounds.
 
-`skills/review` (`shhtack:review`) is the review agents run before asking Shri to merge a hook or safety change: three new reviewers per round, a regression corpus of every earlier round's repros, and tagged findings, all fixed in the PR.
+`skills/review` (`shhtack:review`) is the review agents run before asking Shri to merge a hook or safety change: three new reviewers per round, a regression corpus of every earlier round's repros, and tagged findings. Blockers are fixed in the PR, and so are small non-blockers inside code it touches; the rest go in `KNOWN_GAPS.md` (its Finish line).
 
 ## Skill button
 
