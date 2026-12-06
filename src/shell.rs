@@ -197,6 +197,8 @@ struct Walk {
     nested: usize,
     /// It stopped at one of its own limits, not brush-parser's.
     past_limit: bool,
+    /// `shopt -s lastpipe` may have run: the last command of a pipe may run in this shell.
+    lastpipe: bool,
     bytes_left: usize,
     deadline: Instant,
 }
@@ -210,6 +212,7 @@ impl Default for Walk {
             last_printed: None,
             nested: 0,
             past_limit: false,
+            lastpipe: false,
             bytes_left: usize::MAX,
             deadline: Instant::now() + READ_TIME,
         }
@@ -327,17 +330,21 @@ impl Walk {
         Ok(state)
     }
 
-    /// Each command of `a | b` runs in a subshell.
+    /// Each command of `a | b` runs in a subshell, except the last with `lastpipe` on.
     fn pipeline(&mut self, p: &ast::Pipeline, state: State) -> Result<State, String> {
         match p.seq.as_slice() {
             [c] => self.command(c, state),
             seq => {
+                let mut last = None;
                 for c in seq {
-                    self.command(c, state.clone())?;
+                    last = Some(self.command(c, state.clone())?);
                     self.piped_stdin = self.last_printed.take();
                 }
                 self.piped_stdin = None;
-                Ok(state)
+                match last.filter(|_| self.lastpipe) {
+                    Some(last) => self.either(state, &last),
+                    None => Ok(state),
+                }
             }
         }
     }
@@ -572,6 +579,9 @@ impl Walk {
         let runners: Vec<String> = self.enclosing_runners.iter().cloned().chain(peeled).collect();
         let (text, same_shell) = match runs {
             Runs::Program(words) => {
+                if words[0].text == "shopt" && words.iter().any(|w| w.text == "lastpipe") {
+                    self.lastpipe = true;
+                }
                 let word_bytes = std::mem::size_of::<Word>() + std::mem::size_of::<String>();
                 let kept = std::mem::size_of::<Program>()
                     + words.iter().map(|w| w.text.len() + w.file_text.as_ref().map_or(0, String::len) + word_bytes).sum::<usize>()
