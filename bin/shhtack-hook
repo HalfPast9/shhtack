@@ -28,7 +28,7 @@ built() {
 checked && built && exec "$bin" "$name"
 
 build() {
-  SHHTACK_NOWAIT=1 CARGO_TARGET_DIR=$target "$root/bin/shhtack-run" \
+  SHHTACK_NOWAIT=1 CARGO_TERM_COLOR=never CARGO_TARGET_DIR=$target "$root/bin/shhtack-run" \
     cargo "$@" --release --locked --quiet --manifest-path "$root/Cargo.toml" 9>&-
 }
 
@@ -63,8 +63,10 @@ refresh() {
   : > "$root/build.log"
   mkdir -p "${bin%/*}" && touch "$bin.started"
   build build || {
-    # Only a binary that doesn't answer waits for a change: a stale one still answers, and a kill can pass.
-    [ $? -lt 128 ] && [ -z "${stale_but_answers:-}" ] && command -v cargo > /dev/null \
+    # cargo exits 101 for a compile error and for a killed rustc, so the log decides. A build that failed on its own
+    # (an error and no signal: a compile error, a failed fetch, a stale lock) waits for a change. A kill, a scope
+    # that didn't start or a missing cargo runs again at the next hook.
+    [ $? -lt 128 ] && grep -q '^error' "$root/build.log" && ! grep -q 'signal: [0-9]' "$root/build.log" \
       && mv -f "$bin.started" "$bin.build-failed"
     return 1
   }
