@@ -2,6 +2,7 @@
 //! the slice, and is 10 s only near the limits.
 
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
@@ -271,4 +272,19 @@ fn an_admission_time_in_the_future_does_not_hold_the_next_one() {
     t.admitted(&format!("{}\n", now() + 100));
     let status = t.start().exits_within(Duration::from_secs(8));
     assert!(status.success(), "exited {status}");
+}
+
+#[test]
+fn a_corrupt_all_zero_or_overlong_admission_time_admits_at_once_and_quietly() {
+    for (name, line) in [("corrupt", "abc def\n"), ("allzero", "0000\n"), ("overlong", "99999999999999999999\n")] {
+        let Some(t) = Admission::setup(name) else { return };
+        t.procs(&format!("{}\n", std::process::id()));
+        t.admitted(line);
+        let mut proc = t.start();
+        let status = proc.exits_within(Duration::from_secs(3));
+        assert!(status.success(), "{name}: exited {status}");
+        let mut stderr = String::new();
+        proc.0.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+        assert!(stderr.is_empty(), "{name}: stderr: {stderr}");
+    }
 }
