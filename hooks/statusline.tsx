@@ -126,8 +126,8 @@ function level(pct: number): string {
 }
 
 function bars(row: Cell[]): number[] {
-  const space = (c: Cell | undefined) => c?.ch === ' ' && !c.style.dimColor
-  return row.flatMap((c, i) => (c.ch === '│' && c.style.dimColor && space(row[i - 1]) && space(row[i + 1]) ? [i] : []))
+  const space = (c: Cell | undefined) => c?.ch === ' ' && !c.style.dimColor && !c.style.bold && !c.style.backgroundColor
+  return row.flatMap((c, i) => (c.ch === '│' && space(row[i - 1]) && space(row[i + 1]) ? [i] : []))
 }
 
 function paint(bar: Bar): Bar {
@@ -254,7 +254,7 @@ function agentBar(agent: AgentInfo | undefined, main: Bar): Bar {
   }
   const set = agent.effort
   const carried = agent.lastRequest ? (agent.lastRequest.effort ?? 'none') : undefined
-  if (set !== undefined || agent.lastRequest?.effort !== undefined) {
+  if (set !== undefined || agent.lastRequest?.effort != null) {
     const differs = set !== undefined && carried !== undefined && set !== carried
     top.push(...cells(' '), ...cells(differs ? `${set}→${carried}` : String(carried ?? set), { bold: true }, 'effort'))
     cards.push({
