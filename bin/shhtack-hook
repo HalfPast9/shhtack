@@ -52,8 +52,10 @@ failed() {
 
 refresh() {
   failed && built && return 1
-  check && built && return 0
+  # A git checkout whose binary answers but is older than a source: only a failed build can deny it.
+  check && { built && return 0; uncompiled=1; }
   build build || return 1
+  uncompiled=
   # cargo leaves the binary alone when no real input changed (an editor's swap file, a touched Cargo.toml).
   touch -c "$bin"
   check && return 0
@@ -81,10 +83,12 @@ elif check 2> /dev/null; then
   exec "$bin" "$name"
 fi
 
-if command -v cargo > /dev/null; then
-  cause="it didn't build or didn't run (log: $root/build.log)"
-else
+if ! command -v cargo > /dev/null; then
   cause="cargo isn't on the hooks' PATH"
+elif [ -n "${uncompiled:-}" ]; then
+  cause="a source change doesn't compile (log: $root/build.log)"
+else
+  cause="it didn't build or didn't run (log: $root/build.log)"
 fi
 fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR='$target' }cargo"
 how="--release --manifest-path '$root/Cargo.toml'"
