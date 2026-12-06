@@ -580,10 +580,14 @@ fn a_broken_binary_is_rebuilt() {
 }
 
 #[test]
-fn session_start_says_the_mode_did_not_load() {
+fn session_and_subagent_start_say_the_mode_did_not_load() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let out: serde_json::Value = serde_json::from_str(&Plugin::cached("session").run("session_start", "")).expect("JSON");
-    assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("did not load"));
+    for (hook, event) in [("session_start", "SessionStart"), ("subagent_start", "SubagentStart")] {
+        let out = Plugin::cached(hook).run(hook, "");
+        let out: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{hook} printed {out:?}"));
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], event, "{hook}");
+        assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("did not load"), "{hook}");
+    }
 }
 
 #[test]
