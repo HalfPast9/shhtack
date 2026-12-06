@@ -315,7 +315,7 @@ impl Walk {
         }
         let state = self.either(succeeded, &failed)?;
         if state.cwds.len() > MAX_CWDS {
-            return Err("it changes directory too many ways to follow".into());
+            return Err(self.past("it changes directory too many ways to follow".into()));
         }
         Ok(state)
     }
