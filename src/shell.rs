@@ -1,5 +1,6 @@
-//! Just enough shell reading for the guards: split a command line into segments, and drop the text
-//! that is data rather than commands (heredoc bodies, quoted strings).
+//! Just enough shell reading for the guards: split a command line into segments, find the commands
+//! the shell substitutes, and drop the text that is data rather than commands (heredoc bodies, quoted
+//! strings).
 
 use regex::Regex;
 use std::sync::OnceLock;
@@ -16,9 +17,23 @@ pub fn segments(command: &str) -> Vec<&str> {
     re(&SEGMENT, r"&&|\|\||;|\||\n").split(command).collect()
 }
 
-/// `segments`, also split at a lone `&`. Not written yet: the tests come first.
+/// `segments`, also split at a lone `&` (a job sent to the background). Number the quotes first: a lone
+/// `&` is common in quoted paths and URLs.
 pub fn segments_and_jobs(command: &str) -> Vec<&str> {
-    segments(command)
+    static JOB: OnceLock<Regex> = OnceLock::new();
+    let mut pieces = Vec::new();
+    for segment in segments(command) {
+        let mut start = 0;
+        // `>&`, `<&` and `&>` are redirections: matched only so their `&` doesn't split.
+        for m in re(&JOB, r"[<>]&|&>|&").find_iter(segment) {
+            if m.as_str() == "&" {
+                pieces.push(&segment[start..m.start()]);
+                start = m.end();
+            }
+        }
+        pieces.push(&segment[start..]);
+    }
+    pieces
 }
 
 /// Replace the Nth quoted string ('...' or "..." with backslash escapes) with `'N'`, and return its
@@ -39,21 +54,93 @@ pub fn number_quotes(command: &str) -> (String, Vec<String>) {
     (stripped.into_owned(), texts)
 }
 
-/// The commands the shell runs in `$(...)` and backticks. Not written yet: the tests come first.
-pub fn substitutions(_command: &str) -> Vec<&str> {
-    Vec::new()
+/// The commands the shell runs in `$(...)` and backticks: unquoted, in double quotes, and in the body of
+/// a heredoc whose delimiter is unquoted. Single-quoted text and the body of `<<'EOF'`, `<<"EOF"` or
+/// `<<\EOF` are data. Outermost only: a nested substitution is part of its parent's text.
+pub fn substitutions(command: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    scan_command(command, 0, Close::End, 0, &mut found);
+    found
 }
 
-/// Remove heredocs: from `<<WORD` (or `<<-WORD`, `<<'WORD'`, `<<"WORD"`) through the line where WORD
-/// ends the body. The body is stdin data (a commit message, a PR description), not commands. A heredoc
-/// with no terminator is left alone.
+#[derive(Clone, Copy, PartialEq)]
+enum Close {
+    Paren,
+    Backtick,
+    End,
+}
+
+/// Read commands in `s` from byte `i` until the `close` of the substitution they're in. Push each
+/// substitution's text to `found` when `depth` is 0. Returns the index of the close (or `s.len()`).
+fn scan_command<'a>(s: &'a str, mut i: usize, close: Close, depth: usize, found: &mut Vec<&'a str>) -> usize {
+    let b = s.as_bytes();
+    let mut parens = 0;
+    let mut heredoc: Option<Heredoc> = None;
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'\\' => i += 1,
+            b'\'' => i = s[i + 1..].find('\'').map_or(b.len(), |n| i + 1 + n),
+            b'"' => i = scan_text(s, i + 1, true, depth, found),
+            b'`' if close == Close::Backtick => return i,
+            b'`' => i = substitution(s, i, depth, found),
+            b'$' if b.get(i + 1) == Some(&b'(') => i = substitution(s, i, depth, found),
+            b'(' => parens += 1,
+            b')' if close == Close::Paren && parens == 0 => return i,
+            b')' => parens -= 1,
+            b'<' if heredoc.is_none() => heredoc = heredoc_at(s, i),
+            b'\n' if heredoc.is_some() => {
+                let h = heredoc.take().expect("checked");
+                if !h.quoted {
+                    scan_text(&s[..h.body_end], h.body_start, false, depth, found);
+                }
+                i = h.end;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+/// Read the substitution that opens at byte `i` (`$(` or a backtick) and push its text when `depth` is
+/// 0. Returns the index of its close (or `s.len()`).
+fn substitution<'a>(s: &'a str, i: usize, depth: usize, found: &mut Vec<&'a str>) -> usize {
+    let (start, close) = if s.as_bytes()[i] == b'`' { (i + 1, Close::Backtick) } else { (i + 2, Close::Paren) };
+    let end = scan_command(s, start, close, depth + 1, found);
+    if depth == 0 {
+        found.push(&s[start..end]);
+    }
+    end
+}
+
+/// Read text in double quotes (`quote`) or a heredoc body from byte `i`, pushing the substitutions in it
+/// as `scan_command` does. Returns the index of the closing quote (or `s.len()`).
+fn scan_text<'a>(s: &'a str, mut i: usize, quote: bool, depth: usize, found: &mut Vec<&'a str>) -> usize {
+    let b = s.as_bytes();
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'\\' => i += 1,
+            b'"' if quote => return i,
+            b'`' => i = substitution(s, i, depth, found),
+            b'$' if b.get(i + 1) == Some(&b'(') => i = substitution(s, i, depth, found),
+            _ => {}
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+/// Remove heredoc bodies: from `<<WORD` (or `<<-WORD`, `<<'WORD'`, `<<"WORD"`, `<<\WORD`) through the
+/// line where WORD ends the body, keeping the rest of the `<<WORD` line. The body is stdin data (a commit
+/// message, a PR description), not commands. A heredoc with no terminator is left alone.
 pub fn strip_heredocs(command: &str) -> String {
-    let bytes = command.as_bytes();
     let mut out = String::with_capacity(command.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if let Some(end) = heredoc_end(command, i) {
-            i = end;
+    while i < command.len() {
+        if let Some(h) = heredoc_at(command, i) {
+            out.push_str(&command[h.word_end..h.body_start - 1]);
+            i = h.end;
             continue;
         }
         let ch = command[i..].chars().next().expect("in bounds");
@@ -67,10 +154,23 @@ fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// If a heredoc starts at byte `start`, the byte index just past its terminator word.
-fn heredoc_end(command: &str, start: usize) -> Option<usize> {
+/// A heredoc, as byte indexes into the command.
+struct Heredoc {
+    /// The delimiter was quoted, so the body is taken literally.
+    quoted: bool,
+    /// Just past the delimiter word (and its closing quote).
+    word_end: usize,
+    /// The body: from the line after `<<WORD` to the start of the terminator line.
+    body_start: usize,
+    body_end: usize,
+    /// Just past the terminator word.
+    end: usize,
+}
+
+/// The heredoc that starts at byte `start`, if one does and its terminator is there.
+fn heredoc_at(command: &str, start: usize) -> Option<Heredoc> {
     let b = command.as_bytes();
-    if !command[start..].starts_with("<<") || command[start + 2..].starts_with('<') {
+    if !command[start..].starts_with("<<") || command[start + 2..].starts_with('<') || command[..start].ends_with('<') {
         return None;
     }
     let mut i = start + 2;
@@ -81,7 +181,7 @@ fn heredoc_end(command: &str, start: usize) -> Option<usize> {
         i += 1;
     }
     let quote = match b.get(i) {
-        Some(q @ (b'\'' | b'"')) => {
+        Some(q @ (b'\'' | b'"' | b'\\')) => {
             i += 1;
             Some(*q)
         }
@@ -95,21 +195,23 @@ fn heredoc_end(command: &str, start: usize) -> Option<usize> {
         return None;
     }
     let word = &command[word_start..i];
-    if let Some(q) = quote {
+    if let Some(q @ (b'\'' | b'"')) = quote {
         if b.get(i) != Some(&q) {
             return None;
         }
         i += 1;
     }
     // The body starts on the next line; the terminator is the first later line that is WORD.
-    let mut line_start = command[i..].find('\n')? + i + 1;
+    let body_start = command[i..].find('\n')? + i + 1;
+    let mut line_start = body_start;
     loop {
         let line_end = command[line_start..].find('\n').map_or(command.len(), |n| line_start + n);
         let line = &command[line_start..line_end];
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix(word) {
             if !rest.bytes().next().is_some_and(is_word) {
-                return Some(line_start + (line.len() - trimmed.len()) + word.len());
+                let end = line_start + (line.len() - trimmed.len()) + word.len();
+                return Some(Heredoc { quoted: quote.is_some(), word_end: i, body_start, body_end: line_start, end });
             }
         }
         if line_end >= command.len() {
