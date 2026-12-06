@@ -378,6 +378,29 @@ fn a_command_line_that_already_ran_leaves_the_away_clock() {
 }
 
 #[test]
+fn a_loops_command_firing_leaves_the_away_clock() {
+    let t = Nudges::new();
+    for (n, opener) in [
+        "/loop 30m /pstack:babysit 21",
+        "/loop  2h   /pstack:babysit 21",
+        "/loop /pstack:babysit 21 every 30m",
+        "/loop /pstack:babysit 21 every 2 hours",
+        "/loop /pstack:babysit 21",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let chat = format!("c{n}");
+        t.prompt_at("fix the build", &chat, 1_000);
+        t.prompt_at(opener, &chat, 1_060);
+        for k in 1..=6 {
+            assert_eq!(t.prompt_at("/pstack:babysit 21", &chat, 1_060 + k * 1_800), "", "{opener}");
+        }
+        assert!(t.prompt_at("ok", &chat, 1_060 + 3 * 3600 + 20 * 60).contains("/pstack:ketchup"), "{opener}");
+    }
+}
+
+#[test]
 fn a_different_command_line_or_typed_text_resets_the_away_clock() {
     let t = Nudges::new();
     loop_fired_while_away(&t, "a");
