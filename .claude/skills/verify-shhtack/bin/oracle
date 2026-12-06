@@ -22,21 +22,28 @@ done
 cwd=$(resolve_cwd "${cwd:-feature}")
 case $cwd in "$SCRATCH"/*) ;; *) [ "$run" = 0 ] || die "--run only inside the run's scratch dir ($SCRATCH), not $cwd" ;; esac
 
-log=$RUN/evidence/fakes.log
-touch "$log"
+abs=()
 for case in "${cases[@]}"; do
   [ -f "$case" ] || die "no such case file: $case"
+  abs+=("$(cd -- "$(dirname -- "$case")" && pwd)/$(basename -- "$case")")
+done
+
+log=$RUN/evidence/fakes.log
+touch "$log"
+for case in "${abs[@]}"; do
   name=$(basename -- "$case")
-  abs=$(cd -- "$(dirname -- "$case")" && pwd)/$name
   if bash -n "$case" 2> "$RUN/evidence/oracle-$name.parse"; then parse=ok; else parse="rejected: $(head -1 "$RUN/evidence/oracle-$name.parse")"; fi
   if [ "$run" = 0 ]; then
     printf '%s bash -n %s\n' "$name" "$parse" | tee -a "$RUN/evidence/results.txt"
     continue
   fi
+  # A case can move or swap the cwd for the next one, so check where this one would run.
+  cd -- "$cwd" 2> /dev/null && [ "$(pwd -P)" = "$cwd" ] \
+    || die "--run only inside the run's scratch dir ($SCRATCH): $cwd no longer leads there, so $name did not run"
   before=$(wc -l < "$log")
   set +e
-  (cd -- "$cwd" && env -i HOME="$SCRATCH/home" PATH="$FAKES:/usr/local/bin:/usr/bin:/bin" TERM=dumb \
-    timeout 20 bash "$abs" > "$RUN/evidence/oracle-$name.out" 2>&1)
+  (env -i HOME="$SCRATCH/home" PATH="$FAKES:/usr/local/bin:/usr/bin:/bin" TERM=dumb \
+    timeout 20 bash "$case" > "$RUN/evidence/oracle-$name.out" 2>&1)
   rc=$?
   set -e
   calls=$(tail -n +$((before + 1)) "$log" | sed 's/^/    /')
