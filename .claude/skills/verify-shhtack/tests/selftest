@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# selftest: checks the helpers themselves on a "live" run (no build), under a scratch XDG_STATE_HOME so
+# it never mixes with real runs. Needs the baseline binary current (doctor). Prints ok/FAIL per check
+# and exits non-zero on any FAIL, keeping its scratch dir for a look.
+set -eu
+bin=$(cd -- "$(dirname -- "$0")/../bin" && pwd)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-selftest.XXXX")
+export XDG_STATE_HOME=$tmp/state
+fails=0 run=
+finish() {
+  [ -z "$run" ] || SHHTACK_VERIFY_RUN=$run "$bin/cleanup" > /dev/null || true
+  if [ "$fails" = 0 ]; then rm -rf -- "$tmp"; else echo "kept $tmp"; fi
+}
+trap finish EXIT
+
+out=$("$bin/prep" live)
+run=${out#SHHTACK_VERIFY_RUN=}
+export SHHTACK_VERIFY_RUN=$run
+base_root=$(. "$run/run.env" && printf '%s' "$BASE_ROOT")
+
+cases=$tmp/cases
+mkdir -p "$cases"
+printf 'hello\n' > "$cases/hello"
+printf 'catch me up\n' > "$cases/catchup"
+for at in 1000 16000; do
+  printf '{"hook_event_name":"UserPromptSubmit","session_id":"verify","transcript_path":"/dev/null","prompt":"hello","now":%s}\n' \
+    "$at" > "$cases/at-$at.json"
+done
+
+check() {
+  local name=$1
+  shift
+  if "$@"; then echo "ok    $name"; else echo "FAIL  $name"; fails=$((fails + 1)); fi
+}
+# "cand=SILENT base=SILENT ..." for one hook call, from its result lines.
+decisions() { "$bin/hook" "$@" | awk '{print $2 "=" $3}' | paste -sd' '; }
+
+other_baseline_refused() {
+  local other=$tmp/other err
+  git init -q "$other"
+  if err=$(SHHTACK_VERIFY_BASELINE=$other "$bin/hook" prompt_nudges "$cases/hello" 2>&1 > /dev/null); then return 1; fi
+  case $err in *"$base_root"*) ;; *) return 1 ;; esac
+}
+same_baseline_accepted() {
+  SHHTACK_VERIFY_BASELINE=$base_root/ "$bin/hook" prompt_nudges "$cases/hello" > /dev/null
+}
+calls_are_separate_chats() {
+  decisions prompt_nudges --event "$cases/at-1000.json" > /dev/null
+  [ "$(decisions prompt_nudges --event "$cases/at-16000.json")" = "cand=SILENT base=SILENT" ]
+}
+session_continues_across_calls() {
+  [ "$(decisions prompt_nudges --session s1 --now 1000 "$cases/hello")" = "cand=SILENT base=SILENT" ] || return 1
+  local later
+  later=$("$bin/hook" prompt_nudges --session s1 --now 16000 "$cases/hello")
+  [ "$(grep -c "CONTEXT.*is back after 4h" <<< "$later")" = 2 ]
+}
+cases_in_a_call_share_a_chat() {
+  local got
+  got=$("$bin/hook" prompt_nudges "$cases/catchup" "$cases/catchup")
+  [ "$(grep -c 'fits /pstack:recall' <<< "$got")" = 2 ] && [ "$(grep -c 'fits /pstack:ketchup' <<< "$got")" = 2 ]
+}
+fresh_gives_each_case_a_new_chat() {
+  [ "$("$bin/hook" prompt_nudges --fresh "$cases/catchup" "$cases/catchup" | grep -c 'fits /pstack:recall')" = 4 ]
+}
+refuses() {
+  local want=$1 err
+  shift
+  if err=$("$bin/hook" "$@" 2>&1 > /dev/null); then return 1; fi
+  case $err in *"$want"*) ;; *) return 1 ;; esac
+}
+
+check "SHHTACK_VERIFY_BASELINE naming another checkout makes hook refuse" other_baseline_refused
+check "SHHTACK_VERIFY_BASELINE naming the run's baseline is accepted" same_baseline_accepted
+check "each hook call is a new chat by default" calls_are_separate_chats
+check "--session continues a chat across calls, and --now sets the clock" session_continues_across_calls
+check "the cases of one call share a chat" cases_in_a_call_share_a_chat
+check "--fresh makes each case a new chat" fresh_gives_each_case_a_new_chat
+check "--fresh with --session is refused" refuses "--fresh" prompt_nudges --fresh --session s2 "$cases/hello"
+check "--now on a guard hook is refused" refuses "--now" no_merge --now 1000 "$cases/hello"
+check "--now that is not a number is refused" refuses "--now" prompt_nudges --now soon "$cases/hello"
+[ "$fails" = 0 ]
