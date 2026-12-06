@@ -660,27 +660,31 @@ fn the_delegate_definition_names_the_hooks_agent_rules() {
     assert!(agent.contains("the first line of the shhri-mode header"), "{agent}");
 }
 
-/// Claude Code shows a long hook context only as a 2,000-character preview, so the read-first line, the
-/// stop list and the merge rule must fit in it, even with pstack and shhtack installed at long paths.
+/// Claude Code shows a long hook context only as a preview of its first 2,000 characters, cut at a line
+/// end, so the read-first line, the stop list and the whole merge-rule line must fit in it. Paths are
+/// modeled at their real installed lengths (pstack's 66, shhtack's 59) plus 10 characters of margin.
 #[test]
 fn the_stop_list_and_merge_rule_fit_the_preview() {
     const PREVIEW: usize = 2000;
-    const INSTALL_PATH: usize = 60;
+    const PSTACK_PATH: usize = 66 + 10;
+    const SHHTACK_ROOT: usize = 59 + 10;
     let home = TempDir::new();
-    let install = home.0.join("p".repeat(INSTALL_PATH.saturating_sub(home.0.as_os_str().len())));
+    let install = home.0.join("p".repeat(PSTACK_PATH - home.0.as_os_str().len() - 1));
+    assert_eq!(install.as_os_str().len(), PSTACK_PATH);
     fs::create_dir_all(install.join("skills/poteto-mode/playbooks")).unwrap();
     fs::create_dir_all(home.0.join(".claude/plugins")).unwrap();
     let installed = json!({"plugins": {"pstack@cursor-plugins": [{"installPath": install.display().to_string()}]}});
     fs::write(home.0.join(".claude/plugins/installed_plugins.json"), installed.to_string()).unwrap();
     for (hook, event) in [("session_start", json!({"source": "startup"})), ("subagent_start", json!({"agent_type": "shhtack:shhri-agent"}))] {
         let out = run_hook(hook, &event, &[("HOME", &home.0)]).unwrap();
-        let text = context(&out);
+        let text = context(&out).replace(ROOT, &"r".repeat(SHHTACK_ROOT));
         let first = text.lines().next().unwrap();
-        assert!(first.contains("in full") && first.contains(&format!("{ROOT}/skills/shhri-mode/SKILL.md")), "{hook}: {first}");
-        let end = text.find("A hook enforces this.").expect("merge rule") + "A hook enforces this.".len();
-        let shown = &text[..end];
-        let longer_root = shown.matches(ROOT).count() * INSTALL_PATH.saturating_sub(ROOT.len());
-        assert!(shown.contains("**Stop list.**"), "{hook}");
-        assert!(shown.chars().count() + longer_root <= PREVIEW, "{hook}: merge rule ends at {} (+{longer_root})", shown.chars().count());
+        assert!(first.contains("in full") && first.contains("/skills/shhri-mode/SKILL.md"), "{hook}: {first}");
+        let preview: String = text.chars().take(PREVIEW).collect();
+        let shown = &preview[..preview.rfind('\n').unwrap_or(0)];
+        assert!(shown.contains("**Stop list.**"), "{hook}: {shown}");
+        let merge = text.find("**Agents never merge on their own.**").expect("merge rule");
+        let merge_line_end = merge + text[merge..].find('\n').unwrap();
+        assert!(merge_line_end <= shown.len(), "{hook}: merge rule ends at byte {merge_line_end}, preview cut at {}", shown.len());
     }
 }

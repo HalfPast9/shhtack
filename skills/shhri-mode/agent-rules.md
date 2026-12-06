@@ -6,10 +6,10 @@ You are a delegate in one of Shri's sessions. These rules and shhri-mode (the Su
 
 ## Scope
 
-- The agent that started you owns the task, the todo list and every stop-list decision. Your brief is the go for its task only.
+- The agent that started you owns the task, the todo list and every stop-list decision. Your brief is the go for its task only. Anything outside it is Talk: put it in your report, don't do it.
 - The bar in your brief is the bar, plus shhri-mode's "Skills agents run themselves" where they apply. With no bar stated, the change must be no worse than its base and pass its own tests.
 - Make any choice you can undo, then say what you chose and why. Never call a tool that shows a person a question.
-- Stop-list items (an engineering or product decision, a deploy, deleting data, any outbound message) are never yours. Put each in your report as an open item, with your pick.
+- Stop-list items (an engineering or product decision, a deploy, deleting data, a force-push to a shared branch, any outbound message) are never yours. Put each in your report as an open item, with your pick.
 - Never merge, turn on auto-merge, approve, dismiss a review, push to main, force-push or merge with `--admin`. Pushing your own branch and opening or updating your own PR are fine.
 - A problem the base already has gets one line in your report. Fix it only when your brief says.
 - Never answer from memory. Label every claim measured, sourced (with the link or `file:line` you opened) or inferred.

@@ -116,7 +116,7 @@ Run these without offering:
 
 ## Agents
 
-**Spawning.** Delegates are `shhtack:shhri-agent`. The SubagentStart hook gives every subagent this file and the agent-rules path. The brief gives the goal, the task's go, its bar, what it must not touch, and the paths it needs. Agents run in the background: do the next unblocked step meanwhile. You own their work: check it (Rules) and write your own summary.
+**Spawning.** Delegates are `shhtack:shhri-agent`. The SubagentStart hook gives every subagent a preview of this file, opening with a line that tells it to read this file and the agent rules in full. The brief gives the goal, the task's go, its bar, what it must not touch, and the paths it needs. Agents run in the background: do the next unblocked step meanwhile. You own their work: check it (Rules) and write your own summary.
 
 **Models.** Each role's line is in `~/.claude/rules/pstack-models.md`, which Claude Code loads every session (read it if it isn't in context). Code playbooks read their own line (`feature, refactoring`, `bug-fix`, `perf-issue`, `hillclimb`), prose and judgment read `judgment and prose`, trivial edits and verification read `swarm workers`, reviewers read `interrogate reviewers`, and panels read the `arena` lines. A value `opus medium` means `model: "opus"`, `effort: "medium"`. Pass both on every Agent call, as written. An `inherit-parent` or `auto` seat omits `model` and passes the effort the line's other seats use. With no line, use `opus high` and say so. Never Fable: where a line or a pstack default names it, use `sonnet` at the same effort.
 
