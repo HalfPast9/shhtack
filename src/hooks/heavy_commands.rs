@@ -343,6 +343,28 @@ mod tests {
     }
 
     #[test]
+    fn denies_heavy_work_in_every_part_of_an_expansion() {
+        // bash runs each of these substitutions (checked with a stub make on PATH).
+        for command in [
+            "echo ${x#$(make)}",
+            "echo ${x%%$(make)}",
+            "echo ${x:?$(make)}",
+            "echo ${x/$(make)/y}",
+            "echo ${x/y/$(make)}",
+            "echo ${x:$(make):1}",
+            "echo ${x:1:$(make)}",
+            "echo ${x^^$(make)}",
+            "echo ${x,$(make)}",
+            "echo ${a[$(make)]}",
+            "a[$(cargo test)]=1",
+            "declare a[$(cargo test)]=1",
+        ] {
+            assert!(denied(command), "{command}");
+        }
+        assert_eq!(decision("echo ${x#'$(make)'} ${x@Q} ${#x}"), None);
+    }
+
+    #[test]
     fn the_wrapper_variable_counts_only_where_bash_keeps_it() {
         // Set in a subshell, a substitution, a branch that may not run, or for one command's environment.
         assert!(denied("(W=/x/bin/shhtack-run); $W cargo test"));

@@ -371,7 +371,13 @@ impl Walk {
                         None
                     }
                 };
-                let (ast::AssignmentName::VariableName(name) | ast::AssignmentName::ArrayElementName(name, _)) = &a.name;
+                let name = match &a.name {
+                    ast::AssignmentName::VariableName(name) => name,
+                    ast::AssignmentName::ArrayElementName(name, index) => {
+                        self.index(index, state)?;
+                        name
+                    }
+                };
                 if !words.is_empty() {
                     let arg = self.word(w, state)?;
                     words.push(Word { lone_var: None, ..arg });
@@ -425,10 +431,7 @@ impl Walk {
                 }
                 WordPiece::ParameterExpansion(e) => {
                     word.text.push_str(source);
-                    if let Some(v) = default_or_alternative(e) {
-                        let pieces = brush_parser::word::parse(v, &options()).map_err(|e| e.to_string())?;
-                        self.pieces(&pieces, v, &mut Word::default(), state)?;
-                    }
+                    self.expansion(e, state)?;
                 }
                 WordPiece::ArithmeticExpression(e) => {
                     word.text.push_str(source);
@@ -442,18 +445,48 @@ impl Walk {
 
     /// Arithmetic is data (`$((make+1))`), except the substitutions in it.
     fn arithmetic(&mut self, e: &ast::UnexpandedArithmeticExpr, state: &State) -> Result<(), String> {
-        let pieces = brush_parser::word::parse_heredoc(&e.value, &options()).map_err(|e| e.to_string())?;
-        self.pieces(&pieces, &e.value, &mut Word::default(), state)
+        self.index(&e.value, state)
     }
-}
 
-/// `${x:-$(cmd)}`
-fn default_or_alternative(e: &ParameterExpr) -> Option<&str> {
-    match e {
-        ParameterExpr::UseDefaultValues { default_value: v, .. }
-        | ParameterExpr::AssignDefaultValues { default_value: v, .. }
-        | ParameterExpr::UseAlternativeValue { alternative_value: v, .. } => v.as_deref(),
-        _ => None,
+    /// An array index or arithmetic: only its substitutions run.
+    fn index(&mut self, text: &str, state: &State) -> Result<(), String> {
+        let pieces = brush_parser::word::parse_heredoc(text, &options()).map_err(|e| e.to_string())?;
+        self.pieces(&pieces, text, &mut Word::default(), state)
+    }
+
+    /// The parts of `${...}` bash expands: `${x:-$(cmd)}`, `${x#$(cmd)}`, `${x:$(cmd)}`, `${a[$(cmd)]}`.
+    fn expansion(&mut self, e: &ParameterExpr, state: &State) -> Result<(), String> {
+        use ParameterExpr as E;
+        let (parameter, texts, arithmetic): (Option<&Parameter>, Vec<&String>, Vec<&ast::UnexpandedArithmeticExpr>) = match e {
+            E::Parameter { parameter, .. } | E::ParameterLength { parameter, .. } | E::Transform { parameter, .. } => {
+                (Some(parameter), vec![], vec![])
+            }
+            E::UseDefaultValues { parameter, default_value: text, .. }
+            | E::AssignDefaultValues { parameter, default_value: text, .. }
+            | E::IndicateErrorIfNullOrUnset { parameter, error_message: text, .. }
+            | E::UseAlternativeValue { parameter, alternative_value: text, .. }
+            | E::RemoveSmallestSuffixPattern { parameter, pattern: text, .. }
+            | E::RemoveLargestSuffixPattern { parameter, pattern: text, .. }
+            | E::RemoveSmallestPrefixPattern { parameter, pattern: text, .. }
+            | E::RemoveLargestPrefixPattern { parameter, pattern: text, .. }
+            | E::UppercaseFirstChar { parameter, pattern: text, .. }
+            | E::UppercasePattern { parameter, pattern: text, .. }
+            | E::LowercaseFirstChar { parameter, pattern: text, .. }
+            | E::LowercasePattern { parameter, pattern: text, .. } => (Some(parameter), text.iter().collect(), vec![]),
+            E::ReplaceSubstring { parameter, pattern, replacement, .. } => {
+                (Some(parameter), std::iter::once(pattern).chain(replacement).collect(), vec![])
+            }
+            E::Substring { parameter, offset, length, .. } => (Some(parameter), vec![], std::iter::once(offset).chain(length).collect()),
+            E::VariableNames { .. } | E::MemberKeys { .. } => (None, vec![], vec![]),
+        };
+        if let Some(Parameter::NamedWithIndex { index, .. }) = parameter {
+            self.index(index, state)?;
+        }
+        for text in texts {
+            let pieces = brush_parser::word::parse(text, &options()).map_err(|e| e.to_string())?;
+            self.pieces(&pieces, text, &mut Word::default(), state)?;
+        }
+        arithmetic.into_iter().try_for_each(|e| self.arithmetic(e, state))
     }
 }
 
