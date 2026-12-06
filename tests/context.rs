@@ -420,6 +420,15 @@ fn a_loops_command_firing_leaves_the_away_clock() {
 }
 
 #[test]
+fn typing_the_command_a_self_paced_loop_runs_resets_the_away_clock() {
+    let t = Nudges::new();
+    t.prompt_at("fix the build", "a", 1_000);
+    t.prompt_at("/loop /pstack:babysit 21", "a", 1_060);
+    assert_eq!(t.prompt_at("/pstack:babysit 21", "a", 1_060 + 3 * 3600), "");
+    assert_eq!(t.prompt_at("ok", "a", 1_060 + 3 * 3600 + 600), "", "Shri typed the command 10 minutes ago");
+}
+
+#[test]
 fn a_different_command_line_or_typed_text_resets_the_away_clock() {
     let t = Nudges::new();
     loop_fired_while_away(&t, "a");
