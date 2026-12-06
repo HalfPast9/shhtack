@@ -275,6 +275,29 @@ fn a_skill_shri_ran_is_not_nudged_later_in_the_chat() {
 }
 
 #[test]
+fn only_a_whole_paste_with_its_closing_line_is_hidden() {
+    let t = Nudges::new();
+    for (n, prompt) in [
+        "<pasted_content id=\"1\">\nlog\nhow does the planner work",
+        "why does the hook strip <pasted_content> like this? how does the planner work",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(t.prompt_at(prompt, &format!("typed{n}"), 1_000_000).contains("/pstack:how"), "{prompt}");
+    }
+    for (n, prompt) in [
+        "ok\n<pasted_content id=\"1\">\na\n<pasted_content id=\"2\">\nb\n</pasted_content id=\"2\">\nhow does the planner work\n</pasted_content id=\"1\">",
+        "ok\n<pasted_content id=\"1\">\nlog\n</pasted_content id=\"1\">\nhow does the planner work\n</pasted_content id=\"1\">",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(t.prompt_at(prompt, &format!("pasted{n}"), 1_000_000), "", "{prompt}");
+    }
+}
+
+#[test]
 fn pasted_and_quoted_text_is_not_a_trigger() {
     let t = Nudges::new();
     let paste = |body: &str| format!("<pasted_content id=\"1\">\n{body}\n</pasted_content id=\"1\">");
