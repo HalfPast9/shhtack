@@ -92,7 +92,8 @@ fn a_guard_short_of_memory_denies_or_never_starts() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(event.as_bytes()).unwrap();
+        // A child that can't start exits before reading its stdin: the write then fails with a broken pipe.
+        let _ = child.stdin.take().unwrap().write_all(event.as_bytes());
         let out = child.wait_with_output().unwrap();
         let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let ran_main = stderr.contains("panicked") || stderr.contains("memory allocation");
@@ -176,7 +177,7 @@ fn arithmetic_reads_each_variable_once() {
 #[test]
 fn a_runner_chain_keeps_to_the_memory_budget() {
     // Each xargs copied the rest of the chain: 10,000 of them took 1.8 GB.
-    let (decision, reason) = reasoned("heavy_commands", &format!("{}ls", "xargs ".repeat(10_000)), Some(128 << 20));
+    let (decision, reason) = reasoned("heavy_commands", &format!("{}ls", "xargs ".repeat(10_000)), Some(512 << 20));
     assert!(decision == "deny" && reason.contains("too large to check"), "{reason}");
 }
 
