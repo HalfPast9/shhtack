@@ -1,12 +1,14 @@
 # shhtack
 
-My Claude Code agent stack: a thin layer over [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan. It doesn't fork pstack. It changes three things and calls the rest by name:
+My Claude Code agent stack, built on [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan. It runs its own orchestration in place of pstack's `poteto-mode` and calls pstack's playbooks and leaf skills by path:
 
-- **When the agent acts.** Talk first, then go, then keep going (`skills/shhri-mode`).
+- **When the agent acts, and how agents split the work.** Talk first, then go, then keep going; task division, fix owners and reviews (`skills/shhri-mode`, `skills/review`).
 - **What "done" is checked against.** The field's standard, researched and cited before the work starts (`skills/standard-first`).
 - **Which rules are enforced by hooks** instead of prose (`hooks/`).
 
 ## Install
+
+shhtack is Linux-only for now: the hooks, `bin/shhtack-run` (a systemd slice) and the status line are built and tested on Linux only.
 
 Needs pstack first:
 
@@ -28,20 +30,22 @@ Each hook is a module in `src/hooks/`, run as `bin/shhtack-hook <hook>`.
 | Hook | Event | Does |
 |---|---|---|
 | `session_start` | SessionStart (startup, resume, clear, compact) | Puts `shhri-mode` in context, so it survives compaction without being typed |
-| `subagent_start` | SubagentStart | Puts `shhri-mode` in every subagent's context with a short header: it wins over pstack's `worker.md`, the brief is the go for its task only, and stop-list items go back to the parent as open items. Without it, subagents follow only `worker.md` ("make any choice you can undo") and never see Shri's stop list |
-| `prompt_nudges` | UserPromptSubmit | Reminds Shri of pstack skills only he can type, at the moments they fit: `teach`, `how`, `why`, `reframe`, `ketchup` and `recall` from what his prompt says; `ketchup` when he's back after 3h and the agent worked meanwhile; `correct` when the same correction comes up twice in a repo; `reflect` when a chat reaches 40 prompts with 3 corrections. Asks the agent to run `interrogate` when Shri wants something attacked |
+| `subagent_start` | SubagentStart | Puts `shhri-mode` in every subagent's context with a short header: read shhtack's agent rules (`skills/shhri-mode/agent-rules.md`) in place of pstack's `poteto-mode` and `worker.md`, the brief is the go for its task only, and stop-list items go back to the parent as open items. Without it, a subagent never sees Shri's stop list |
+| `prompt_nudges` | UserPromptSubmit | Reminds Shri of pstack skills only he can type, at the moments they fit: `teach`, `how`, `why`, `reframe`, `ketchup` and `recall` from what his prompt says; `ketchup` when he's back after 3h and the agent worked meanwhile; `correct` when the same correction comes up twice in a repo; `reflect` when a chat reaches 40 prompts with 3 corrections. Asks the agent to run `shhtack:review` when Shri wants something attacked |
 | `no_attribution` | PreToolUse (Bash) | Denies `git commit` and `gh pr create/edit/comment` whose text carries a Claude attribution line |
 | `no_merge` | PreToolUse (Bash) | Agents never merge on their own: `gh pr merge` (and auto-merge) goes through only when the user's latest message in the chat asks for it, and only for the PR numbers it names. Approving a PR, merging or dismissing through `gh api`, `--admin`, and pushing to main are always denied. Pushing feature branches and opening PRs stay allowed. Started from SEAN's AGENTS.md |
 | `after_search` | PostToolUse (WebSearch) | Reminds the agent that a search result isn't a source: open the page before citing a link or a figure from it, and give no figure if no opened page has it. Ported from arc's agent setup, where the rule alone passed 2 of 5 eval runs and the rule plus this reminder 6 of 6 |
 | `heavy_commands` | PreToolUse (Bash) | Builds, tests, installs, sims and docker must run through `bin/shhtack-run`, which caps all agent work in one systemd slice (85% of RAM and CPU; a docker shim puts every container it starts in the slice too, even from inside a script) and waits for room before starting. Generalized from the hackathon's resources-first rule |
 
-A nudge asks the agent to end its reply with one line, `Skill: /pstack:<name> — <why>`, the same line shhri-mode tells it to write when its own judgment says a user-only skill fits. The agent never runs the skill itself, except the pstack skills shhri-mode has agents run unasked (architect, blast-radius, interrogate, show-me-your-work, no-comments): a nudge for one of those asks for the run, not the line. Each prompt gets at most one nudge, and each skill is nudged at most once per chat, and never after Shri runs it as `/pstack:<name>`; `correct` is nudged once per correction class per repo (a git worktree counts as its repo) in 14 days. A slash command, `>`-quoted lines and a collapsed paste never trigger a nudge. Claude Code collapses and marks a paste of more than 800 characters or three lines ([terminal docs](https://code.claude.com/docs/en/terminal-config.md#paste-large-content)); a shorter paste, or any paste in a session that doesn't mark them (such as the first after an install), arrives unmarked and counts as typed text.
+A nudge asks the agent to end its reply with one line, `Skill: /pstack:<name> — <why>`, the same line shhri-mode tells it to write when its own judgment says a user-only skill fits. The agent never runs the skill itself, except the skills shhri-mode has agents run unasked (pstack's architect, blast-radius, show-me-your-work and no-comments, and `shhtack:review` in place of interrogate): a nudge for one of those asks for the run, not the line. Each prompt gets at most one nudge, and each skill is nudged at most once per chat, and never after Shri runs it as `/pstack:<name>`; `correct` is nudged once per correction class per repo (a git worktree counts as its repo) in 14 days. A slash command, `>`-quoted lines and a collapsed paste never trigger a nudge. Claude Code collapses and marks a paste of more than 800 characters or three lines ([terminal docs](https://code.claude.com/docs/en/terminal-config.md#paste-large-content)); a shorter paste, or any paste in a session that doesn't mark them (such as the first after an install), arrives unmarked and counts as typed text.
 
 The phrase lists in `src/hooks/prompt_nudges.rs` were tuned by replaying Shri's typed prompts through the hook: about one nudge per 33 prompts. Retune them the same way, from the correction log in the plugin data directory (`corrections.jsonl`) and the transcripts in `~/.claude/projects`, and keep the prompts out of the repo.
 
 ## Agents
 
-`shhtack:shhri-agent` (`agents/shhri-agent.md`) is the delegate shhri-mode spawns wherever poteto-mode says `poteto-agent`. It reads shhri-mode (the SubagentStart hook puts it in context), then pstack's poteto-mode and `worker.md`, so it keeps pstack's playbooks and principles but stops on Shri's stop list and never merges.
+`shhtack:shhri-agent` (`agents/shhri-agent.md`) is the delegate shhri-mode spawns. It reads shhri-mode (the SubagentStart hook puts it in context), then shhtack's agent rules (`skills/shhri-mode/agent-rules.md`), and not pstack's `poteto-mode` or `worker.md`. It opens pstack's playbooks and principles by path, stops on Shri's stop list and never merges. shhri-mode resumes an agent when its context helps the next task, and keeps one fix owner per PR across review rounds.
+
+`skills/review` (`shhtack:review`) is the review agents run before asking Shri to merge a hook or safety change: three new reviewers per round, a regression corpus of every earlier round's repros, and tagged findings, all fixed in the PR.
 
 ## Skill button
 
@@ -111,4 +115,4 @@ MIT, see `LICENSE`.
 
 ## Credits
 
-`skills/standard-first` is adapted from pstack's `sharpen` skill (MIT). See `NOTICE`.
+`skills/standard-first` is adapted from pstack's `sharpen` skill, `skills/shhri-mode` and its `agent-rules.md` partly from `poteto-mode` and its `worker.md`, and `skills/review` from `interrogate` and `arena` (all MIT). See `NOTICE`.

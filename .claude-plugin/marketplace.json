@@ -7,7 +7,7 @@
     {
       "name": "shhtack",
       "source": "./",
-      "description": "Shri's agent stack: a thin layer over pstack's poteto-mode. Talk, then go, then keep going; standard-first research; recurring rules enforced by hooks."
+      "description": "Shri's agent stack on top of pstack's skills: its own orchestration (talk, then go, then keep going; task division, fix owners, review), standard-first research, and recurring rules enforced by hooks."
     }
   ]
 }
