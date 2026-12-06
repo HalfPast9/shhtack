@@ -22,7 +22,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::shell::{self, expanduser, join};
-use crate::{out, text_reading};
+use crate::{out, runners, text_reading};
 
 const PROTECTED: [&str; 2] = ["main", "master"];
 
@@ -206,7 +206,8 @@ fn on_protected_branch(cwd: &str) -> bool {
 }
 
 fn pushes_to_protected(words: &[String], cwd: &Option<String>) -> bool {
-    let Some(git) = words.iter().position(|w| w == "git") else {
+    // A program named by an expansion the walk couldn't resolve may be git.
+    let Some(git) = words.iter().enumerate().position(|(i, w)| w == "git" || (i == 0 && runners::unresolved(w))) else {
         return false;
     };
     if !words[git..].iter().any(|w| w == "push") {
@@ -334,13 +335,22 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
         }
         Err(shell::Unread { why, .. }) => return Some(format!("running a command it can't read as bash ({why})")),
     };
-    for program in programs {
+    any_push(programs).then(|| "pushing to main".into())
+}
+
+/// Whether one of `programs` pushes to main. A program with a name the walk couldn't resolve
+/// (`$c 'git push origin main'`, where `c='bash -c'`) may be a shell, so its arguments that read as
+/// command lines count as scripts it runs.
+fn any_push(programs: Vec<shell::Program>) -> bool {
+    programs.into_iter().any(|program| {
         let words: Vec<String> = program.words.into_iter().map(|w| w.text).collect();
-        if program.cwds.iter().any(|cwd| pushes_to_protected(&words, cwd)) {
-            return Some("pushing to main".into());
-        }
-    }
-    None
+        let scripts = || words[1..].iter().filter(|w| w.trim().contains(char::is_whitespace));
+        program.cwds.iter().any(|cwd| {
+            pushes_to_protected(&words, cwd)
+                || (runners::unresolved(&words[0])
+                    && scripts().any(|script| shell::programs(script, cwd.clone()).is_ok_and(any_push)))
+        })
+    })
 }
 
 pub fn run(event: &Value) -> Option<Value> {
@@ -628,6 +638,20 @@ mod tests {
         }
         let event = json!({"tool_input": {"command": format!("true | cd {r}; git push")}, "cwd": feat.path()});
         assert_eq!(decision_of(&event), None);
+    }
+
+    #[test]
+    fn a_variable_printf_or_a_nameref_set_is_unknown() {
+        let fx = Fixture::new();
+        for command in [
+            "c=true; printf -v c '%s' 'bash -c'; $c 'git push origin main'",
+            "c=true; printf -vc '%s' 'bash -c'; $c 'git push origin main'",
+            "d=git; declare -n c=d; $c push origin main",
+            "$(true) git push origin main",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        check(&fx, "c=true; printf -v c '%s' x; $c status", "feat/x", None, None);
     }
 
     #[test]

@@ -49,8 +49,16 @@ pub enum Runs {
     Eval(String),
     /// Commands it runs, each with runners of its own to peel: `find . -exec sh -c '...' {} +`.
     Commands(Vec<Vec<Word>>),
-    /// Nothing known: `command -v make`, or a variable that may be empty.
+    /// A program whose name the walk can't know (`$c push`, `$(pick) push`), with its words as written.
+    /// What follows runs as its own command too when the name may expand to nothing.
+    Unnamed(Vec<Word>),
+    /// Nothing known: `command -v make`.
     Unknown,
+}
+
+/// Whether a word's text holds an expansion the walk didn't resolve.
+pub fn unresolved(text: &str) -> bool {
+    text.contains(['$', '`'])
 }
 
 /// `words`, run in a shell whose known variables are `vars`: the runners peeled off it (their file names,
@@ -79,11 +87,10 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
                 }
                 return (runners, Runs::Commands(commands));
             }
-            words = &words[1..];
-            match words.first() {
-                Some(next) if !next.has_quotes => continue,
-                _ => return (runners, Runs::Unknown),
-            }
+            return (runners, Runs::Unnamed(words.to_vec()));
+        }
+        if unresolved(&first.text) {
+            return (runners, Runs::Unnamed(words.to_vec()));
         }
         let name = file_name(&first.text);
         if let Some(runs) = runs_a_script(name, &words[1..]) {
