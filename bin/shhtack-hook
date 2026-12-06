@@ -28,12 +28,12 @@ checked && built && exec "$bin" "$name"
 
 build() {
   SHHTACK_NOWAIT=1 CARGO_TARGET_DIR=$target "$root/bin/shhtack-run" \
-    cargo "$@" --release --locked --quiet --manifest-path "$root/Cargo.toml"
+    cargo "$@" --release --locked --quiet --manifest-path "$root/Cargo.toml" 9>&-
 }
 
 check() {
   [ ! -L "$bin" ] || return 1
-  case $("$bin" --version < /dev/null 2> /dev/null) in
+  case $(timeout 3 "$bin" --version < /dev/null 2> /dev/null 9>&-) in
     "shhtack-hooks "*) ;;
     *) return 1 ;;
   esac
@@ -56,10 +56,12 @@ refresh() {
   return 1
 }
 
-(
+if { command exec 9>> "$root/.build.lock"; } 2> /dev/null; then
   flock 9
-  { checked && built; } || refresh > "$root/build.log" 2>&1
-) 9> "$root/.build.lock" && exec "$bin" "$name"
+  if { checked && built; } || refresh > "$root/build.log" 2>&1; then
+    exec "$bin" "$name" 9>&-
+  fi
+fi
 
 if command -v cargo > /dev/null; then
   cause="it didn't build or didn't run (log: $root/build.log)"
