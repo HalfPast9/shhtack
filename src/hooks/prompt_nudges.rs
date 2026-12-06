@@ -53,28 +53,28 @@ const PHRASES: [Phrase; 7] = [
     Phrase {
         skill: "teach",
         scope: Scope::AnyPrompt,
-        when: r"\bteach me\b|\bhelp me (really )?understand\b|\bexplain (this|it|that|everything|the \w+)( \w+)? to me\b|\bi (dont|didnt|barely|still dont) (really |fully )?(understand (it|this|that|ts|slide|the|how|why|\d)|get (it|this|that|ts)([,.!?]|$)|get (how|why|what)\b)|\b(need|want|give me) a mental model\b|\bi need to (be able to )?(explain|understand)\b|\bwalk me through\b",
+        when: r"\bteach me\b|\bhelp me (really )?understand\b|\bexplain (this|it|that|everything|the \w+)( \w+)? to me\b|\bi (dont|didnt|barely|still dont) (really |fully )?(understand (it|this|that|ts|slide|the|how|why|\d)|get (it|this|that|ts)( (at all|lol|tbh|still|tho|though|either))*([,.!?\n]|$)|get (this|that) (part|bit|step|line|one)\b|get (how|why|what)\b)|\b(need|want|give me) a mental model\b|\bi need to (be able to )?(explain|understand)\b|\bwalk me through\b",
         unless: None,
         why: "explains what this is, how it works and why, at your pace",
     },
     Phrase {
         skill: "how",
         scope: Scope::AnyPrompt,
-        when: r"\bhow (does|do) (it|this|that|these|those) work\b|\bhow (does|do) (the|this|that|our|a|an|these|those) \S.{0,50}? work\b|\bhow (is|are) .{1,40}? (decided|handled|implemented|wired|structured)\b|\bwhere should (this|it|that) live\b|\bwhich (package|module|crate|layer|file) owns\b|\bis (this|it) the right layer\b",
+        when: r"\bhow (does|do) (it|this|that|these|those) ([a-z]+ )?work\b|\bhow (does|do) (the|this|that|our|a|an|these|those) \S.{0,50}? work\b|\bhow (is|are) .{1,40}? (decided|handled|implemented|wired|structured)\b|\bwhere should (this|it|that) live\b|\bwhich (package|module|crate|layer|file) owns\b|\bis (this|it) the right layer\b",
         unless: None,
         why: "walks through how this works in the code, for a solid mental model",
     },
     Phrase {
         skill: "why",
         scope: Scope::AnyPrompt,
-        when: r"\bwhy (does|do|is|are|was|were) .{1,40}? ((this|that) way|work like (this|that))\b|\bwhy (do|did|does) (we|it|this|the \w+) (need|use|pick|choose|go with|have)\b|\bwhy (did )?we (pick|picked|chose|choose|went with|go with)\b|\bwhy (is|are|was|were) .{1,40}? (written|built|designed|chosen|structured|done) (in|this|that|like)\b|\b(was|is) there a (specific )?(reason|rationale) (we|for|behind|the|this)\b",
+        when: r"\bwhy (does|do|is|are|was|were) .{1,40}? ((this|that) way|(work|look) like (this|that))\b|\bwhy (do|did|does) (we|it|this|the \w+) (need|use|pick|choose|go with|have)\b|\bwhy (did )?we (pick|picked|chose|choose|went with|go with)\b|\bwhy (is|are|was|were) .{1,40}? (written|built|designed|chosen|structured|done) (in|this|that|like)\b|\b(was|is) there a (specific )?(reason|rationale)( (we|for|behind|the|this)\b| ?\?|[.!]*$)",
         unless: None,
         why: "finds why it was built this way, from the commits and PR discussions",
     },
     Phrase {
         skill: "reframe",
         scope: Scope::AnyPrompt,
-        when: r"^new project\b|\b(a|my|our|another) new project\b|\bstart(ing)? (a )?new (project|repo|build)\b|\blets start working on \w{3,}|\bi (want|wanna) (to )?(build|design) (a|an|my|our) |\bwhat (the )?(field|industry|others|pros) (alr|already) (does|do)\b",
+        when: r"^new project\b|\b(a|my|our|another) new project\b|\bstart(ing)? (a )?new (project|repo|build)\b|\blets start working on \w{3,}|\bi (want|wanna) (to )?((build|design) (a|an|my|our) |make (a|an|my|our) ([a-z]+ )?(game|app|website|site|tool|bot|robot|drone|rover|plugin|extension|library|cli|dashboard|engine|simulator)( (for|that|to|which|where|like|in|with|using)\b|[,.!?\n]|$))|\bwhat (the )?(field|industry|others|pros) (alr|already) (does|do)\b",
         unless: Some(
             r"\blets start working on (it|this|that|them|the (tests?|fix(es)?|bugs?|prs?|reviews?|comments?|docs|issues?|ci|todos?|tasks?|next (one|step|task|item|thing)|rest|feedback|findings?))\b|\bnew project (board|tab|view|column|card|field|page|settings)s?\b",
         ),
@@ -1029,6 +1029,7 @@ mod tests {
             ("was there a reason", Some("why")),
             ("i want to make a game", Some("reframe")),
             ("i want to make a quick fix", None),
+            ("i want to make a tool call here", None),
         ] {
             if fits(prompt, false) != want {
                 misses.push(format!("{prompt}: got {:?}, want {want:?}", fits(prompt, false)));
