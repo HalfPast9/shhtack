@@ -52,7 +52,7 @@ const PHRASES: [Phrase; 7] = [
     Phrase {
         skill: "teach",
         scope: Scope::AnyPrompt,
-        when: r"\bteach me\b|\bhelp me (really )?understand\b|\bexplain (this|it|that|everything|the \w+)( \w+)? to me\b|\bi (dont|didnt|barely|still dont) (really |fully )?(understand (it|this|that|ts|slide|the|how|why|\d)|get (it|this|that|ts)(\W*$|[,.!?])|get (how|why|what)\b)|\b(need|want|give me) a mental model\b|\bi need to (be able to )?(explain|understand)\b|\bwalk me through\b",
+        when: r"\bteach me\b|\bhelp me (really )?understand\b|\bexplain (this|it|that|everything|the \w+)( \w+)? to me\b|\bi (dont|didnt|barely|still dont) (really |fully )?(understand (it|this|that|ts|slide|the|how|why|\d)|get (it|this|that|ts)([,.!?]|$)|get (how|why|what)\b)|\b(need|want|give me) a mental model\b|\bi need to (be able to )?(explain|understand)\b|\bwalk me through\b",
         unless: None,
         why: "explains what this is, how it works and why, at your pace",
     },
@@ -66,7 +66,7 @@ const PHRASES: [Phrase; 7] = [
     Phrase {
         skill: "why",
         scope: Scope::AnyPrompt,
-        when: r"\bwhy (does|do|is|are|was|were) .{1,40}? (this|that) way\b|\bwhy (does|do) .{1,40}? work like (this|that)\b|\bwhy (do|did|does) (we|it|this|the \w+) (need|use|pick|choose|go with|have)\b|\bwhy (did )?we (pick|picked|chose|choose|went with|go with)\b|\bwhy (is|are|was|were) .{1,40}? (written|built|designed|chosen|structured|done) (in|this|that|like)\b|\b(was|is) there a (specific )?(reason|rationale) (we|for|behind|the|this)\b",
+        when: r"\bwhy (does|do|is|are|was|were) .{1,40}? ((this|that) way|work like (this|that))\b|\bwhy (do|did|does) (we|it|this|the \w+) (need|use|pick|choose|go with|have)\b|\bwhy (did )?we (pick|picked|chose|choose|went with|go with)\b|\bwhy (is|are|was|were) .{1,40}? (written|built|designed|chosen|structured|done) (in|this|that|like)\b|\b(was|is) there a (specific )?(reason|rationale) (we|for|behind|the|this)\b",
         unless: None,
         why: "finds why it was built this way, from the commits and PR discussions",
     },
@@ -75,7 +75,7 @@ const PHRASES: [Phrase; 7] = [
         scope: Scope::AnyPrompt,
         when: r"^new project\b|\b(a|my|our|another) new project\b|\bstart(ing)? (a )?new (project|repo|build)\b|\blets start working on \w{3,}|\bi (want|wanna) (to )?(build|design) (a|an|my|our) |\bwhat (the )?(field|industry|others|pros) (alr|already) (does|do)\b",
         unless: Some(
-            r"\blets start working on (it|this|that|them|the (tests?|fix(es)?|bugs?|prs?|reviews?|comments?|docs|issues?|ci|todos?|tasks?|next \w+|rest|feedback|findings?))\b|\bnew project (board|tab|view|column|card|field|page|settings)s?\b",
+            r"\blets start working on (it|this|that|them|the (tests?|fix(es)?|bugs?|prs?|reviews?|comments?|docs|issues?|ci|todos?|tasks?|next (one|step|task|item|thing)|rest|feedback|findings?))\b|\bnew project (board|tab|view|column|card|field|page|settings)s?\b",
         ),
         why: "gives you the expert words for what you're building, so agents build the right thing",
     },
@@ -150,18 +150,17 @@ fn classify(text: &str) -> Option<&'static str> {
 
 /// The PHRASES entries a normalized prompt fits, in order.
 fn phrases(text: &str, first_prompt: bool) -> impl Iterator<Item = &'static Phrase> + '_ {
-    static COMPILED: OnceLock<Vec<(Regex, Option<Regex>)>> = OnceLock::new();
-    let compiled = COMPILED.get_or_init(|| {
-        let compile = |p: &str| Regex::new(p).expect("valid regex");
-        PHRASES.iter().map(|p| (compile(p.when), p.unless.map(compile))).collect()
-    });
-    PHRASES.iter().zip(compiled).filter_map(move |(p, (when, unless))| {
+    static COMPILED: OnceLock<Vec<Regex>> = OnceLock::new();
+    let compile = |p: &str| Regex::new(p).expect("valid regex");
+    let compiled = COMPILED.get_or_init(|| PHRASES.iter().map(|p| compile(p.when)).collect());
+    PHRASES.iter().zip(compiled).filter_map(move |(p, when)| {
         let in_scope = match p.scope {
             Scope::FirstPrompt => first_prompt,
             Scope::LaterPrompt => !first_prompt,
             Scope::AnyPrompt => true,
         };
-        let fits = in_scope && when.is_match(text) && !unless.as_ref().is_some_and(|u| u.is_match(text));
+        // Compiling a regex costs more than matching one, so `unless` compiles only when needed.
+        let fits = in_scope && when.is_match(text) && !p.unless.is_some_and(|u| compile(u).is_match(text));
         fits.then_some(p)
     })
 }
