@@ -72,11 +72,10 @@ for path in sys.argv[1:]:
         sys.exit(f"verify-shhtack: case file {path} is not UTF-8 (byte {e.start}): Claude Code sends text, so send raw bytes with --event")
 ' "${cases[@]}"
 
-# corpus_cases FILE [DIR]: check FILE's lines; with DIR, write each line's cmd to DIR/<n> and print its want.
 corpus_cases() {
   python3 -I - "$@" <<'PY'
 import json, sys
-path, out = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None
+mode, path, out = sys.argv[1], sys.argv[2], sys.argv[3:]
 def die(why):
     sys.exit(f"verify-shhtack: --corpus {path}: {why}")
 try:
@@ -109,14 +108,14 @@ for n, line in enumerate(lines, 1):
     except UnicodeEncodeError:
         die(f'line {n}: "cmd" has a lone surrogate')
     cases.append(case)
-for n, case in enumerate(cases, 1):
-    if out:
-        with open(f"{out}/{n}", "w", encoding="utf-8") as f:
+if mode == "write":
+    for n, case in enumerate(cases, 1):
+        with open(f"{out[0]}/{n}", "w", encoding="utf-8") as f:
             f.write(case["cmd"] + "\n")
         print(case["want"])
 PY
 }
-[ -z "$corpus" ] || corpus_cases "$corpus"
+[ -z "$corpus" ] || corpus_cases check "$corpus"
 
 for root in "$CAND_ROOT" "$BASE_ROOT"; do
   launcher_stale "$root" && die "$root/bin/shhtack-hook would build its binary before running the hook; run doctor"
@@ -179,6 +178,10 @@ summary() {
 import json, math, sys
 out, rc, hook, event = open(sys.argv[1], errors="replace").read(), sys.argv[2], sys.argv[3], sys.argv[4]
 
+# serde_json stops at its recursion limit: 128 nested arrays or objects (measured: 127 reads, 128 doesn't).
+SERDE_JSON_DEPTH = 128
+too_deep = f"nested {SERDE_JSON_DEPTH} or more levels deep"
+
 def serde_json_rejection(path):
     def number(s):
         if not math.isfinite(float(s)):
@@ -192,7 +195,7 @@ def serde_json_rejection(path):
     except ValueError as e:
         return str(e)[:100]
     except RecursionError:
-        return "nested 128 or more levels deep"
+        return too_deep
     if not isinstance(ev, dict):
         return "not a JSON object"
     level, depth = [(ev, 1)], 1
@@ -200,8 +203,7 @@ def serde_json_rejection(path):
         v, d = level.pop()
         depth = max(depth, d)
         level += [(c, d + 1) for c in (v.values() if isinstance(v, dict) else v) if isinstance(c, (dict, list))]
-    # serde_json stops at its recursion limit: 128 nested arrays or objects (measured: 127 reads, 128 doesn't).
-    return "nested 128 or more levels deep" if depth >= 128 else None
+    return too_deep if depth >= SERDE_JSON_DEPTH else None
 
 if not out.strip() and (why := serde_json_rejection(event)):
     print(f"NOEVENT rc={rc} (no output; the hook can't parse the event: {why})"); sys.exit()
@@ -247,7 +249,7 @@ fi
 wants=()
 if [ -n "$corpus" ]; then
   mkdir "$call/corpus"
-  mapfile -t wants < <(corpus_cases "$corpus" "$call/corpus")
+  mapfile -t wants < <(corpus_cases write "$corpus" "$call/corpus")
   for n in "${!wants[@]}"; do cases+=("$call/corpus/$((n + 1))"); done
 fi
 
