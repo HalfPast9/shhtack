@@ -1,5 +1,3 @@
-//! bin/shhtack-hook: when the binary can't be built, guards deny (fail closed) and session_start says so.
-
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -13,8 +11,6 @@ const LAUNCHER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bin/shhtack-hook");
 // thread would hold one open for writing, so exec'ing it could fail with "text file busy".
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// A scratch dir holding a target dir and a `cargo` that always fails, so the launcher can't build
-/// whatever cargo the machine has. Removed on drop.
 struct Unbuildable {
     dir: PathBuf,
 }
@@ -51,7 +47,6 @@ fn executable(path: &Path, text: impl AsRef<[u8]>) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Run the launcher on a Bash event for `command` and return what it printed.
 fn run(hook: &str, target: &Path, path: &str, command: &str) -> String {
     let event = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "."});
     let mut child = Command::new(LAUNCHER)
@@ -107,17 +102,14 @@ fn guards_fail_closed_on_a_broken_binary() {
     }
 }
 
-/// A binary broken after cargo built it is rebuilt, and the guard then judges the command itself.
 #[test]
 fn a_broken_binary_is_rebuilt() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    // Kept between runs, so only the first run builds the dependencies.
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("launcher-built");
-    let bin = target.join("release/shhtack-hooks");
+    let cached_target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("launcher-built");
+    let bin = cached_target.join("release/shhtack-hooks");
     let cargo_dir = Path::new(env!("CARGO")).parent().unwrap();
     let path = format!("{}:/usr/bin:/bin", cargo_dir.display());
     let attributed = "git commit -m 'fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>'";
-    // Each one costs a compile of the crate (about 5 s), so one case per way the launcher can be fooled.
     let breaks: [(&str, fn(&Path)); 4] = [
         ("emptied in place", |bin| fs::write(bin, "").unwrap()),
         ("truncated in place", |bin| fs::OpenOptions::new().write(true).open(bin).unwrap().set_len(65536).unwrap()),
@@ -127,17 +119,16 @@ fn a_broken_binary_is_rebuilt() {
             std::os::unix::fs::symlink("/bin/true", bin).unwrap();
         }),
     ];
-    // A failed run can leave the link to /bin/true behind: never write through it.
     if bin.is_symlink() {
         fs::remove_file(&bin).unwrap();
     }
-    assert_eq!(run("no_attribution", &target, &path, "ls"), "", "a fresh build allows ls");
+    assert_eq!(run("no_attribution", &cached_target, &path, "ls"), "", "a fresh build allows ls");
     for (how, break_it) in breaks {
         assert!(!bin.is_symlink(), "before {how}: the binary is a link");
         break_it(&bin);
-        let reason = denial(how, &run("no_attribution", &target, &path, attributed));
+        let reason = denial(how, &run("no_attribution", &cached_target, &path, attributed));
         assert!(reason.contains("AI attribution line"), "{how}: {reason}");
-        assert_eq!(run("no_attribution", &target, &path, "ls"), "", "{how}");
+        assert_eq!(run("no_attribution", &cached_target, &path, "ls"), "", "{how}");
     }
 }
 
