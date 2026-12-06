@@ -149,18 +149,9 @@ const INJECTED_TEXTS: [&str; 7] = [
     "# /loop tick \u{2014}",
     "[SCHEDULED TASK - AUTOMATED FIRING OF A CONFIGURED PROMPT]",
 ];
-const PY_SPACE: &str = r"[\s\x1c-\x1f]";
 
-/// A literal matched the way Python's re.IGNORECASE matches it: each ASCII letter also matches its
-/// other case and the non-ASCII letters that lowercase (or case-fold) to it.
-fn ignore_case(literal: &str) -> String {
-    literal
-        .chars()
-        .map(|c| if c.is_ascii_alphabetic() { format!("[{}]", case_variants(c)) } else { regex::escape(&c.to_string()) })
-        .collect()
-}
-
-/// The characters that match `c` under that rule.
+/// The characters Python's re.IGNORECASE lets match `c`: an ASCII letter's two cases and the non-ASCII letters
+/// that lowercase (or case-fold) to it.
 fn case_variants(c: char) -> String {
     if !c.is_ascii_alphabetic() {
         return c.to_string();
@@ -175,24 +166,17 @@ fn case_variants(c: char) -> String {
     format!("{lower}{}{extra}", lower.to_ascii_uppercase())
 }
 
-/// A prompt Claude Code wrote, not Shri: one that opens with an injected tag or text. The regex only runs when the
-/// first character after whitespace could start one, since compiling it costs about 1 ms per hook process.
+/// A prompt Claude Code wrote, not Shri: after whitespace (Python's, `\x1c`-`\x1f` included), a listed text, or a
+/// listed tag name after `<` and ended by whitespace, `/` or `>`, each matched under that case rule.
 fn injected(prompt: &str) -> bool {
-    let Some(opener) = prompt.trim_start_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)).chars().next() else {
-        return false;
+    let start = prompt.trim_start_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c));
+    let after = |literal: &str| {
+        let mut rest = start.chars();
+        literal.chars().all(|l| rest.next().is_some_and(|c| case_variants(l).contains(c))).then(|| rest.as_str())
     };
-    let could_open = opener == '<' || INJECTED_TEXTS.iter().filter_map(|t| t.chars().next()).any(|first| case_variants(first).contains(opener));
-    if !could_open {
-        return false;
-    }
-    static INJECTED_RE: OnceLock<Regex> = OnceLock::new();
-    let injected = INJECTED_RE.get_or_init(|| {
-        let tags: Vec<String> = INJECTED_TAGS.iter().map(|t| ignore_case(t)).collect();
-        let texts: Vec<String> = INJECTED_TEXTS.iter().map(|t| ignore_case(t)).collect();
-        let pattern = format!(r"\A{PY_SPACE}*(<({})[\s/>]|{})", tags.join("|"), texts.join("|"));
-        Regex::new(&pattern).expect("valid regex")
-    });
-    injected.is_match(prompt)
+    let tag_end = |rest: &str| rest.chars().next().is_some_and(|c| c.is_whitespace() || matches!(c, '/' | '>'));
+    INJECTED_TEXTS.iter().any(|text| after(text).is_some())
+        || INJECTED_TAGS.iter().any(|tag| after(&format!("<{tag}")).is_some_and(tag_end))
 }
 
 fn classes() -> &'static [(&'static str, Regex)] {
