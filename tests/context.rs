@@ -465,6 +465,35 @@ fn a_different_command_line_or_typed_text_resets_the_away_clock() {
     assert_eq!(t.prompt_at("ok", "b", 15_000), "", "typed text always counts");
 }
 
+fn data_bytes(dir: &Path) -> u64 {
+    fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).map(|p| if p.is_dir() { data_bytes(&p) } else { fs::metadata(&p).unwrap().len() }).sum()
+}
+
+#[test]
+fn the_session_store_does_not_grow_with_command_lines() {
+    let (once, many) = (Nudges::new(), Nudges::new());
+    for chat in 0..10 {
+        once.prompt_at("/pstack:interrogate topic 0", &format!("c{chat}"), 1_000);
+        for n in 0..40 {
+            many.prompt_at(&format!("/pstack:interrogate topic {n}"), &format!("c{chat}"), 1_000 + n);
+        }
+    }
+    let store = |t: &Nudges| fs::metadata(t.tmp.0.join("sessions.json")).unwrap().len();
+    assert!(store(&many) <= store(&once) + 10 * 2, "{} vs {}", store(&many), store(&once));
+}
+
+#[test]
+fn a_chats_command_lines_expire_with_the_chat() {
+    let (t, fresh) = (Nudges::new(), Nudges::new());
+    for n in 0..40 {
+        t.prompt_at(&format!("/pstack:interrogate topic {n}"), "old", 1_000 + n);
+    }
+    let later = 1_000 + 31 * 24 * 3600;
+    t.prompt_at("/pstack:interrogate the planner", "new", later);
+    fresh.prompt_at("/pstack:interrogate the planner", "new", later);
+    assert_eq!(data_bytes(&t.tmp.0), data_bytes(&fresh.tmp.0));
+}
+
 #[test]
 fn a_stored_record_without_command_lines_still_loads() {
     let t = Nudges::new();
