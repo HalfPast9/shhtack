@@ -265,6 +265,16 @@ fn a_slash_command_after_a_gap_leaves_the_ketchup_for_the_next_prompt() {
 }
 
 #[test]
+fn a_skill_shri_ran_is_not_nudged_later_in_the_chat() {
+    let t = Nudges::new();
+    t.prompt("start the sim run");
+    t.prompt_at("/pstack:ketchup", "s1", 1_000_000 + 4 * 3600);
+    assert_eq!(t.prompt_at("ok", "s1", 1_000_000 + 4 * 3600 + 30), "");
+    t.prompt_at("/pstack:how the planner", "s1", 1_000_000 + 4 * 3600 + 60);
+    assert_eq!(t.prompt_at("how does the estimator work", "s1", 1_000_000 + 4 * 3600 + 90), "");
+}
+
+#[test]
 fn pasted_and_quoted_text_is_not_a_trigger() {
     let t = Nudges::new();
     let paste = |body: &str| format!("<pasted_content id=\"1\">\n{body}\n</pasted_content id=\"1\">");
