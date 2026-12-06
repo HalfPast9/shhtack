@@ -261,9 +261,11 @@ pub fn run(event: &Value) -> Option<Value> {
     let now_f = py::num(&now);
     let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
     let command = slash_command(prompt);
-    let words = normalize(&without_pastes_or_quotes(command.map_or(prompt, |(_, args)| args)));
-    let fills_first_words = !words.is_empty();
-    let typed = command.is_none().then_some(words);
+    let typed = command.is_none().then(|| normalize(&without_pastes_or_quotes(prompt)));
+    let fills_first_words = match command {
+        Some((_, args)) => !args.trim().is_empty(),
+        None => typed.as_ref().is_some_and(|words| !words.is_empty()),
+    };
     let cwd = match str_field(event, "cwd") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir().expect("cwd"),
