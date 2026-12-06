@@ -14,15 +14,12 @@ const ATTRIBUTED: &str = "git commit -m 'fix\n\nCo-Authored-By: Claude <noreply@
 // thread would hold one open for writing, so exec'ing it could fail with "text file busy".
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// A plugin root under the temp dir: this repo's launcher and `shhtack-run` linked in, a stand-in crate
-/// whose sources are older than any binary, and a `cargo` on PATH that fails until a test replaces it.
 struct Plugin {
     root: PathBuf,
 }
 
 impl Plugin {
-    /// Laid out the way Claude Code copies a plugin into its cache: no `.git`.
-    fn new(test: &str) -> Self {
+    fn cached(test: &str) -> Self {
         let root = std::env::temp_dir().join(format!("shhtack-launcher-{}-{}", std::process::id(), test.replace('/', "_")));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("bin")).unwrap();
@@ -42,9 +39,8 @@ impl Plugin {
         plugin
     }
 
-    /// Laid out as a git checkout that runs in place.
     fn checkout(test: &str) -> Self {
-        let plugin = Plugin::new(test);
+        let plugin = Plugin::cached(test);
         fs::create_dir(plugin.root.join(".git")).unwrap();
         plugin
     }
@@ -53,26 +49,22 @@ impl Plugin {
         self.root.join("target/release/shhtack-hooks")
     }
 
-    /// Puts a new file at the binary's path, the way a fresh build or a copy does.
-    fn install(&self, text: impl AsRef<[u8]>) {
+    fn replace_bin(&self, text: impl AsRef<[u8]>) {
         let _ = fs::remove_file(self.bin());
         executable(&self.bin(), text);
     }
 
     fn install_hooks(&self) {
-        self.install(fs::read(HOOKS).unwrap());
+        self.replace_bin(fs::read(HOOKS).unwrap());
     }
 
-    /// `cargo` logs its arguments (and CARGO_TARGET_DIR) to `cargo.log`, then runs `script`.
     fn cargo(&self, script: &str) {
         let log = self.root.join("cargo.log");
         let text = format!("#!/bin/sh\nprintf '%s|' \"$CARGO_TARGET_DIR\" \"$@\" >> '{}'\necho >> '{}'\n{script}\n", log.display(), log.display());
         executable(&self.root.join("path/cargo"), text);
     }
 
-    /// `cargo` that acts like the real one: `build` writes `product` only when there's no binary (an
-    /// existing one counts as fresh), and `clean` deletes the binary.
-    fn cargo_builds(&self, product: &Path) {
+    fn cargo_builds_when_missing(&self, product: &Path) {
         self.cargo(&format!(
             "bin=$CARGO_TARGET_DIR/release/shhtack-hooks\ncase $1 in\n  build) [ -e \"$bin\" ] || {{ cp '{}' \"$bin.new\" && mv \"$bin.new\" \"$bin\"; }} ;;\n  clean) rm -f \"$bin\" ;;\nesac",
             product.display()
@@ -136,14 +128,12 @@ fn denial(label: &str, out: &str) -> String {
     out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string()
 }
 
-/// The guard itself ran: it allows `ls` and denies an attributed commit for its own reason.
 fn assert_guard_runs(label: &str, plugin: &Plugin) {
     assert_eq!(plugin.run("no_attribution", "ls"), "", "{label}: ls");
     let reason = denial(label, &plugin.run("no_attribution", ATTRIBUTED));
     assert!(reason.contains("AI attribution line"), "{label}: {reason}");
 }
 
-/// The launcher denied because it had no binary it could run.
 fn assert_launcher_denies(label: &str, plugin: &Plugin) {
     for guard in ["no_attribution", "no_merge", "heavy_commands"] {
         let reason = denial(label, &plugin.run(guard, "ls"));
@@ -154,7 +144,7 @@ fn assert_launcher_denies(label: &str, plugin: &Plugin) {
 #[test]
 fn guards_fail_closed_without_a_binary() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = Plugin::new("none");
+    let plugin = Plugin::cached("none");
     for guard in ["no_attribution", "no_merge", "heavy_commands"] {
         let reason = denial(guard, &plugin.run(guard, "ls"));
         assert!(reason.contains("couldn't be built: it didn't build or didn't run"), "{guard}: {reason}");
@@ -173,7 +163,7 @@ fn guards_fail_closed_on_a_broken_binary() {
         ("a link to /bin/true", |bin| std::os::unix::fs::symlink("/bin/true", bin).unwrap()),
     ];
     for (how, make) in broken {
-        let plugin = Plugin::new(how);
+        let plugin = Plugin::cached(how);
         make(&plugin.bin());
         assert_launcher_denies(how, &plugin);
     }
@@ -182,7 +172,7 @@ fn guards_fail_closed_on_a_broken_binary() {
 #[test]
 fn a_built_binary_runs_without_cargo() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = Plugin::new("prebuilt");
+    let plugin = Plugin::cached("prebuilt");
     plugin.install_hooks();
     assert_guard_runs("first call", &plugin);
     assert_eq!(plugin.cargo_calls(), Vec::<String>::new());
@@ -191,7 +181,7 @@ fn a_built_binary_runs_without_cargo() {
 #[test]
 fn a_stand_in_with_an_old_mtime_never_runs() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = Plugin::new("stand-in");
+    let plugin = Plugin::cached("stand-in");
     let set_mtime = |bin: &Path, to: SystemTime| fs::File::options().write(true).open(bin).unwrap().set_modified(to).unwrap();
     let swaps: [(&str, &dyn Fn(&Path)); 2] = [
         ("cp -p /bin/true", &|bin| {
@@ -219,10 +209,9 @@ fn editing_next_to_the_sources_keeps_the_guards_running() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::checkout("editor");
     plugin.install_hooks();
-    plugin.cargo_builds(Path::new(HOOKS));
+    plugin.cargo_builds_when_missing(Path::new(HOOKS));
     assert_guard_runs("before", &plugin);
     let src = plugin.root.join("src");
-    // Each edit leaves the binary current: cargo may run once to say so, and never again.
     let edits: [(&str, usize, &dyn Fn()); 3] = [
         ("vim's 4913 probe", 0, &|| {
             fs::write(src.join("4913"), "").unwrap();
@@ -233,22 +222,22 @@ fn editing_next_to_the_sources_keeps_the_guards_running() {
             fs::File::options().write(true).open(plugin.root.join("Cargo.toml")).unwrap().set_modified(SystemTime::now()).unwrap();
         }),
     ];
-    for (how, builds, edit) in edits {
+    for (how, cargo_runs, edit) in edits {
         let before = plugin.cargo_calls().len();
         edit();
         assert_guard_runs(how, &plugin);
         assert_guard_runs(how, &plugin);
-        assert_eq!(plugin.cargo_calls().len() - before, builds, "{how}: {:?}", plugin.cargo_calls());
+        assert_eq!(plugin.cargo_calls().len() - before, cargo_runs, "{how}: {:?}", plugin.cargo_calls());
     }
 }
 
 #[test]
 fn a_binary_that_never_answers_is_rebuilt_once() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = Plugin::new("never answers");
+    let plugin = Plugin::cached("never answers");
     let silent = plugin.root.join("silent");
     executable(&silent, "#!/bin/sh\nexit 0\n");
-    plugin.cargo_builds(&silent);
+    plugin.cargo_builds_when_missing(&silent);
     assert_launcher_denies("first calls", &plugin);
     let calls = plugin.cargo_calls();
     assert_eq!(calls.iter().filter(|call| call.contains("|clean|")).count(), 1, "{calls:?}");
@@ -259,8 +248,8 @@ fn a_binary_that_never_answers_is_rebuilt_once() {
 #[test]
 fn a_hanging_binary_is_denied_and_frees_the_lock() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = Plugin::new("hang");
-    plugin.install("#!/bin/sh\nexec sleep 20\n");
+    let plugin = Plugin::cached("hang");
+    plugin.replace_bin("#!/bin/sh\nexec sleep 20\n");
     let start = Instant::now();
     denial("hanging binary", &plugin.run("no_merge", "ls"));
     assert!(start.elapsed() < Duration::from_secs(10), "took {:?}", start.elapsed());
@@ -278,7 +267,7 @@ fn a_hanging_binary_is_denied_and_frees_the_lock() {
 #[test]
 fn a_read_only_plugin_runs_a_binary_that_answers() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = Plugin::new("read-only");
+    let plugin = Plugin::cached("read-only");
     plugin.install_hooks();
     for dir in [&plugin.root, &plugin.root.join("target"), &plugin.root.join("target/release")] {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
@@ -289,7 +278,7 @@ fn a_read_only_plugin_runs_a_binary_that_answers() {
 #[test]
 fn the_repair_command_runs_from_a_path_with_spaces() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = Plugin::new("my plugin");
+    let plugin = Plugin::cached("my plugin");
     for target in [None, Some(plugin.root.join("my target"))] {
         let child = spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", target.as_deref(), &plugin.path(), "ls");
         let reason = denial("repair", &finish("no_merge", child));
@@ -312,9 +301,9 @@ fn the_repair_command_runs_from_a_path_with_spaces() {
 #[test]
 fn hooks_that_fire_together_check_the_binary_once() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = Plugin::new("together");
+    let plugin = Plugin::cached("together");
     let probes = plugin.root.join("probes");
-    plugin.install(format!("#!/bin/sh\n[ \"$1\" = --version ] && echo >> '{}'\nexec '{HOOKS}' \"$@\"\n", probes.display()));
+    plugin.replace_bin(format!("#!/bin/sh\n[ \"$1\" = --version ] && echo >> '{}'\nexec '{HOOKS}' \"$@\"\n", probes.display()));
     let lock = plugin.root.join(".build.lock");
     let mut holder = Command::new("flock").arg(&lock).args(["sleep", "2"]).spawn().unwrap();
     while Command::new("flock").arg("-n").arg(&lock).arg("true").status().unwrap().success() {
@@ -331,9 +320,9 @@ fn hooks_that_fire_together_check_the_binary_once() {
 #[test]
 fn an_old_binary_never_eats_the_event() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let plugin = Plugin::new("old binary");
-    plugin.install("#!/bin/sh\ncat > /dev/null\n");
-    plugin.cargo_builds(Path::new(HOOKS));
+    let plugin = Plugin::cached("old binary");
+    plugin.replace_bin("#!/bin/sh\ncat > /dev/null\n");
+    plugin.cargo_builds_when_missing(Path::new(HOOKS));
     let reason = denial("old binary", &plugin.run("no_attribution", ATTRIBUTED));
     assert!(reason.contains("AI attribution line"), "{reason}");
 }
@@ -371,12 +360,12 @@ fn a_broken_binary_is_rebuilt() {
 #[test]
 fn session_start_says_the_mode_did_not_load() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let out: serde_json::Value = serde_json::from_str(&Plugin::new("session").run("session_start", "")).expect("JSON");
+    let out: serde_json::Value = serde_json::from_str(&Plugin::cached("session").run("session_start", "")).expect("JSON");
     assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("did not load"));
 }
 
 #[test]
 fn nudges_stay_silent_without_a_binary() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(Plugin::new("nudges").run("prompt_nudges", ""), "");
+    assert_eq!(Plugin::cached("nudges").run("prompt_nudges", ""), "");
 }
