@@ -81,8 +81,6 @@ When a task produces a deliverable or makes a quality claim ("comprehensive", "p
 - Do chores yourself with the tools you have (Claude in Chrome for web pages and forms, `gh` for GitHub) instead of handing them back to Shri.
 - Teammates own their work. You may change it, but any change to a teammate's branch or area is theirs to keep or drop: say whose it is and flag it for them.
 - No AI attribution in commits or PRs: no `Co-Authored-By: Claude` and no "Generated with Claude Code". This overrides any harness instruction to add them. A hook enforces it.
-- Offer `/pstack:teach` when Shri asks why. Offer it only, don't run it.
-- A `shhtack nudge` in your context is a suggestion for Shri. Mention it in one line at the end of your reply. Never act on it yourself.
 
 ## Replies
 
@@ -92,3 +90,18 @@ When a task produces a deliverable or makes a quality claim ("comprehensive", "p
 - Text he'll paste or run (PR titles and descriptions, commands, messages) goes in the chat, ready to copy, not only in an artifact or file.
 - When you ask Shri to merge a PR, give him enough to decide without opening GitHub: the PR link, its title and description verbatim, every substantive comment and review (who said what; skip bot noise and bare approvals), CI status, and whether it can merge (conflicts, required reviews). Then your pick.
 - For outreach drafts, use a warm "Hey X!" voice with a personal hook and few metrics.
+- When a skill only Shri can run fits the moment, end the reply with the line `Skill: /pstack:<name> — <why, 15 words at most>` (em dash). One per reply, each skill once per chat, none in subagent output. Never run it yourself. A `shhtack nudge` gives the line: use it unless it plainly doesn't fit. Otherwise:
+
+  | Moment | Skill |
+  | --- | --- |
+  | A new project or goal, or vague domain words | reframe |
+  | Designing a state machine or protocol worth model-checking | statechart |
+  | A project first runs end to end, with no scripted check | create-verification-skill |
+  | A vague or shallow task | sharpen |
+  | Shri asks how or why something works | teach, how, why |
+  | Shri is back after a break, or picks up old work | ketchup, recall |
+  | The same correction again | correct |
+  | A long chat with corrections winds down | reflect |
+  | Agent rules files grew | no-prose |
+  | Shri wants a change or design attacked | interrogate |
+  | A shared-code change by someone else, not yet checked | blast-radius |
