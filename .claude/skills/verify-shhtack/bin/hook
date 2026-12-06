@@ -162,6 +162,11 @@ run_side() {
 
 if [ -n "$session" ]; then chat=$session data=$ev/sessions/$session; else chat=call-$k data=$call; fi
 mkdir -p "$data/cand" "$data/base"
+if [ -n "$session" ]; then
+  [ -f "$data/sides" ] || printf "%s\n" "$side" > "$data/sides"
+  [ "$(cat "$data/sides")" = "$side" ] \
+    || die "--session $session runs --side $(cat "$data/sides"), so another --side would let its sides drift apart: keep that --side, or start a new session"
+fi
 if [ -n "$corpus" ]; then
   i=0 bad=0
   while IFS= read -r line; do
