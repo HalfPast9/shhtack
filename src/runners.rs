@@ -694,6 +694,62 @@ const TMUX_TABLE: &[(&str, Option<&str>)] = &[
     ("switch-mode", None), ("unbind-key", Some("unbind")), ("unlink-window", Some("unlinkw")), ("wait-for", Some("wait")),
 ];
 
+/// Each tmux command's option template (`.args` in tmux master caebae2's cmd-*.c): a letter, `:` after one
+/// that takes a value, `::` after one whose value is optional.
+const TMUX_OPTIONS: &[(&str, &str)] = &[
+    ("attach-session", "c:dEf:rt:x"), ("bind-key", "nrN:T:"), ("break-pane", "abdPF:n:s:t:Wx:X:y:Y:"),
+    ("capture-pane", "ab:CeE:FHIJLMNpPqRS:Tt:"), ("choose-buffer", "F:f:K:kNO:rt:yZ"), ("choose-client", "F:f:hiK:kNO:rt:yZ"),
+    ("choose-tree", "F:f:GhiK:kNO:rst:wyZ"), ("clear-history", "Ht:"), ("clear-prompt-history", "T:"), ("clock-mode", "t:"),
+    ("command-prompt", "1CbeFiklI:NPp:t:T:"), ("confirm-before", "bc:p:t:y"), ("copy-mode", "dekHMqSs:t:u"),
+    ("customize-mode", "F:f:kNt:yZ"), ("delete-buffer", "b:"), ("detach-client", "aE:s:t:P"),
+    ("display-menu", "b:c:C:H:s:S:MOt:T:x:y:"), ("display-message", "aCc:d:jlINpt:F:v"), ("display-panes", "d:kNPs:t:Z"),
+    ("display-popup", "Bb:Cc:d:e:Eh:ks:S:t:T:w:x:y:"), ("find-window", "CiNrt:TZ"), ("has-session", "t:"), ("if-shell", "bFt:"),
+    ("join-pane", "bdfhvp:l:s:t:"), ("kill-pane", "af:t:"), ("kill-server", ""), ("kill-session", "aCgf:t:"),
+    ("kill-window", "af:t:"), ("last-pane", "det:Z"), ("last-window", "t:"), ("link-window", "abdks:t:"),
+    ("list-buffers", "F:f:O:r"), ("list-clients", "F:f:O:rt:"), ("list-commands", "F:h"), ("list-keys", "1aF:NO:P:rT:"),
+    ("list-panes", "aF:f:O:rst:"), ("list-sessions", "F:f:O:r"), ("list-windows", "aF:f:O:rt:"), ("load-buffer", "b:t:w"),
+    ("lock-client", "t:"), ("lock-server", ""), ("lock-session", "t:"), ("move-pane", "bdD::fhMvl:L::P:R::s:t:U::X:Y:z:"),
+    ("move-window", "abdkrs:t:"), ("new-pane", "AbB:Cc:Dde:EfF:hIkl:KLMm:Op:PR:s:S:t:T:vWx:X:y:Y:Z"),
+    ("new-session", "Ac:dDe:EF:f:n:Ps:t:x:Xy:"), ("new-window", "abc:de:EF:kn:PSt:"), ("next-layout", "t:"),
+    ("next-window", "at:"), ("paste-buffer", "db:prSs:t:"), ("pipe-pane", "IOot:"), ("previous-layout", "t:"),
+    ("previous-window", "at:"), ("refresh-client", "A:B:cC:Df:r:F:lLqRSt:U"), ("rename-session", "nt:"), ("rename-window", "nt:"),
+    ("resize-pane", "D::L::MR::Tt:U::x:y:Z"), ("resize-window", "aADLRt:Ux:y:"), ("respawn-pane", "c:e:Ekt:"),
+    ("respawn-window", "c:e:Ekt:"), ("rotate-window", "Dt:UZ"), ("run-shell", "bd:Ct:Es:c:"), ("save-buffer", "ab:"),
+    ("select-layout", "Enopt:"), ("select-pane", "DdegLlMmnP:RT:t:UZ"), ("select-window", "lnpTt:"),
+    ("send-keys", "c:FHKlMN:Rt:X"), ("send-prefix", "2t:"), ("server-access", "adglrw"), ("set-buffer", "ab:t:n:w"),
+    ("set-environment", "Fhgrt:u"), ("set-hook", "agpERTt:uB:w"), ("set-option", "aFgopqst:uUw"),
+    ("set-window-option", "aFgoqt:u"), ("show-buffer", "b:"), ("show-environment", "hgst:"), ("show-hooks", "BF:gpt:w"),
+    ("show-messages", "JTt:"), ("show-options", "AgF:Hpqst:vw"), ("show-prompt-history", "T:"), ("show-window-options", "F:gvt:"),
+    ("source-file", "t:Fnqv"), ("split-window", "bB:c:de:EfF:hIkl:m:p:PR:s:S:t:T:vWZ"), ("start-server", ""),
+    ("suspend-client", "t:"), ("swap-pane", "dDs:t:UZ"), ("swap-window", "ds:t:"), ("switch-client", "c:EFlnO:pt:rT:Z"),
+    ("switch-mode", "F:f:kO:rst:wZ"), ("unbind-key", "anqT:"), ("unlink-window", "kt:"), ("wait-for", "EF:LSUlvw:"),
+];
+
+/// Whether tmux's args_parse_flags (arguments.c) reads every option of `args` with `template`.
+fn tmux_options_known(args: &[Word], template: &str) -> bool {
+    let mut i = 0;
+    while let Some(text) = args.get(i).map(|w| w.text.as_str()) {
+        let Some(flags) = text.strip_prefix('-').filter(|f| !f.is_empty()) else { return true };
+        i += 1;
+        if flags == "-" {
+            return true;
+        }
+        for (at, c) in flags.char_indices() {
+            let Some(found) = template.find(c).filter(|_| c.is_ascii_alphanumeric()) else { return false };
+            if template[found + 1..].starts_with(':') {
+                let optional = template[found + 1..].starts_with("::");
+                let next = args.get(i).map(|w| w.text.as_bytes());
+                let option_next = next.is_some_and(|n| n.len() > 1 && n[0] == b'-' && (n[1] == b'-' || n[1].is_ascii_alphabetic()));
+                if flags[at + 1..].is_empty() && next.is_some() && !(optional && option_next) {
+                    i += 1;
+                }
+                break;
+            }
+        }
+    }
+    true
+}
+
 /// The command tmux's cmd_find (cmd.c) runs for `name`: the one it's the alias of, else the one name it
 /// starts. None for an unknown or ambiguous name, which tmux refuses.
 fn tmux_find(name: &str) -> Option<&'static str> {
@@ -744,9 +800,16 @@ fn tmux_script(words: &[Word]) -> String {
     lines.join("\n")
 }
 
+/// Rule D: a tmux command runs nothing only when its name resolves and its options are all in its
+/// template. Otherwise each of its words that isn't an option is read as a command line.
 fn tmux_command(words: &[Word]) -> Option<String> {
     let (name, args) = words.split_first()?;
-    let full = tmux_find(&name.text)?;
+    let unread = || Some(args.iter().filter(|w| !w.text.starts_with('-')).map(|w| w.text.as_str()).collect::<Vec<_>>().join("\n"));
+    let Some(full) = tmux_find(&name.text) else { return unread() };
+    let template = TMUX_OPTIONS.iter().find(|(n, _)| *n == full).map_or("", |(_, t)| *t);
+    if !tmux_options_known(args, template) {
+        return unread();
+    }
     let command = TMUX_COMMANDS.iter().find(|c| c.names[0] == full)?;
     let read = getopt(args, command);
     let operands = operands_as_words(&read, args, 0);
