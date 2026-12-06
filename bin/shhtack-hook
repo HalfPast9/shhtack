@@ -98,11 +98,21 @@ elif [ -n "${stale_but_answers:-}" ]; then
 else
   cause="it didn't build or didn't run (log: $root/build.log)"
 fi
+# Sets $quoted to $1 in single quotes, for the printed command. No subshell, which would drop a trailing newline.
 quote() {
-  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+  rest=$1 quoted=
+  while :; do
+    case $rest in
+      *\'*) quoted=$quoted${rest%%\'*}\'\\\'\'; rest=${rest#*\'} ;;
+      *) break ;;
+    esac
+  done
+  quoted="'$quoted$rest'"
 }
-fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR=$(quote "$target") }cargo"
-how="--release --manifest-path $(quote "$root/Cargo.toml")"
+quote "$target"
+fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR=$quoted }cargo"
+quote "$root/Cargo.toml"
+how="--release --manifest-path $quoted"
 why="the hook binary couldn't be built: $cause. Shri has to rebuild it in a terminal, because the guards block every agent's Bash command until it runs: $fix clean -p shhtack-hooks $how && $fix build $how"
 why=$(printf '%s' "$why" | awk '
   BEGIN { for (i = 1; i < 32; i++) esc[sprintf("%c", i)] = sprintf("\\u%04x", i); esc["\""] = "\\\""; esc["\\"] = "\\\\" }
