@@ -33,11 +33,9 @@ enum Then {
     Parallel,
     /// `find ... -exec cmd {} +`.
     Find,
-    /// tmux's command list: commands split at `;`, each read by its entry in TMUX_COMMANDS.
     Tmux,
     /// GNU screen, which reads its options its own way: `screen [-opts] [cmd [args]]`, `screen -X stuff text`.
     Screen,
-    /// `tmux send-keys`: the keys typed into a pane, which its shell reads as a command line.
     Keys,
     /// tmux's `shell-command [argument ...]`: one word is a command line a shell runs, more are a command
     /// and its arguments.
@@ -50,8 +48,7 @@ struct Runner {
     /// getopt's optstring: a letter, `:` after one that takes a value, `::` after one whose value is
     /// only ever in the same word.
     short: &'static str,
-    /// Long options: `name=` takes a value (`name==` two, as bwrap's `--bind src dest`), `name?` only after
-    /// `=`, `name` none. With no short options, `-name` is a long option too (gdb's getopt_long_only).
+    /// Long options: `name=` takes a value, `name?` only after `=`, `name` none.
     long: &'static [&'static str],
     /// GNU getopt's default: options may come after operands (`su bob -c cmd`).
     permute: bool,
@@ -524,7 +521,6 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
             return (runners, Runs::Unnamed(words.to_vec()));
         }
         let name = file_name(&first.text);
-        // `perf record cmd`: a runner named with its subcommand.
         let sub = words.get(1).map(|w| w.text.as_str());
         let named = |n: &&str| n.split_once(' ').map_or(*n == name, |(program, command)| program == name && Some(command) == sub);
         let Some(runner) = RUNNERS.iter().find(|r| r.names.iter().any(named)) else {
@@ -676,7 +672,6 @@ const fn tmux_shell_command(names: &'static [&'static str], short: &'static str,
     Runner { names, short, long: &[], permute: false, operands: 0, script: &[], nothing, then: Then::ShellCommand }
 }
 
-/// What a tmux command list runs, as a script: each command's lines.
 fn tmux_script(words: &[Word]) -> String {
     let mut lines = Vec::new();
     let mut command = Vec::new();
@@ -756,9 +751,7 @@ fn typed(key: &str, literal: bool, hex: bool) -> String {
     }
 }
 
-/// How GNU screen 4.9.1 reads `args` (screen.c's own option loop): whether -X sends a command to a
-/// running session (`stuff` types its text into a window), and where that command, or the program a new
-/// session runs, starts. None when screen only lists sessions or prints its version.
+/// GNU screen 4.9.1's own option loop (screen.c).
 fn screen(args: &[Word]) -> Option<(bool, usize)> {
     let mut i = 0;
     let mut command = false;
@@ -819,8 +812,6 @@ fn operands_as_words<'a>(read: &Getopt<'_>, args: &'a [Word], leading: usize) ->
 /// A runner's options as getopt reads them: `-c`, `--command` (long names in full), with their values.
 struct Getopt<'a> {
     options: Vec<(String, Option<String>)>,
-    /// Borrowed unless options may follow operands: a runner chain (`env env ... make`) peels in
-    /// linear time.
     operands: Cow<'a, [Word]>,
     /// Where the first operand is in the arguments: with permuting, options may follow it.
     first_operand: usize,
@@ -828,7 +819,6 @@ struct Getopt<'a> {
 
 enum Takes {
     Nothing,
-    /// Values in the words after it, or one in the same word.
     Values(usize),
     /// A value only in the same word: `-l5`, `--eof=x`.
     AttachedValue,

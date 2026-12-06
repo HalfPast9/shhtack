@@ -71,12 +71,9 @@ fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
             continue;
         }
         let words = &program.words;
-        // Words as bash runs them, with the variables the walk knows put in: `s=build; cargo $s`.
         let name = file_name(words[0].expanded());
         let line: Vec<&str> = std::iter::once(name).chain(words[1..].iter().map(shell::Word::expanded)).collect();
         let line = line.join(" ");
-        // A quoted argument is text (a message, a pattern): ANYWHERE looks for `uv run ... pytest` in
-        // the words bash splits, as main's reading numbered quoted strings out.
         let unquoted: Vec<&str> =
             std::iter::once(name).chain(words[1..].iter().map(|w| if w.has_quotes { "''" } else { w.expanded() })).collect();
         if prints_help(words, regex(&LIGHT_RE, LIGHT)) {
@@ -89,8 +86,6 @@ fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
     Ok(None)
 }
 
-/// Whether the program only prints its version or help: `--version` or `--help`, or `-h` last, as an
-/// unquoted word of its own before any `--`. In quotes or after `--` they're another program's.
 fn prints_help(words: &[shell::Word], light: &Regex) -> bool {
     let args = &words[1..];
     let own = &args[..args.iter().position(|w| !w.has_quotes && w.expanded() == "--").unwrap_or(args.len())];
