@@ -251,3 +251,14 @@ fn waits_out_the_gap_while_a_job_still_runs() {
         "admitted inside the 10 s gap while the slice was busy"
     );
 }
+
+#[test]
+fn leaves_nothing_behind_in_the_temp_dir() {
+    let Some(t) = Admission::setup("tidy") else { return };
+    let root = t.root.clone();
+    drop(t);
+    assert!(!root.exists(), "{} left behind", root.display());
+    let proc = std::env::temp_dir().join(format!("shhtack-run-{}-proc", std::process::id()));
+    assert!(!proc.exists(), "{} left behind", proc.display());
+    assert!(std::env::var_os("SHHTACK_PROC_ROOT").is_none(), "the fake /proc is set for the whole test process");
+}
