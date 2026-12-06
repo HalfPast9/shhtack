@@ -34,6 +34,10 @@ const RUNNERS: &[Runner] = &[
         operands: 0,
     },
     Runner { names: &["command"], short_with_value: "", long_with_value: &[], operands: 0 },
+    // `taskset 0x3 make`, `taskset -c 0-3 make`: the CPU mask or list is the operand.
+    Runner { names: &["taskset"], short_with_value: "", long_with_value: &[], operands: 1 },
+    // `flock /tmp/lock make`, and `flock /tmp/lock -c 'make'` (read in `peel`).
+    Runner { names: &["flock"], short_with_value: "wE", long_with_value: &["timeout", "conflict-exit-code"], operands: 1 },
     Runner { names: &["shhtack-run"], short_with_value: "", long_with_value: &[], operands: 0 },
 ];
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
@@ -46,6 +50,8 @@ pub enum Runs {
     Script(String),
     /// A script this shell reads, so what it sets stays set: `eval '...'`.
     Eval(String),
+    /// Commands it runs, each with runners of its own to peel: `find . -exec sh -c '...' {} +`.
+    Commands(Vec<Vec<Word>>),
     /// Nothing known: `command -v make`, or a variable that may be empty.
     Unknown,
 }
@@ -72,12 +78,22 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
             }
         }
         let name = file_name(&first.text);
+        if let Some(runs) = runs_a_script(name, &words[1..]) {
+            runners.push(name.to_string());
+            return (runners, runs);
+        }
         if let Some(runner) = RUNNERS.iter().find(|r| r.names.contains(&name)) {
             if name == "command" && words[1..].iter().take_while(|w| w.text.starts_with('-')).any(|w| w.text.contains(['v', 'V'])) {
                 return (runners, Runs::Unknown);
             }
+            if name == "taskset" && words[1..].iter().take_while(|w| w.text.starts_with('-')).any(|w| w.text == "--pid" || (!w.text.starts_with("--") && w.text.contains('p'))) {
+                return (runners, Runs::Unknown);
+            }
             runners.push(name.to_string());
             let mut rest = after_options(&words[1..], runner);
+            if name == "flock" && rest.first().is_some_and(|w| w.text == "-c" || w.text == "--command") {
+                return (runners, rest.get(1).map_or(Runs::Unknown, |w| Runs::Script(w.text.clone())));
+            }
             if name == "env" {
                 while rest.first().is_some_and(|w| w.lone_var.is_none() && is_assignment(&w.text)) {
                     rest = &rest[1..];
@@ -109,6 +125,70 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
             }
         }
         return (runners, Runs::Program(words.to_vec()));
+    }
+}
+
+/// The programs that hand their arguments to a shell, or run several commands: `watch 'make'`,
+/// `script -c 'make'`, `nix-shell --run 'make'`, `env -S 'make -j8'`, `parallel 'make' ::: a`,
+/// `find . -exec make {} +`, `flock -c 'make' /tmp/lock`.
+fn runs_a_script(name: &str, args: &[Word]) -> Option<Runs> {
+    let text = |words: &[Word]| words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+    match name {
+        // watch runs `sh -c` on its arguments joined.
+        "watch" => {
+            let runner = Runner { names: &[], short_with_value: "nq", long_with_value: &["interval", "equexit"], operands: 0 };
+            Some(Runs::Script(text(after_options(args, &runner))))
+        }
+        "parallel" => {
+            let runner = Runner {
+                names: &[],
+                short_with_value: "adEIjPLnNsCSJ",
+                long_with_value: &[
+                    "arg-file", "arg-file-sep", "arg-sep", "basefile", "bf", "bin", "block", "block-size", "block-timeout", "bt",
+                    "colsep", "delay", "delimiter", "env", "filter", "group-by", "halt-on-error", "halt", "header", "jobs",
+                    "max-procs", "jl", "joblog", "limit", "load", "max-args", "max-replace-args", "max-chars", "memfree",
+                    "memsuspend", "nice", "profile", "results", "res", "retries", "return", "sshlogin", "workdir", "wd",
+                ],
+                operands: 0,
+            };
+            let command = after_options(args, &runner);
+            let end = command.iter().position(|w| w.text.starts_with(":::")).unwrap_or(command.len());
+            Some(Runs::Script(text(&command[..end])))
+        }
+        "find" => {
+            let mut commands = Vec::new();
+            let mut rest = args;
+            while let Some(at) = rest.iter().position(|w| matches!(w.text.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")) {
+                rest = &rest[at + 1..];
+                let end = rest.iter().position(|w| w.text == ";" || w.text == "+").unwrap_or(rest.len());
+                commands.push(rest[..end].to_vec());
+                rest = &rest[end..];
+            }
+            Some(Runs::Commands(commands))
+        }
+        "script" | "nix-shell" | "flock" => {
+            let flags: &[&str] = match name {
+                "script" => &["-c", "--command"],
+                "nix-shell" => &["--run", "--command"],
+                _ => &["-c", "--command"],
+            };
+            // flock's own options come before its lock file; what follows the file is the command's.
+            let options = if name == "flock" { args.iter().take_while(|w| w.text.starts_with('-')).count() } else { args.len() };
+            let at = args[..options]
+                .iter()
+                .position(|w| flags.contains(&w.text.as_str()) || (name == "script" && w.text.starts_with('-') && !w.text.starts_with("--") && w.text.ends_with('c')))?;
+            Some(args.get(at + 1).map_or(Runs::Unknown, |w| Runs::Script(w.text.clone())))
+        }
+        "env" => {
+            let at = args.iter().take_while(|w| w.text.starts_with('-')).position(|w| w.text.starts_with("-S") || w.text.starts_with("--split-string"))?;
+            let option = args[at].text.as_str();
+            let (split, rest) = match option.strip_prefix("--split-string=").or_else(|| option.strip_prefix("-S").filter(|s| !s.is_empty())) {
+                Some(value) => (value.to_string(), &args[at + 1..]),
+                None => (args.get(at + 1).map_or(String::new(), |w| w.text.clone()), args.get(at + 2..).unwrap_or_default()),
+            };
+            Some(Runs::Script(format!("{split} {}", text(rest))))
+        }
+        _ => None,
     }
 }
 

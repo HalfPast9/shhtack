@@ -435,6 +435,12 @@ impl Walk {
                 return Ok(None);
             }
             Runs::Unknown => return Ok(None),
+            Runs::Commands(commands) => {
+                let outer = std::mem::replace(&mut self.runners, runners);
+                let walked = commands.iter().try_for_each(|words| self.run(words, state, None).map(drop));
+                self.runners = outer;
+                return walked.map(|()| None);
+            }
             Runs::Script(text) => (text, false),
             Runs::Eval(text) => (text, true),
         };
