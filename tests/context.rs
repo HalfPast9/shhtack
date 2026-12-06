@@ -279,6 +279,7 @@ fn machine_markers_inside_typed_text_are_typed() {
         ("why does the <bash-input> tag look like this", "why"),
         ("how does the <command-name> tag work", "how"),
         ("the summary says this session is being continued from a previous conversation. how does the planner work", "how"),
+        ("this session is being continued from a previous conversation, so how does the planner work", "how"),
         ("`<local-command-stdout>` shows up, how does it work", "how"),
     ]
     .iter()
