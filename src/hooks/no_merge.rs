@@ -282,9 +282,14 @@ fn config_env() -> &'static Regex {
     re(&R, || r"\bGIT_CONFIG(?:_COUNT|_PARAMETERS|_GLOBAL|_SYSTEM)?\b|\bXDG_CONFIG_HOME\b|\bHOME=".into())
 }
 
-/// Whether a push reads config `key`: where it pushes, and what it pushes with no refspec.
-fn push_reads(key: &str) -> bool {
+/// Whether a push reads config `key`, set to `value` when known: where it pushes, and what it pushes with
+/// no refspec. `push.default` of current, simple or nothing pushes HEAD to its own name, which the
+/// on-main check reads.
+fn push_reads(key: &str, value: Option<&str>) -> bool {
     let key = key.to_ascii_lowercase();
+    if key == "push.default" && value.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "current" | "simple" | "nothing")) {
+        return false;
+    }
     let (section, rest) = key.split_once('.').unwrap_or((&key, ""));
     let name = rest.rsplit('.').next().unwrap_or_default();
     runners::unresolved(&key)
@@ -297,18 +302,18 @@ fn push_reads(key: &str) -> bool {
         }
 }
 
-fn defines_alias(key: &str) -> bool {
+fn defines_alias(key: &str, _: Option<&str>) -> bool {
     runners::unresolved(key) || key.to_ascii_lowercase().starts_with("alias.")
 }
 
-/// Whether `git config <args>` may set a key `wanted` picks.
-fn config_sets(args: &[String], wanted: fn(&str) -> bool) -> bool {
+/// Whether `git config <args>` may set a key `wanted` picks, given the key and the word after it.
+fn config_sets(args: &[String], wanted: fn(&str, Option<&str>) -> bool) -> bool {
     const READS: &[&str] =
         &["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "-l", "--list", "--unset", "--unset-all", "get", "list", "unset"];
     if args.iter().any(|a| matches!(a.as_str(), "-e" | "--edit" | "edit")) {
         return true;
     }
-    !args.iter().any(|a| READS.contains(&a.as_str())) && args.iter().any(|a| wanted(a.split_once('=').map_or(a, |(k, _)| k)))
+    !args.iter().any(|a| READS.contains(&a.as_str())) && (0..args.len()).any(|i| wanted(&args[i], args.get(i + 1).map(String::as_str)))
 }
 
 /// Whether git subcommand `command` may leave HEAD on main or on a branch the walk can't know.
@@ -479,7 +484,7 @@ fn git_at(
 
 /// Whether `git push <args>`, run in `repo` with `-c` `settings`, may update main.
 fn push_to_main(repo: &Repo, settings: &[String], args: &[String], changes: &Changes) -> bool {
-    if changes.push_config || settings.iter().any(|s| push_reads(s.split_once('=').map_or(s, |(k, _)| k))) {
+    if changes.push_config || settings.iter().any(|s| s.split_once('=').map_or(push_reads(s, None), |(k, v)| push_reads(k, Some(v)))) {
         return true;
     }
     let mut operands: Vec<&String> = Vec::new();
@@ -1398,11 +1403,15 @@ mod tests {
             "git config push.autoSetupRemote true && git push",
             "git push origin {feat/x,feat/y}",
             "GIT_CONFIG_NOSYSTEM=1 git push",
+            "git -c push.default=current push",
+            "git config --global push.default simple && git push",
             "git push origin @",
         ] {
             check(&fx, command, "feat/x", None, None);
         }
         check(&fx, "git push origin @", "main", None, DENY);
+        check(&fx, "git -c push.default=current push", "main", None, DENY);
+        check(&fx, "git -c push.default=upstream push", "feat/x", None, DENY);
     }
 
     #[test]
