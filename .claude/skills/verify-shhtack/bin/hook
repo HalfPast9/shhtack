@@ -267,7 +267,6 @@ run_side() {
   read -r secs kb < <(tail -1 "$dir/$tag.time" 2>/dev/null) || true
   local s read mark
   s=$(summary "$dir/$tag.out" "$rc")
-  # Whatever the hook printed, say whether it got an event at all: the probe reads it as the side's main.rs does.
   if [ -x "$SCRATCH/probe-$tag" ]; then
     read=$("$SCRATCH/probe-$tag" < "$event" 2>&1) || read="the probe failed: $read"
   else

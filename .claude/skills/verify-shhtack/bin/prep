@@ -39,8 +39,6 @@ else
     || die "build failed: $RUN/evidence/build.log"
 fi
 
-# The event probe reads an event as the side's src/main.rs does, so hook can say when the hook got no event.
-# It is built from a scratch copy of the side's crate (its Cargo.lock pins serde_json), never in the side itself.
 READS_EVENTS='    let _ = std::io::stdin().read_to_string(&mut raw);
     let event: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);'
 build_probe() {
