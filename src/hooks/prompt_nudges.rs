@@ -208,8 +208,10 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
 /// gives: a leading `^\d+[smhd]$` token, else a trailing `every <N><unit>` clause, else the whole input.
 fn loop_prompt(args: &str) -> &str {
     static TRAILING_EVERY: OnceLock<Regex> = OnceLock::new();
-    let every = TRAILING_EVERY
-        .get_or_init(|| Regex::new(r"\s+every\s+\d+(?:[smhd]|\s+(?:second|minute|hour|day)s?)\s*\z").expect("valid regex"));
+    let every = TRAILING_EVERY.get_or_init(|| {
+        let units = "s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?";
+        Regex::new(&format!(r"\s+every\s+\d+\s*(?:{units})\s*\z")).expect("valid regex")
+    });
     let args = args.trim();
     let is_interval = |token: &str| {
         token.strip_suffix(['s', 'm', 'h', 'd']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
