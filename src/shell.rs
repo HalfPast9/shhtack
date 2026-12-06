@@ -275,6 +275,9 @@ struct Walk {
     arithmetic_seen: Option<Vec<String>>,
     /// Reading the commands of a `$(...)`, backquotes or `<(...)`.
     in_substitution: bool,
+    /// A nameref or a case attribute was declared: from here an assignment may set another variable, or
+    /// other text, so the walk knows none.
+    namerefs: bool,
 }
 
 impl Default for Walk {
@@ -296,6 +299,7 @@ impl Default for Walk {
             parsing: Arc::default(),
             arithmetic_seen: None,
             in_substitution: false,
+            namerefs: false,
         }
     }
 }
@@ -643,7 +647,10 @@ impl Walk {
         }
     }
 
-    fn simple(&mut self, s: &ast::SimpleCommand, state: State, piped: Option<String>) -> Result<State, String> {
+    fn simple(&mut self, s: &ast::SimpleCommand, mut state: State, piped: Option<String>) -> Result<State, String> {
+        if self.namerefs {
+            state.vars = Arc::default();
+        }
         let mut words = Vec::new();
         let mut stdin = piped;
         // `NAME=value` before a command name sets it for that command only; alone, or after `export` and
@@ -663,10 +670,11 @@ impl Walk {
             true => Vec::new(),
             false => prefix_assigned.iter().map(|(name, value)| (name.clone(), value.clone().unwrap_or_else(|| SUBSTITUTION_OUTPUT.into()))).collect(),
         };
-        let assigned = match words.first().filter(|w| w.lone_var.is_none()).map(|w| w.text.as_str()) {
+        let declares = builtin_words(&words).first().is_some_and(|w| w.lone_var.is_none() && DECLARATIONS.contains(&w.text.as_str()));
+        let assigned = match words.first().filter(|w| w.lone_var.is_none()) {
             None => prefix_assigned,
-            Some("export" | "declare" | "typeset" | "local" | "readonly") => assigned,
-            _ => Vec::new(),
+            Some(_) if declares => assigned,
+            Some(_) => Vec::new(),
         };
         if let Some(moved) = cd(&words, &after) {
             self.set_cwds(&mut after, moved)?;
@@ -688,11 +696,18 @@ impl Walk {
                 };
             }
         }
-        if unknown.iter().any(|name| after.vars.contains_key(*name) || after.vars.contains_key(&format!("{name}[@]"))) {
-            let vars = self.vars_mut(&mut after)?;
-            for name in unknown {
-                vars.remove(name);
-                vars.remove(&format!("{name}[@]"));
+        match unknown {
+            Unknowable::Names(names) if names.iter().any(|name| after.vars.contains_key(*name) || after.vars.contains_key(&format!("{name}[@]"))) => {
+                let vars = self.vars_mut(&mut after)?;
+                for name in names {
+                    vars.remove(name);
+                    vars.remove(&format!("{name}[@]"));
+                }
+            }
+            Unknowable::Names(_) => {}
+            Unknowable::Any { nameref } => {
+                self.namerefs |= nameref;
+                after.vars = Arc::default();
             }
         }
         let outer = std::mem::replace(&mut self.command_env, command_env);
@@ -703,6 +718,11 @@ impl Walk {
 
     fn run(&mut self, words: &[Word], state: &State, stdin: Option<&str>) -> Result<Option<State>, String> {
         self.on_time()?;
+        // `shopt -s lastpipe`, `bash -O lastpipe`, or an option the walk can't name (`shopt -s $o`).
+        let sets_options = words.iter().any(|w| w.text == "shopt" || (w.text.starts_with(['-', '+']) && w.text.ends_with('O')));
+        if words.iter().any(|w| w.text.contains("lastpipe") || (sets_options && runners::unresolved(&w.text))) {
+            self.lastpipe = true;
+        }
         let alias = words.first().filter(|w| !w.has_quotes && w.lone_var.is_none()).and_then(|w| self.aliases.get(&w.text));
         let array = words.first().and_then(|w| {
             let name = w.text.strip_prefix("${")?.strip_suffix("[@]}").or_else(|| w.text.strip_prefix("${")?.strip_suffix("[*]}"))?;
@@ -745,9 +765,6 @@ impl Walk {
     }
 
     fn keep(&mut self, words: Vec<Word>, state: &State, stdin: Option<&str>) -> Result<(), String> {
-        if words[0].text == "shopt" && words.iter().any(|w| w.text == "lastpipe") {
-            self.lastpipe = true;
-        }
         if words[0].text == "alias" {
             for (name, text) in words[1..].iter().filter_map(|w| w.text.split_once('=')) {
                 self.charge(name.len() + text.len())?;
@@ -1038,20 +1055,53 @@ fn echoed(words: &[Word]) -> Option<String> {
     (!runners::unresolved(&printed) && !printed.contains(SUBSTITUTION_OUTPUT)).then_some(printed)
 }
 
-/// The variables a simple command sets to text the walk can't know: `read x`, `printf -v x ...`, and a
-/// nameref (`declare -n x=y`), whose expansion follows another variable.
-fn set_unknowably(words: &[Word]) -> Vec<&str> {
-    let Some(name) = words.first().filter(|w| w.lone_var.is_none()) else { return Vec::new() };
-    let args = || words[1..].iter().map(|w| w.text.as_str());
-    let names = || args().filter(|a| !a.starts_with('-')).map(|a| a.split('=').next().unwrap_or(a));
-    match name.text.as_str() {
-        "unset" | "read" | "mapfile" | "readarray" => args().collect(),
-        "printf" => {
-            let options = args().take_while(|a| a.starts_with('-') && *a != "--");
-            options.zip(args().skip(1).map(Some).chain([None])).filter_map(|(a, next)| a.strip_prefix("-v").map(|v| if v.is_empty() { next } else { Some(v) })).flatten().collect()
+/// The builtins whose `NAME=value` arguments set shell variables.
+const DECLARATIONS: [&str; 5] = ["export", "declare", "typeset", "local", "readonly"];
+
+/// What runs in this shell once `builtin` and `command` in front of it are peeled off: nothing for
+/// `command -v` and `-V`.
+fn builtin_words(words: &[Word]) -> &[Word] {
+    let mut rest = words;
+    while let Some(first) = rest.first().filter(|w| w.lone_var.is_none() && matches!(w.text.as_str(), "builtin" | "command")) {
+        rest = &rest[1..];
+        while let Some(option) = rest.first().filter(|w| first.text == "command" && w.text.len() > 1 && w.text.starts_with('-')) {
+            rest = &rest[1..];
+            if option.text == "--" {
+                break;
+            }
+            if option.text.contains(['v', 'V']) {
+                return &[];
+            }
         }
-        "declare" | "typeset" | "local" if args().take_while(|a| a.starts_with('-')).any(|a| a.contains('n')) => names().collect(),
+    }
+    rest
+}
+
+/// Variables a simple command sets to text the walk can't know.
+enum Unknowable<'a> {
+    /// These: `read x`, `printf -v x ...`, `unset x`.
+    Names(Vec<&'a str>),
+    /// Any variable: one named through a variable (`printf -v "$n"`, `export "$n=x"`), or with `nameref`,
+    /// any assignment from now on: through a nameref (`declare -n r=x; r=y` sets x), or to a variable
+    /// whose case attribute changes the text (`declare -l c; c=CARGO` sets `cargo`).
+    Any { nameref: bool },
+}
+
+fn set_unknowably(words: &[Word]) -> Unknowable<'_> {
+    let words = builtin_words(words);
+    let Some(name) = words.first().filter(|w| w.lone_var.is_none()) else { return Unknowable::Names(Vec::new()) };
+    let args = || words[1..].iter().map(|w| w.text.as_str());
+    let options = || args().take_while(|a| a.starts_with('-') && *a != "--");
+    let names: Vec<&str> = match name.text.as_str() {
+        "unset" | "read" | "mapfile" | "readarray" => args().collect(),
+        "printf" => options().zip(args().skip(1).map(Some).chain([None])).filter_map(|(a, next)| a.strip_prefix("-v").map(|v| if v.is_empty() { next } else { Some(v) })).flatten().collect(),
+        "declare" | "typeset" | "local" if options().any(|a| a.contains(['n', 'l', 'u', 'c'])) => return Unknowable::Any { nameref: true },
+        n if DECLARATIONS.contains(&n) => args().filter(|a| !a.starts_with('-')).map(|a| a.split('=').next().unwrap_or(a)).filter(|n| runners::unresolved(n)).collect(),
         _ => Vec::new(),
+    };
+    match names.iter().any(|n| runners::unresolved(n)) {
+        true => Unknowable::Any { nameref: false },
+        false => Unknowable::Names(names),
     }
 }
 
@@ -1070,8 +1120,7 @@ fn quoted(text: &str) -> String {
 /// the command or else in the environment bash inherits with the hook, a relative target may be under
 /// any of its entries.
 fn cd(words: &[Word], state: &State) -> Option<Cwds> {
-    let start = words.iter().position(|w| w.lone_var.is_some() || !matches!(w.text.as_str(), "builtin" | "command"))?;
-    let (name, args) = (words.get(start)?, &words[start + 1..]);
+    let (name, args) = builtin_words(words).split_first()?;
     if name.lone_var.is_some() || !matches!(name.text.as_str(), "cd" | "pushd" | "popd") {
         return None;
     }
