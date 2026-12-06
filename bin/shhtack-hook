@@ -4,14 +4,8 @@
 #
 #   shhtack-hook <hook>     hook event JSON on stdin, hook output on stdout
 #
-# The build runs under the resource cap (bin/shhtack-run) and a lock, so hooks that fire together wait
-# for one build. The binary is trusted only after it answers --version, and only until it changes: a
-# marker beside it keeps the binary's mtime from then, and cargo never makes the binary a link. If no
-# binary answers, the guards deny (fail closed) and the others say so.
-#
 # A plugin installed from a marketplace copy never changes (an update is a new directory), so a checked
-# binary is current and the hot path is a few tests and an exec. A git checkout can be the live plugin (a
-# "directory" marketplace runs hooks in place), so there the binary is rebuilt when any source is newer.
+# binary is current. A git checkout (a --plugin-dir run, or the tests) rebuilds when any source is newer.
 set -u
 case "$0" in
   /*/bin/shhtack-hook) root=${0%/bin/shhtack-hook} ;;   # no subshells on the hot path

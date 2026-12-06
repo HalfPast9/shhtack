@@ -10,7 +10,6 @@ use std::panic;
 
 fn main() {
     let name = std::env::args().nth(1).unwrap_or_default();
-    // bin/shhtack-hook runs a binary only after it has answered this.
     if name == "--version" {
         println!("shhtack-hooks {}", env!("CARGO_PKG_VERSION"));
         return;
