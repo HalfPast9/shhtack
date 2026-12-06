@@ -262,3 +262,13 @@ fn a_first_admission_prints_nothing_about_the_missing_admit_last() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.is_empty(), "stderr: {stderr}");
 }
+
+#[test]
+fn an_admission_time_in_the_future_does_not_hold_the_next_one() {
+    // A clock stepped back leaves admit.last ahead of now: the gap would last until the clock caught up.
+    let Some(t) = Admission::setup("future") else { return };
+    t.procs(&format!("{}\n", std::process::id()));
+    t.admitted(&format!("{}\n", now() + 100));
+    let status = t.start().exits_within(Duration::from_secs(8));
+    assert!(status.success(), "exited {status}");
+}
