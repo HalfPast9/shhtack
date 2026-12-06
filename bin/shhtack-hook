@@ -1,6 +1,6 @@
 #!/bin/sh
-# Run one of shhtack's hooks from the Rust binary, building it first when it's missing or older than
-# its sources (once per plugin version: Claude Code installs a plugin as plain files, with no build step).
+# Run one of shhtack's hooks from the Rust binary, building it first when it's missing or broken
+# (once per plugin version: Claude Code installs a plugin as plain files, with no build step).
 #
 #   shhtack-hook <hook>     hook event JSON on stdin, hook output on stdout
 #
@@ -52,7 +52,7 @@ refresh() {
   check && return 0
   [ "$bin" -ef "$bin.failed" ] && return 1
   # A binary broken in place (emptied, truncated) breaks cargo's hard-linked copy in deps/ too, and
-  # cargo still counts the build fresh and writes nothing: then clean the package and build again.
+  # cargo still counts the build fresh and writes nothing.
   build clean -p shhtack-hooks && build build && check && return 0
   ln -f "$bin" "$bin.failed"
   return 1
