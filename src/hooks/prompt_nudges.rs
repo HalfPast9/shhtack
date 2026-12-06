@@ -219,6 +219,8 @@ pub fn run(event: &Value) -> Option<Value> {
     let base = data_dir();
     let state_path = base.join("sessions.json");
     let log = base.join("corrections.jsonl");
+    // Chats submitting at once each run this hook: one at a time, or the last write drops the others'.
+    let _state_lock = lock(&base.join("state.lock"));
     let mut sessions: Vec<(String, Json)> = match load_json(&state_path) {
         Some(Json::Obj(stored)) => stored
             .into_iter()
@@ -421,8 +423,15 @@ fn load_json(path: &Path) -> Option<Json> {
     Json::parse(&read_text(path).ok()?.ok()?)
 }
 
+/// An exclusive flock on `path`, held until the returned file is dropped.
+fn lock(path: &Path) -> fs::File {
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).expect("open state lock");
+    file.lock().expect("lock state");
+    file
+}
+
 fn write_json(path: &Path, value: &Json) {
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, value.dumps()).expect("write state");
     fs::rename(&tmp, path).expect("replace state");
 }

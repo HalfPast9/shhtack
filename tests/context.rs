@@ -306,6 +306,42 @@ fn bad_stored_records_are_skipped() {
     assert_eq!(fs::read_to_string(&state).unwrap(), r#"{"a": {"last": 1000200, "prompts": 1, "nudged": []}}"#);
 }
 
+/// Starts one hook run per chat, then releases every stdin at once so the runs overlap.
+fn burst(t: &Nudges, chats: usize, prompt: &str, now: i64) -> Vec<String> {
+    let (children, stdins): (Vec<_>, Vec<_>) = (0..chats)
+        .map(|i| {
+            let mut child = Command::new(BIN)
+                .arg("prompt_nudges")
+                .env("CLAUDE_PLUGIN_ROOT", ROOT)
+                .env("CLAUDE_PLUGIN_DATA", &t.tmp.0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let event = json!({"session_id": format!("c{i}"), "prompt": prompt, "cwd": t.repo.to_str().unwrap(), "now": now});
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(event.to_string().as_bytes()).unwrap();
+            (child, stdin)
+        })
+        .unzip();
+    drop(stdins);
+    children.into_iter().map(|c| String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap()).collect()
+}
+
+#[test]
+fn concurrent_chats_keep_every_session() {
+    for chats in [10, 24] {
+        let t = Nudges::new();
+        burst(&t, chats, "look at the planner", 1_000_000);
+        let state: Value = serde_json::from_str(&fs::read_to_string(t.tmp.0.join("sessions.json")).unwrap()).unwrap();
+        assert_eq!(state.as_object().unwrap().len(), chats, "{state}");
+        let first = burst(&t, chats, "how does the planner work", 1_000_010);
+        assert_eq!(first.iter().filter(|o| o.contains("/pstack:how")).count(), chats);
+        let again = burst(&t, chats, "how does the estimator work", 1_000_020);
+        assert_eq!(again.iter().filter(|o| !o.is_empty()).count(), 0, "a chat got /pstack:how twice");
+    }
+}
+
 fn skill_line(nudge: &str) -> &str {
     let line = &nudge[nudge.find("Skill: ").expect("nudge has a Skill: line")..];
     assert_eq!(nudge.matches("Skill: ").count(), 1, "{nudge}");

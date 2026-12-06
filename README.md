@@ -17,7 +17,7 @@ Needs pstack first:
 /plugin install shhtack@shhtack
 ```
 
-The hooks are one Rust binary. Install [Rust](https://rustup.rs) (cargo) first: the first hook after an install or update builds it under the resource cap (about 10 seconds on a recent laptop), and later ones run it directly. If it can't be built, the guards block Bash commands and say why, rather than letting them through unchecked.
+The hooks are one Rust binary. Install [Rust](https://rustup.rs) 1.89 or newer (cargo) first: the first hook after an install or update builds it under the resource cap (about 10 seconds on a recent laptop), and later ones run it directly. If it can't be built, the guards block Bash commands and say why, rather than letting them through unchecked.
 
 ## What runs
 
