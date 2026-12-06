@@ -190,17 +190,6 @@ now_needs_usable_unix_seconds() {
     && shook prompt_nudges --side cand --now 999999999999 "$cases/hello" | grep -q " now=999999999999'$" \
     && shook prompt_nudges --side cand --now 1.5 "$cases/hello" | grep -q " now=1.5'$"
 }
-unreadable_events_read_noevent() {
-  local f
-  printf 'not json\n' > "$cases/not-json"
-  printf '[{"prompt": "catch me up"}]\n' > "$cases/array"
-  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up", "x": NaN}\n' > "$cases/nan"
-  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up", "x": 1e999}\n' > "$cases/huge"
-  for f in not-json array nan huge; do
-    [ "$("$bin/hook" prompt_nudges --event "$cases/$f" | cut -d' ' -f3 | paste -sd' ')" = "NOEVENT NOEVENT" ] \
-      || { echo "  $f"; return 1; }
-  done
-}
 helper_refuses() {
   local want=$1 helper=$2 err
   shift 2
@@ -248,34 +237,15 @@ a_failed_first_call_leaves_the_session_open() {
     && helper_refuses "no case files" hook prompt_nudges --session first-fails --side base \
     && [ "$(shook prompt_nudges --session first-fails --side cand "$cases/hello" | cut -d' ' -f2)" = cand ]
 }
-nested() {
-  python3 -I -c 'import sys; d = int(sys.argv[1]) - 1
-print("{\"hook_event_name\": \"UserPromptSubmit\", \"prompt\": \"catch me up\", \"x\": " + "[" * d + sys.argv[2] + "]" * d + "}")' "$@"
-}
-noevent_matches_serde_jsons_depth_limit() {
-  local out
-  nested 127 '' > "$cases/depth-127"
-  nested 127 '"leaf"' > "$cases/depth-127-leaf"
-  nested 128 '"leaf"' > "$cases/depth-128"
-  nested 100000 '' > "$cases/depth-100000"
-  [ "$("$bin/hook" prompt_nudges --event "$cases/depth-127" "$cases/depth-127-leaf" | cut -d' ' -f3 | paste -sd' ')" \
-    = "CONTEXT CONTEXT CONTEXT CONTEXT" ] || return 1
-  [ "$("$bin/hook" prompt_nudges --event "$cases/depth-128" | cut -d' ' -f3 | paste -sd' ')" = "NOEVENT NOEVENT" ] || return 1
-  out=$("$bin/hook" prompt_nudges --event "$cases/depth-100000" 2>&1)
-  [ "$(cut -d' ' -f3 <<< "$out" | paste -sd' ')" = "NOEVENT NOEVENT" ]
-}
 said_only_where_a_transcript_is_read() {
   local h
   for h in heavy_commands no_attribution session_start subagent_start after_search; do
     refuses "--said" "$h" --said hi "$cases/hello" || { echo "  $h took --said"; return 1; }
   done
 }
-bytes_that_are_not_utf8() {
-  local out err
-  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up \377"}\n' > "$cases/not-utf8.json"
+case_files_that_are_not_utf8_refused() {
+  local err
   printf 'catch me up \377\n' > "$cases/not-utf8"
-  out=$("$bin/hook" prompt_nudges --event "$cases/not-utf8.json" 2> "$tmp/utf8.err") || { echo "  --event failed"; return 1; }
-  [ "$(cut -d' ' -f3 <<< "$out" | paste -sd' ')" = "NOEVENT NOEVENT" ] && [ ! -s "$tmp/utf8.err" ] || { echo "  --event: $out"; return 1; }
   if err=$("$bin/hook" prompt_nudges "$cases/not-utf8" 2>&1 > /dev/null); then return 1; fi
   case $err in "verify-shhtack: "*"is not UTF-8"*) ;; *) echo "  ${err%%$'\n'*}"; return 1 ;; esac
 }
@@ -492,16 +462,14 @@ check "--now on a guard hook is refused" refuses "--now" no_merge --now 1000 "$c
 check "--now that is not a number is refused" refuses "--now" prompt_nudges --now soon "$cases/hello"
 check "--now with two dots is refused" refuses "--now" prompt_nudges --now 1.2.3 "$cases/hello"
 check "--now takes only Unix seconds without a leading zero, up to 12 digits" now_needs_usable_unix_seconds
-check "an event the hook can't parse (not JSON, not an object, NaN, out of range) reads NOEVENT" unreadable_events_read_noevent
 check "every option that takes a value refuses a missing, empty or dash-prefixed one" options_need_a_value
 check "a relative SHHTACK_VERIFY_BASELINE is kept as an absolute path" relative_baseline_is_kept_absolute
 check "a --session chat keeps the sides it started with" session_keeps_its_sides
 check "--now with --event is refused" refuses "--now" prompt_nudges --event --now 1000 "$cases/at-1000.json"
 check "--session outside letters, digits, _ and - is refused" session_names_outside_the_charset_refused
 check "a --session call that fails its checks doesn't fix the session's side" a_failed_first_call_leaves_the_session_open
-check "an event nested deeper than serde_json reads (128 levels) is NOEVENT, 127 levels is read" noevent_matches_serde_jsons_depth_limit
 check "--said on a hook that never reads the transcript is refused" said_only_where_a_transcript_is_read
-check "an --event that isn't UTF-8 reads NOEVENT, and a case file that isn't is refused" bytes_that_are_not_utf8
+check "a case file that isn't UTF-8 is refused" case_files_that_are_not_utf8_refused
 check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
 check "doctor checks the run's baseline, not the default one" doctor_reports_the_runs_baseline
 check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats

@@ -174,39 +174,9 @@ PY
 }
 
 summary() {
-  python3 -I - "$1" "$2" "$hook" "$3" <<'PY'
-import json, math, sys
-out, rc, hook, event = open(sys.argv[1], errors="replace").read(), sys.argv[2], sys.argv[3], sys.argv[4]
-
-# serde_json stops at its recursion limit: 128 nested arrays or objects (measured: 127 reads, 128 doesn't).
-SERDE_JSON_DEPTH = 128
-too_deep = f"nested {SERDE_JSON_DEPTH} or more levels deep"
-
-def serde_json_rejection(path):
-    def number(s):
-        if not math.isfinite(float(s)):
-            raise ValueError(f"number out of range: {s[:20]}")
-        return s
-    def constant(c):
-        raise ValueError(f"{c} is not JSON")
-    try:
-        ev = json.loads(open(path, encoding="utf-8").read(), parse_float=number, parse_int=number, parse_constant=constant)
-        json.dumps(ev, ensure_ascii=False).encode()
-    except ValueError as e:
-        return str(e)[:100]
-    except RecursionError:
-        return too_deep
-    if not isinstance(ev, dict):
-        return "not a JSON object"
-    level, depth = [(ev, 1)], 1
-    while level:
-        v, d = level.pop()
-        depth = max(depth, d)
-        level += [(c, d + 1) for c in (v.values() if isinstance(v, dict) else v) if isinstance(c, (dict, list))]
-    return too_deep if depth >= SERDE_JSON_DEPTH else None
-
-if not out.strip() and (why := serde_json_rejection(event)):
-    print(f"NOEVENT rc={rc} (no output; the hook can't parse the event: {why})"); sys.exit()
+  python3 -I - "$1" "$2" "$hook" <<'PY'
+import json, sys
+out, rc, hook = open(sys.argv[1], errors="replace").read(), sys.argv[2], sys.argv[3]
 if not out.strip():
     word = "ALLOW" if hook in ("no_merge", "heavy_commands", "no_attribution") else "SILENT"
     print(f"{word} rc={rc} (no output)"); sys.exit()
@@ -235,7 +205,7 @@ run_side() {
   local secs kb
   read -r secs kb < <(tail -1 "$dir/$tag.time" 2>/dev/null || echo "? ?")
   local s
-  s=$(summary "$dir/$tag.out" "$rc" "$event")
+  s=$(summary "$dir/$tag.out" "$rc")
   printf '%s\t%s\t%s\n' "${s%% *}" "$rc" "$(printf '%s %ss %skB %s' "${s%% *}" "$secs" "$kb" "${s#* }")"
 }
 
