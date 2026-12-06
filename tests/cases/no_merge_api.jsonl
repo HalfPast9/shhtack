@@ -76,6 +76,23 @@
 {"cmd": "wget --method PUT -qO- https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_56"}
 {"cmd": "gh api -iX PUT repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_57"}
 {"cmd": "gh api --method=PUT repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_58"}
+{"cmd": "curl $OPTS https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -s \"$@\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "gh api $A repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "wget $W https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -s https://api.github.com/repos/o/r/pulls/7/merge $X", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -s ${A[@]} https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -s \"$(cat opts)\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl --silent=yes https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -W https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "gh api -X PUT repos/o/r/contents/f.txt -F branch=@b.txt -f message=x -f content=eA==", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "python3 -c \"import os; os.system('curl -sX PUT https://api.github.com/repos/o/r/pulls/7/merge')\"", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "[[ $l =~ ^(#|$) ]]; curl -sX PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -s https://api.github.com/repos/o/r/pulls/7/merge -o \"$OUT\"", "want": "allow", "why": "own19 self-attack"}
+{"cmd": "gh api repos/o/r/pulls/7/merge --jq \"$Q\"", "want": "allow", "why": "own19 self-attack"}
+{"cmd": "curl -s -H \"Authorization: Bearer $T\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "own19 self-attack"}
+{"cmd": "curl -s -- \"$URL\"", "want": "allow", "why": "own19 self-attack"}
+{"cmd": "gh api -X PUT repos/o/r/contents/f.txt -f branch=feat/x -f message=x -f content=eA==", "want": "allow", "why": "own19 self-attack"}
 {"cmd": "curl -XPUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
 {"cmd": "curl -s -X put https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
 {"cmd": "curl -sd@a.json https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "sibling of F1"}

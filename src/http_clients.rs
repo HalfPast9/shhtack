@@ -50,6 +50,10 @@ fn read(client: &Client, words: &[String]) -> Option<(Vec<(&'static str, Option<
             operands.extend(words[i..].iter().cloned());
             break;
         }
+        // A word bash expands may split into options (`$OPTS` holding `-X PUT`): the request is unknown.
+        if unresolved(word) {
+            return None;
+        }
         if !word.starts_with('-') || word == "-" {
             operands.push(word.clone());
             continue;

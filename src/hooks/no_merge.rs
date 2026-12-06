@@ -1431,6 +1431,13 @@ mod tests {
         }
         check(&fx, "cd lnk && git push origin feat/x", "feat/x", None, None);
         check(&fx, "cd . && git push", "feat/x", None, None);
+        // Logically on main, physically on the feature branch.
+        std::fs::create_dir(fx.repo.0.join("sub")).expect("create sub");
+        std::os::unix::fs::symlink(fx.repo.0.join("sub"), other.0.join("back")).expect("symlink");
+        check(&fx, &format!("cd {}/back/.. && git push", other.path()), "feat/x", None, DENY);
+        // `git -C` to a missing directory nothing makes fails and leaves git where it was.
+        check(&fx, "git -C missing push", "main", None, DENY);
+        check(&fx, "git -C missing push", "feat/x", None, None);
     }
 
     #[test]
