@@ -15,13 +15,16 @@ name=${1:-}
 target=${CARGO_TARGET_DIR:-$root/target}
 bin=$target/release/shhtack-hooks
 
-stale() {
-  [ -x "$bin" ] && [ ! -L "$bin" ] && [ ! "$bin" -nt "$bin.checked" ] || return 0
-  [ -e "$root/.git" ] || return 1
-  [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -newer "$bin" 2>/dev/null | head -1)" ]
+checked() {
+  [ -x "$bin" ] && [ ! -L "$bin" ] && [ ! "$bin" -nt "$bin.checked" ]
 }
 
-stale || exec "$bin" "$name"
+built() {
+  [ ! -e "$root/.git" ] \
+    || [ -z "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -type f -newer "$bin" 2>/dev/null | head -1)" ]
+}
+
+checked && built && exec "$bin" "$name"
 
 build() {
   SHHTACK_NOWAIT=1 CARGO_TARGET_DIR=$target "$root/bin/shhtack-run" \
@@ -29,26 +32,28 @@ build() {
 }
 
 check() {
+  [ ! -L "$bin" ] || return 1
   case $("$bin" --version < /dev/null 2> /dev/null) in
     "shhtack-hooks "*) touch -r "$bin" "$bin.checked" ;;
     *) return 1 ;;
   esac
 }
 
+refresh() {
+  check && built && return 0
+  build build || return 1
+  # cargo leaves the binary alone when no real input changed (an editor's swap file, a touched Cargo.toml).
+  touch -c "$bin"
+  check && return 0
+  # A binary broken in place (emptied, truncated) breaks cargo's hard-linked copy in deps/ too, and
+  # cargo still counts the build fresh and writes nothing: then clean the package and build again.
+  build clean -p shhtack-hooks && build build && check
+}
+
 (
   flock 9
-  stale || exit 0
-  {
-    check
-    if stale; then
-      # A binary broken in place (emptied, truncated) breaks cargo's hard-linked copy in deps/ too, and
-      # cargo still counts the build fresh and writes nothing: then clean the package and build again.
-      build build && ! check && build clean -p shhtack-hooks && build build && check
-    fi
-  } > "$root/build.log" 2>&1
-) 9> "$root/.build.lock"
-
-stale || exec "$bin" "$name"
+  { checked && built; } || refresh > "$root/build.log" 2>&1
+) 9> "$root/.build.lock" && exec "$bin" "$name"
 
 if command -v cargo > /dev/null; then
   cause="it didn't build or didn't run (log: $root/build.log)"
