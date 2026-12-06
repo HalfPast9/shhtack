@@ -81,7 +81,7 @@ impl Plugin {
     }
 
     fn spawn(&self, hook: &str, command: &str) -> Child {
-        spawn(&self.root.join("bin/shhtack-hook"), hook, None, &self.path(), command)
+        spawn(&self.root.join("bin/shhtack-hook"), hook, None, &self.path(), command, &[])
     }
 
     fn run(&self, hook: &str, command: &str) -> String {
@@ -120,10 +120,10 @@ fn executable(path: &Path, text: impl AsRef<[u8]>) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn spawn(launcher: &Path, hook: &str, target: Option<&Path>, path: &str, command: &str) -> Child {
+fn spawn(launcher: &Path, hook: &str, target: Option<&Path>, path: &str, command: &str, env: &[(&str, &str)]) -> Child {
     let event = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "."});
     let mut cmd = Command::new(launcher);
-    cmd.arg(hook).env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped());
+    cmd.arg(hook).env("PATH", path).envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped());
     match target {
         Some(target) => cmd.env("CARGO_TARGET_DIR", target),
         None => cmd.env_remove("CARGO_TARGET_DIR"),
@@ -259,6 +259,7 @@ fn a_failed_rebuild_of_a_stale_binary_is_named() {
         let reason = denial(guard, &plugin.run(guard, "ls"));
         assert!(reason.contains(&format!("a source changed and the rebuild failed (log: {}/build.log)", plugin.root.display())), "{guard}: {reason}");
     }
+    assert_eq!(plugin.cargo_calls().len(), 1, "a real failure waits for a change: {:?}", plugin.cargo_calls());
 }
 
 #[test]
@@ -296,24 +297,66 @@ fn a_failed_build_runs_again_only_after_a_change() {
     }
 }
 
+// What cargo prints and returns when a build fails without the source being at fault, as measured with
+// real cargo through shhtack-run.
+const NOT_THE_SOURCE: [(&str, &str); 6] = [
+    ("cargo killed", "exit 137"),
+    ("cargo killed after an error", "echo 'error: could not compile `serde`' >&2\nexit 137"),
+    (
+        "rustc killed",
+        "echo 'error: could not compile `shhtack-hooks` (bin \"shhtack-hooks\")' >&2\necho '' >&2\necho 'Caused by:' >&2\necho \"  process didn't exit successfully: \\`rustc --crate-name shhtack_hooks\\` (signal: 9, SIGKILL: kill)\" >&2\nexit 101",
+    ),
+    ("the linker killed", "echo 'error: linking with `cc` failed: signal: 9 (SIGKILL)' >&2\nexit 101"),
+    ("a scope that didn't start", "echo 'Failed to start transient scope unit: Connection timed out' >&2\nexit 1"),
+    ("a scope that couldn't run", "echo 'fake: cannot execute' >&2\nexit 126"),
+];
+
 #[test]
 fn a_killed_build_or_a_stale_binary_builds_again() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let killed_once = |product: &Path| {
-        format!("[ -e \"$0.ran\" ] || {{ touch \"$0.ran\"; exit 137; }}\nbin=$CARGO_TARGET_DIR/release/shhtack-hooks\n[ \"$1\" = build ] && cp '{}' \"$bin\"\nexit 0", product.display())
-    };
-    let stale = Plugin::checkout("killed stale");
-    stale.install_hooks();
-    assert_guard_runs("before", &stale);
-    stale.cargo(&killed_once(Path::new(HOOKS)));
-    fs::File::options().write(true).open(stale.root.join("src/main.rs")).unwrap().set_modified(SystemTime::now()).unwrap();
-    denial("stale, killed", &stale.run("no_merge", "ls"));
-    assert_eq!(stale.run("no_merge", "ls"), "", "stale, after the killed build");
+    for (how, failure) in NOT_THE_SOURCE {
+        let once = format!(
+            "[ -e \"$0.ran\" ] || {{ touch \"$0.ran\"\n{failure}\n}}\nbin=$CARGO_TARGET_DIR/release/shhtack-hooks\n[ \"$1\" = build ] && cp '{HOOKS}' \"$bin\"\nexit 0"
+        );
+        let stale = Plugin::checkout(&format!("{how} stale"));
+        stale.install_hooks();
+        assert_guard_runs(how, &stale);
+        stale.cargo(&once);
+        fs::File::options().write(true).open(stale.root.join("src/main.rs")).unwrap().set_modified(SystemTime::now()).unwrap();
+        denial(how, &stale.run("no_merge", "ls"));
+        assert_eq!(stale.run("no_merge", "ls"), "", "{how}, stale: the next call");
 
-    let missing = Plugin::cached("killed missing");
-    missing.cargo(&killed_once(Path::new(HOOKS)));
-    denial("missing, killed", &missing.run("no_merge", "ls"));
-    assert_eq!(missing.run("no_merge", "ls"), "", "missing, after the killed build");
+        for missing in [Plugin::cached(&format!("{how} missing")), Plugin::checkout(&format!("{how} missing git"))] {
+            missing.cargo(&once);
+            denial(how, &missing.run("no_merge", "ls"));
+            assert_eq!(missing.run("no_merge", "ls"), "", "{how}, missing: the next call");
+        }
+    }
+}
+
+#[test]
+fn a_compile_error_in_colour_waits_for_a_change() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::cached("colour");
+    plugin.cargo("if [ \"$CARGO_TERM_COLOR\" = always ]; then printf '\\033[1m\\033[91merror\\033[0m: fake\\n' >&2; else echo 'error: fake' >&2; fi\nexit 101");
+    let launcher = plugin.root.join("bin/shhtack-hook");
+    for call in 0..3 {
+        let child = spawn(&launcher, "no_merge", None, &plugin.path(), "ls", &[("CARGO_TERM_COLOR", "always")]);
+        denial(&format!("call {call}"), &finish("no_merge", child));
+    }
+    assert_eq!(plugin.cargo_calls().len(), 1, "{:?}", plugin.cargo_calls());
+}
+
+#[test]
+fn a_binary_that_answers_after_a_failed_build_runs() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for plugin in [Plugin::cached("answers after a failure"), Plugin::checkout("answers after a failure git")] {
+        let once = plugin.root.join("probed once");
+        plugin.replace_bin(format!("#!/bin/sh\n[ \"$1\" = --version ] && [ ! -e '{0}' ] && {{ touch '{0}'; exit 1; }}\nexec '{HOOKS}' \"$@\"\n", once.display()));
+        denial("a probe that failed once", &plugin.run("no_merge", "ls"));
+        assert_eq!(plugin.run("no_merge", "ls"), "", "the next call");
+        assert_eq!(plugin.cargo_calls().len(), 1, "{:?}", plugin.cargo_calls());
+    }
 }
 
 #[test]
@@ -352,7 +395,7 @@ fn a_binary_that_answers_runs_without_timeout() {
     let tools = usr_bin_without(&plugin.root, "timeout");
     let path = format!("{}:{}", plugin.root.join("path").display(), tools.display());
     for call in ["first call", "second call"] {
-        assert_eq!(finish(call, spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", None, &path, "ls")), "", "{call}");
+        assert_eq!(finish(call, spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", None, &path, "ls", &[])), "", "{call}");
     }
 }
 
@@ -444,7 +487,7 @@ fn the_repair_command_runs_from_a_path_with_a_space_or_a_quote() {
     for name in ["my plugin", "o'brien plugin"] {
         let plugin = Plugin::cached(name);
         for target in [None, Some(plugin.root.join(name.replace("plugin", "target")))] {
-            let child = spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", target.as_deref(), &plugin.path(), "ls");
+            let child = spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", target.as_deref(), &plugin.path(), "ls", &[]);
             let reason = denial("repair", &finish("no_merge", child));
             let (_, repair) = reason.split_once("Shri has to rebuild it in a terminal").expect(&reason);
             let (_, repair) = repair.split_once(" until it runs: ").expect(&reason);
@@ -494,7 +537,7 @@ fn the_repair_command_keeps_hard_paths_without_sed() {
     let hard = ["o'brien", "a\nb", "trail\n", "trail\n\n", "back\\slash", "d$HOME", "b`id`", "-lead", " sp ", "q''q", "'", "x'\n$`\\\""];
     for name in hard {
         let target = plugin.root.join(name);
-        let child = spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", Some(&target), &hook_path, "ls");
+        let child = spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", Some(&target), &hook_path, "ls", &[]);
         let reason = denial(name, &finish("no_merge", child));
         let (_, repair) = reason.split_once(" until it runs: ").expect(&reason);
         plugin.cargo(&format!("printf '%s\\0' \"$CARGO_TARGET_DIR\" \"$@\" >> {}", sh_quote(&args)));
@@ -556,7 +599,7 @@ fn a_broken_binary_is_rebuilt() {
     let bin = cached_target.join("release/shhtack-hooks");
     let cargo_dir = Path::new(env!("CARGO")).parent().unwrap();
     let path = format!("{}:/usr/bin:/bin", cargo_dir.display());
-    let run = |command: &str| finish("no_attribution", spawn(Path::new(LAUNCHER), "no_attribution", Some(&cached_target), &path, command));
+    let run = |command: &str| finish("no_attribution", spawn(Path::new(LAUNCHER), "no_attribution", Some(&cached_target), &path, command, &[]));
     let breaks: [(&str, fn(&Path)); 4] = [
         ("emptied in place", |bin| fs::write(bin, "").unwrap()),
         ("truncated in place", |bin| fs::OpenOptions::new().write(true).open(bin).unwrap().set_len(65536).unwrap()),
