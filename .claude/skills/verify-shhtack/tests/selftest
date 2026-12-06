@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# selftest: checks the helpers themselves on a "live" run (no build), under a scratch XDG_STATE_HOME so
-# it never mixes with real runs. Needs the baseline binary current (doctor). Prints ok/FAIL per check
-# and exits non-zero on any FAIL, keeping its scratch dir for a look.
 set -eu
 bin=$(cd -- "$(dirname -- "$0")/../bin" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-selftest.XXXX")
@@ -32,7 +29,6 @@ check() {
   shift
   if "$@"; then echo "ok    $name"; else echo "FAIL  $name"; fails=$((fails + 1)); fi
 }
-# "cand=SILENT base=SILENT ..." for one hook call, from its result lines.
 decisions() { "$bin/hook" "$@" | awk '{print $2 "=" $3}' | paste -sd' '; }
 
 other_baseline_refused() {
