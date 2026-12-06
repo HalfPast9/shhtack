@@ -143,6 +143,18 @@ baseline_spellings_accepted() {
   SHHTACK_VERIFY_BASELINE=$stub/./ shook prompt_nudges --side cand "$cases/hello" > /dev/null \
     && SHHTACK_VERIFY_BASELINE=$tmp/stub-link shook prompt_nudges --side cand "$cases/hello" > /dev/null
 }
+now_needs_usable_unix_seconds() {
+  local v
+  for v in 0010 007 00 0123.5 1. 9999999999999 "$(printf '9%.0s' {1..309})"; do
+    refuses "--now" prompt_nudges --now "$v" "$cases/hello" || { echo "  accepted --now ${v:0:20}"; return 1; }
+  done
+  shook prompt_nudges --side cand --now 0 "$cases/hello" | grep -q " now=0'$" \
+    && shook prompt_nudges --side cand --now 1.5 "$cases/hello" | grep -q " now=1.5'$"
+}
+unreadable_event_is_not_silent() {
+  printf 'not json\n' > "$cases/not-json"
+  [ "$(shook prompt_nudges --event --side cand "$cases/not-json" | cut -d' ' -f3)" = NOEVENT ]
+}
 parallel_calls_are_separate_chats() {
   local k out=$tmp/parallel
   mkdir -p "$out"
@@ -178,6 +190,8 @@ check "--fresh with --session is refused" refuses "--fresh" prompt_nudges --fres
 check "--now on a guard hook is refused" refuses "--now" no_merge --now 1000 "$cases/hello"
 check "--now that is not a number is refused" refuses "--now" prompt_nudges --now soon "$cases/hello"
 check "--now with two dots is refused" refuses "--now" prompt_nudges --now 1.2.3 "$cases/hello"
+check "--now takes only Unix seconds without a leading zero, up to 12 digits" now_needs_usable_unix_seconds
+check "an event the hook can't parse reads NOEVENT, not SILENT" unreadable_event_is_not_silent
 check "--now with --event is refused" refuses "--now" prompt_nudges --event --now 1000 "$cases/at-1000.json"
 check "--session outside letters, digits, _ and - is refused" refuses "--session" prompt_nudges --session ../../../escape "$cases/hello"
 check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
