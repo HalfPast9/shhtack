@@ -205,12 +205,13 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
 }
 
 /// The prompt a `/loop` with these arguments fires, parsed by the rules Claude Code 2.1.337's loop skill
-/// gives: a leading `^\d+[smhd]$` token, else a trailing `every <N><unit>` clause, else the whole input.
+/// gives: a leading `^\d+[smhd]$` token, else a trailing `every <N><unit>` or `every <unit-word>` clause,
+/// else the whole input.
 fn loop_prompt(args: &str) -> &str {
     static TRAILING_EVERY: OnceLock<Regex> = OnceLock::new();
     let every = TRAILING_EVERY.get_or_init(|| {
-        let units = "s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?";
-        Regex::new(&format!(r"(?i)\s+every\s+\d+\s*(?:{units})\s*[[:punct:]]*\s*\z")).expect("valid regex")
+        let words = "secs?|seconds?|mins?|minutes?|hrs?|hours?|days?";
+        Regex::new(&format!(r"(?i)\s+every\s+(?:\d+\s*(?:[smhd]|{words})|{words})\s*[[:punct:]]*\s*\z")).expect("valid regex")
     });
     let args = args.trim();
     let is_interval = |token: &str| {
