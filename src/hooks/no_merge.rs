@@ -605,6 +605,13 @@ mod tests {
     }
 
     #[test]
+    fn cds_past_the_limit_are_denied_not_read_as_main_did() {
+        // Main's reading misses a push through a variable: past the walk's own limit, deny.
+        let cds: String = (0..7).map(|i| format!("true || cd d{i}; ")).collect();
+        check(&Fixture::new(), &format!("{cds}g=git; $g push origin main"), "feat/x", None, DENY);
+    }
+
+    #[test]
     fn reads_pushes_only_in_commands_bash_runs() {
         let fx = Fixture::new();
         for command in [
