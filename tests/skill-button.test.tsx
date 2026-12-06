@@ -138,7 +138,7 @@ for (const [order, commands] of [
   ['before', [SHADOW, ...PSTACK_COMMANDS]],
   ['after', [...PSTACK_COMMANDS, SHADOW]],
 ] as const) {
-  test(`a project command listed ${order} the pstack one it shadows shows nothing`, async ($, on) => {
+  test(`a project or user command listed ${order} the pstack one it shadows shows nothing`, async ($, on) => {
     engine(on, [...commands])
     await answer($, REPLY)
 
