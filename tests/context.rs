@@ -378,6 +378,18 @@ fn a_command_line_that_already_ran_leaves_the_away_clock() {
 }
 
 #[test]
+fn a_loop_line_outlasts_many_other_command_lines() {
+    let t = Nudges::new();
+    t.prompt_at("/loop check the build", "a", 1_000);
+    for n in 0..31 {
+        t.prompt_at(&format!("/pstack:interrogate topic {n}"), "a", 1_100 + n);
+    }
+    assert_eq!(t.prompt_at("/loop check the build", "a", 5_000), "");
+    assert_eq!(t.prompt_at("/loop check the build", "a", 9_000), "");
+    assert!(t.prompt_at("ok", "a", 1_200 + 3 * 3600).contains("/pstack:ketchup"));
+}
+
+#[test]
 fn a_loops_command_firing_leaves_the_away_clock() {
     let t = Nudges::new();
     for (n, opener) in [
