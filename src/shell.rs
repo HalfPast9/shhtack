@@ -381,24 +381,27 @@ impl Walk {
                 None => after.vars.remove(&name),
             };
         }
-        self.run(&words, &state)?;
-        Ok(after)
+        Ok(self.run(&words, &state)?.unwrap_or(after))
     }
 
-    fn run(&mut self, words: &[Word], state: &State) -> Result<(), String> {
+    /// Record what `words` runs; the state it leaves when it reads a script in this shell (`eval`).
+    fn run(&mut self, words: &[Word], state: &State) -> Result<Option<State>, String> {
         let (peeled, runs) = runners::peel(words, &state.vars);
         let runners: Vec<String> = self.runners.iter().cloned().chain(peeled).collect();
-        match runs {
-            Runs::Program(words) => self.out.push(Program { words, runners, state: state.clone() }),
-            Runs::Script(text) => {
-                let outer = std::mem::replace(&mut self.runners, runners);
-                let walked = self.subshell(&text, state);
-                self.runners = outer;
-                walked?;
+        let (text, same_shell) = match runs {
+            Runs::Program(words) => {
+                self.out.push(Program { words, runners, state: state.clone() });
+                return Ok(None);
             }
-            Runs::Unknown => {}
-        }
-        Ok(())
+            Runs::Unknown => return Ok(None),
+            Runs::Script(text) => (text, false),
+            Runs::Eval(text) => (text, true),
+        };
+        let outer = std::mem::replace(&mut self.runners, runners);
+        let walked = self.script(&text, state.clone());
+        self.runners = outer;
+        let after = walked?;
+        Ok(same_shell.then_some(after))
     }
 
     /// One prefix or suffix item: a word, a redirect, a process substitution, or an assignment (its
