@@ -9,14 +9,14 @@
 # transcript and cached; the status line input has no per-category breakdown like /context.
 input=$(cat)
 IFS=$'\x1f' read -r model dir used_pct used_tok sid transcript h5 h5_reset d7 d7_reset effort < <(jq -r '[
-  (.model.display_name // .model.id // "?"),
+  (first(.model.display_name, .model.id | strings | select(. != "")) // "?"),
   (.workspace.current_dir // .cwd // ""),
   (.context_window.used_percentage // 0),
   (.context_window.total_input_tokens // 0),
   (.session_id // ""), (.transcript_path // ""),
   (.rate_limits.five_hour.used_percentage // ""), (.rate_limits.five_hour.resets_at // ""),
   (.rate_limits.seven_day.used_percentage // ""), (.rate_limits.seven_day.resets_at // ""),
-  (.effort.level // "")
+  ((.effort | objects | .level) // "")
 ] | map(tostring) | join("\u001f")' <<<"$input")
 
 R=$'\033[0m'; DIM=$'\033[2m'
