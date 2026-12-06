@@ -625,11 +625,25 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
             (Then::Screen, None) => match screen(args) {
                 Some((true, at)) => match args[at..].split_first() {
                     Some((command, text)) if command.text == "stuff" => Runs::Script(stuffed(&joined(text))),
+                    // `screen [opts] [n] cmd` opens a window running cmd, like screen itself.
+                    Some((command, _)) if command.text == "screen" => {
+                        runners.push(name.into());
+                        words = &args[at..];
+                        continue;
+                    }
+                    // `exec [[fdpat] cmd]` runs cmd in the window.
+                    Some((command, rest)) if command.text == "exec" => {
+                        runners.push(name.into());
+                        let fdpat = rest.first().is_some_and(|w| !w.text.is_empty() && w.text.chars().all(|c| ".!:|".contains(c)));
+                        words = &rest[usize::from(fdpat)..];
+                        continue;
+                    }
                     _ => Runs::Unknown,
                 },
                 Some((false, at)) => {
                     runners.push(name.into());
-                    words = &args[at..];
+                    let window = args.get(at).is_some_and(|w| !w.text.is_empty() && w.text.bytes().all(|b| b.is_ascii_digit()));
+                    words = &args[at + usize::from(window)..];
                     continue;
                 }
                 None => Runs::Unknown,
