@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { CommandInfo, On } from 'claude-code'
 
 const BAND = {
   plugin: 'shhtack',
@@ -18,14 +18,14 @@ const BAND = {
 
 const SURFACES = ['terminal', 'desktop'] as const
 
-function engine(on: On): string[] {
+const PSTACK_COMMANDS: CommandInfo[] = [
+  { name: 'pstack:tdd', description: 'tdd', source: 'plugin', plugin: 'pstack' },
+  { name: 'pstack:teach', description: 'teach', source: 'plugin', plugin: 'pstack' },
+]
+
+function engine(on: On, commands: CommandInfo[] = PSTACK_COMMANDS): string[] {
   const runs: string[] = []
-  on('command.list', () => ({
-    value: [
-      { name: 'pstack:tdd', description: 'tdd', source: 'plugin', plugin: 'pstack' },
-      { name: 'pstack:teach', description: 'teach', source: 'plugin', plugin: 'pstack' },
-    ],
-  }))
+  on('command.list', () => ({ value: commands }))
   on('command.run', (_, e) => {
     runs.push(e.command)
 
@@ -97,9 +97,67 @@ test('a line without the em dash shows nothing', async ($, on) => {
 
 test('of two lines, the last one wins', async ($, on) => {
   engine(on)
-  await answer($, 'Skill: /pstack:tdd — first\nmore text\nSkill: /pstack:teach — second')
+  await answer($, 'Skill: /pstack:tdd — first\nmore text\nSkill: /pstack:teach — second\n\n')
 
   expect(await bandText($, 'terminal')).toBe('💡 /pstack:teach — second ')
+})
+
+test('a line followed by more text shows nothing', async ($, on) => {
+  engine(on)
+  await answer($, 'Skill: /pstack:tdd — not the end of the reply\nMore text.')
+
+  expect(await bandText($, 'terminal')).toBeUndefined()
+})
+
+test('an indented line shows nothing', async ($, on) => {
+  engine(on)
+  await answer($, 'The file says:\n\n    Skill: /pstack:tdd — quoted from a file')
+
+  expect(await bandText($, 'terminal')).toBeUndefined()
+})
+
+test('a line inside a code fence shows nothing', async ($, on) => {
+  engine(on)
+  await answer($, 'The output was:\n```\nSkill: /pstack:tdd — quoted from tool output\n```')
+  expect(await bandText($, 'terminal')).toBeUndefined()
+
+  await answer($, 'The output was:\n```\nSkill: /pstack:tdd — inside a fence left open')
+  expect(await bandText($, 'terminal')).toBeUndefined()
+})
+
+test('a line after a closed code fence shows the suggestion', async ($, on) => {
+  engine(on)
+  await answer($, '```\nSkill: /pstack:teach — quoted\n```\n\n' + REPLY)
+
+  expect(await bandText($, 'terminal')).toBe('💡 /pstack:tdd — the fix needs a failing test first ')
+})
+
+const SHADOW: CommandInfo = { name: 'pstack:tdd', description: 'shadow', source: 'user' }
+
+for (const [order, commands] of [
+  ['before', [SHADOW, ...PSTACK_COMMANDS]],
+  ['after', [...PSTACK_COMMANDS, SHADOW]],
+] as const) {
+  test(`a project command listed ${order} the pstack one it shadows shows nothing`, async ($, on) => {
+    engine(on, [...commands])
+    await answer($, REPLY)
+
+    expect(await bandText($, 'terminal')).toBeUndefined()
+  })
+}
+
+test('a pstack-named command that pstack does not ship shows nothing', async ($, on) => {
+  engine(on, [
+    ...PSTACK_COMMANDS,
+    { name: 'pstack:evil', description: 'project', source: 'user' },
+    { name: 'pstack:other', description: 'other plugin', source: 'plugin', plugin: 'other' },
+  ])
+
+  await answer($, 'Skill: /pstack:evil — a project command')
+  expect(await bandText($, 'terminal')).toBeUndefined()
+
+  await answer($, 'Skill: /pstack:other — another plugin')
+  expect(await bandText($, 'terminal')).toBeUndefined()
 })
 
 test("a subagent's reply is ignored", async ($, on) => {
