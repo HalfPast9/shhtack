@@ -388,7 +388,7 @@ pub fn run(event: &Value) -> Option<Value> {
     let repeated_command = match command {
         Some((name, args)) if fills_first_words => {
             let fires = Some(args)
-                .filter(|_| name == "loop")
+                .filter(|_| matches!(name, "loop" | "proactive"))
                 .map(loop_prompt)
                 .filter(|inner| slash_command(inner).is_some_and(|(_, inner_args)| !inner_args.trim().is_empty()));
             let mut seen = match session.get("commands") {
