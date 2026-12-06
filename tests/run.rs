@@ -26,36 +26,29 @@ fn mem_total_kb() -> u64 {
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
-/// Every wrapper these tests start reads an idle machine (90% of RAM available, no load), so the
-/// real machine's load can't hold a test past its time limit. Set once, before any test spawns.
-fn fake_an_idle_machine() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let proc = std::env::temp_dir().join(format!("shhtack-run-{}-proc", std::process::id()));
-        fs::create_dir_all(&proc).unwrap();
-        fs::write(proc.join("meminfo"), format!("MemAvailable: {} kB\n", mem_total_kb() * 90 / 100)).unwrap();
-        fs::write(proc.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
-        std::env::set_var("SHHTACK_PROC_ROOT", proc);
-    });
+fn cores() -> u64 {
+    let out = Command::new("nproc").arg("--all").output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
 }
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
 }
 
-/// A fake cgroup root holding the slice with one scope, and a state dir in which something was just
-/// admitted. Removed on drop.
+/// A fake cgroup root holding the slice with one scope, a fake /proc reading an idle machine (90% of
+/// RAM available, no load) so the real machine's load can't hold a test past its time limit, and a
+/// state dir in which something was just admitted. All under one directory, removed on drop.
 struct Admission {
     root: PathBuf,
     slice: PathBuf,
     scope: PathBuf,
     state: PathBuf,
+    proc: PathBuf,
 }
 
 impl Admission {
     /// None (after saying why) when the test can't run here: there's no built-in skip.
     fn setup(test: &str) -> Option<Self> {
-        fake_an_idle_machine();
         if !has_user_systemd() {
             eprintln!("skipped {test}: admission runs only under a systemd user manager");
             return None;
@@ -76,11 +69,16 @@ impl Admission {
         fs::create_dir_all(&scope).unwrap();
         let state = root.join("state").join("shhtack");
         fs::create_dir_all(&state).unwrap();
-        let t = Admission { root, slice, scope, state };
+        let proc = root.join("proc");
+        fs::create_dir_all(&proc).unwrap();
+        let t = Admission { root, slice, scope, state, proc };
+        t.mem_available(90);
+        t.load(0.0);
         t.admitted(&format!("{}\n", now())); // something was just admitted
         Some(t)
     }
 
+    /// An admission the way an older shhtack-run records it: whole seconds in admit.last only.
     fn admitted(&self, line: &str) {
         fs::write(self.state.join("admit.last"), line).unwrap();
     }
@@ -90,21 +88,42 @@ impl Admission {
         fs::write(self.slice.join("memory.stat"), format!("anon {anon}\n")).unwrap();
     }
 
+    fn mem_available(&self, percent: u64) {
+        let kb = mem_total_kb() * percent / 100;
+        fs::write(self.proc.join("meminfo"), format!("MemAvailable: {kb} kB\n")).unwrap();
+    }
+
+    /// The 1-minute load, as a share of the machine's cores.
+    fn load(&self, per_core: f64) {
+        let load = per_core * cores() as f64;
+        fs::write(self.proc.join("loadavg"), format!("{load:.2} {load:.2} {load:.2} 1/100 1\n")).unwrap();
+    }
+
     fn procs(&self, content: &str) {
         fs::write(self.scope.join("cgroup.procs"), content).unwrap();
     }
 
     fn command(&self) -> Command {
+        self.command_running(&["true"])
+    }
+
+    fn command_running(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(RUN);
-        cmd.arg("true")
+        cmd.args(args)
             .env("SHHTACK_CGROUP_ROOT", self.root.join("cg"))
             .env("XDG_STATE_HOME", self.root.join("state"))
+            .env("SHHTACK_PROC_ROOT", &self.proc)
             .stderr(Stdio::piped());
         cmd
     }
 
     fn start(&self) -> Started {
         Started(self.command().spawn().unwrap())
+    }
+
+    fn lock_is_free(&self) -> bool {
+        let lock = self.state.join("admit.lock");
+        Command::new("flock").args(["-n"]).arg(&lock).arg("true").status().unwrap().success()
     }
 }
 
@@ -196,11 +215,10 @@ fn a_waiting_job_does_not_hold_the_next_one_while_it_sleeps() {
     t.procs("");
     t.slice_holds(OVER_THE_70_PERCENT_GATE);
     let _first = t.start();
-    let lock = t.state.join("admit.lock");
     let free = (0..10)
         .filter(|_| {
             sleep(Duration::from_millis(200));
-            Command::new("flock").args(["-n"]).arg(&lock).arg("true").status().unwrap().success()
+            t.lock_is_free()
         })
         .count();
     assert!(free >= 7, "the lock was free {free} of 10 times while the first job waited");
