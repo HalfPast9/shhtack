@@ -39,6 +39,10 @@ A nudge asks the agent to end its reply with one line, `Skill: /pstack:<name> â€
 
 The phrase lists in `src/hooks/prompt_nudges.rs` were tuned by replaying Shri's typed prompts through the hook: about one nudge per 33 prompts. Retune them the same way, from the correction log in the plugin data directory (`corrections.jsonl`) and the transcripts in `~/.claude/projects`, and keep the prompts out of the repo.
 
+### Long command output
+
+When an agent's Bash tool runs `bin/shhtack-run` (stdout and stderr both go to Claude Code's own `tasks/<id>.output` file), output of more than 130 lines reaches the agent trimmed: the first 30 lines as they come, every error, failed-test and panic line and the first 20 warnings, each with 2 lines before and 6 after, then the last 100 lines. One line names a log in `~/.local/state/shhtack/logs/` that holds every line; logs older than 2 days are deleted. Shorter output, the exit status, and output into a pipe, a terminal or a file the agent chose (`> build.log`) are unchanged. `SHHTACK_FULL_OUTPUT=1 bin/shhtack-run ...` shows everything. Claude Code's [cost docs](https://code.claude.com/docs/en/costs#offload-processing-to-hooks-and-skills) recommend filtering verbose output before Claude sees it.
+
 ## Agents
 
 `shhtack:shhri-agent` (`agents/shhri-agent.md`) is the delegate shhri-mode spawns wherever poteto-mode says `poteto-agent`. It reads shhri-mode (the SubagentStart hook puts it in context), then pstack's poteto-mode and `worker.md`, so it keeps pstack's playbooks and principles but stops on Shri's stop list and never merges.
