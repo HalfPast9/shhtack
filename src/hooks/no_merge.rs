@@ -170,15 +170,22 @@ fn need(cwd: &Option<String>) -> &str {
     cwd.as_deref().expect("cwd is not a string")
 }
 
-fn current_branch(cwd: &str) -> Option<String> {
+/// Where git looks for the repository: the directory it runs in, and `--git-dir`/`GIT_DIR` when given.
+struct Repo {
+    cwd: Option<String>,
+    git_dir: Option<String>,
+}
+
+/// What `git args` prints in `repo`, trimmed, if it exits 0 within 5 s.
+fn git_output(repo: &Repo, args: &[&str]) -> Option<String> {
+    let cwd = need(&repo.cwd);
     assert!(!cwd.contains('\0'), "embedded null byte in cwd");
-    let mut child = Command::new("git")
-        .args(["-C", cwd, "symbolic-ref", "--short", "HEAD"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut git = Command::new("git");
+    git.args(["-C", cwd]);
+    if let Some(dir) = repo.git_dir.as_deref().filter(|d| !d.contains('\0')) {
+        git.args(["--git-dir", dir]);
+    }
+    let mut child = git.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut stdout = child.stdout.take().expect("piped stdout");
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -201,37 +208,122 @@ fn current_branch(cwd: &str) -> Option<String> {
     status.success().then(|| String::from_utf8_lossy(&bytes).trim_matches(py_space).to_string())
 }
 
-fn on_protected_branch(cwd: &str) -> bool {
-    current_branch(cwd).is_some_and(|b| PROTECTED.contains(&b.as_str()))
+fn on_protected_branch(repo: &Repo) -> bool {
+    git_output(repo, &["symbolic-ref", "--short", "HEAD"]).is_some_and(|b| PROTECTED.contains(&b.as_str()))
 }
 
-fn pushes_to_protected(words: &[String], cwd: &Option<String>) -> bool {
-    // A program named by an expansion the walk couldn't resolve may be git.
+/// git's own commands: any other may be an alias from the repository's config.
+const GIT_COMMANDS: &[&str] = &[
+    "add", "am", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file", "checkout", "cherry", "cherry-pick", "clean",
+    "clone", "commit", "config", "describe", "diff", "fetch", "for-each-ref", "format-patch", "fsck", "gc", "grep", "help", "init", "log",
+    "ls-files", "ls-remote", "ls-tree", "maintenance", "merge", "merge-base", "mv", "notes", "prune", "pull", "range-diff", "rebase",
+    "reflog", "remote", "repack", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "show-ref",
+    "sparse-checkout", "stash", "status", "submodule", "switch", "symbolic-ref", "tag", "update-index", "var", "version", "worktree",
+];
+
+/// Whether `words`, a program bash runs from `cwd` with `GIT_DIR` from `git_env` when set, pushes to
+/// main. A program named by an expansion the walk couldn't resolve may be git, and a refspec it couldn't
+/// resolve may name main.
+fn pushes_to_protected(words: &[String], cwd: &Option<String>, git_env: &[(String, String)]) -> bool {
+    pushes_from(words, cwd, git_env, 0)
+}
+
+fn pushes_from(words: &[String], cwd: &Option<String>, git_env: &[(String, String)], depth: usize) -> bool {
     let Some(git) = words.iter().enumerate().position(|(i, w)| w == "git" || (i == 0 && runners::unresolved(w))) else {
         return false;
     };
-    if !words[git..].iter().any(|w| w == "push") {
-        return false;
-    }
-    let mut cwd = cwd.clone();
-    if words.get(git + 1).is_some_and(|w| w == "-C") && words.len() > git + 2 {
-        cwd = Some(join(need(&cwd), &expanduser(&words[git + 2])));
-    }
-    let push = words.iter().position(|w| w == "push").expect("push is in the words");
-    let args: Vec<&String> = words[push + 1..].iter().filter(|w| !w.starts_with('-')).collect();
-    let refspecs = args.get(1..).unwrap_or_default(); // args[0] is the remote
-    if refspecs.is_empty() {
-        return on_protected_branch(need(&cwd));
-    }
-    for spec in refspecs {
-        let last = spec.rsplit(':').next().unwrap_or_default();
-        let last = last.strip_prefix('+').unwrap_or(last);
-        let dest = last.strip_prefix("refs/heads/").unwrap_or(last);
-        if PROTECTED.contains(&dest) || (dest == "HEAD" && on_protected_branch(need(&cwd))) {
-            return true;
+    let git_dir = git_env.iter().rev().find(|(name, _)| name == "GIT_DIR").map(|(_, dir)| dir.clone());
+    let mut repo = Repo { cwd: cwd.clone(), git_dir };
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    // git's own options, before its command.
+    let mut i = git + 1;
+    while let Some(word) = words.get(i) {
+        let next = words.get(i + 1);
+        match word.as_str() {
+            "-C" => {
+                // A directory the walk can't resolve (`$(git rev-parse --show-toplevel)`) is taken as this repo.
+                if let Some(dir) = next.filter(|dir| !runners::unresolved(dir)) {
+                    repo.cwd = Some(join(need(&repo.cwd), &expanduser(dir)));
+                }
+                i += 2;
+            }
+            "-c" => {
+                if let Some((alias, value)) = next.and_then(|kv| kv.split_once('=')).and_then(|(k, v)| Some((k.strip_prefix("alias.")?, v))) {
+                    aliases.push((alias.to_string(), value.to_string()));
+                }
+                i += 2;
+            }
+            "--git-dir" => {
+                repo.git_dir = next.cloned();
+                i += 2;
+            }
+            "--work-tree" | "--namespace" | "--config-env" | "--super-prefix" | "--list-cmds" => i += 2,
+            w if w.starts_with("--git-dir=") => {
+                repo.git_dir = Some(w["--git-dir=".len()..].to_string());
+                i += 1;
+            }
+            w if w.starts_with('-') => i += 1,
+            _ => break,
         }
     }
-    false
+    let Some(command) = words.get(i) else { return false };
+    if command != "push" {
+        if depth > 8 {
+            return false;
+        }
+        let configured = || {
+            (!GIT_COMMANDS.contains(&command.as_str()) && repo.cwd.is_some())
+                .then(|| git_output(&repo, &["config", "--get", &format!("alias.{command}")]))
+                .flatten()
+        };
+        let alias = aliases.iter().rev().find(|(name, _)| name == command).map(|(_, value)| value.clone()).or_else(configured);
+        return match alias {
+            // `!cmd`: a shell command line, given the arguments after the alias.
+            Some(value) if value.starts_with('!') => {
+                let script = format!("{} {}", &value[1..], words[i + 1..].join(" "));
+                shell::programs(&script, repo.cwd.clone()).map_or(true, |programs| {
+                    programs.into_iter().any(|program| {
+                        let words: Vec<String> = program.words.into_iter().map(|w| w.text).collect();
+                        program.cwds.iter().any(|cwd| pushes_from(&words, cwd, git_env, depth + 1))
+                    })
+                })
+            }
+            Some(value) => {
+                let expanded: Vec<String> =
+                    words[..i].iter().cloned().chain(value.split_whitespace().map(str::to_string)).chain(words[i + 1..].iter().cloned()).collect();
+                pushes_from(&expanded, cwd, git_env, depth + 1)
+            }
+            None => false,
+        };
+    }
+    let mut operands: Vec<&String> = Vec::new();
+    let mut j = i + 1;
+    while let Some(word) = words.get(j) {
+        match word.as_str() {
+            "--" => {
+                operands.extend(&words[j + 1..]);
+                break;
+            }
+            // Every branch, main among them.
+            "--all" | "--mirror" | "--branches" => return true,
+            "-o" | "--push-option" | "--repo" | "--receive-pack" | "--exec" => j += 2,
+            w if w.starts_with('-') => j += 1,
+            _ => {
+                operands.push(word);
+                j += 1;
+            }
+        }
+    }
+    let refspecs = operands.get(1..).unwrap_or_default(); // operands[0] is the remote
+    if refspecs.is_empty() {
+        return on_protected_branch(&repo);
+    }
+    refspecs.iter().any(|spec| {
+        let last = spec.rsplit(':').next().unwrap_or_default();
+        let last = last.strip_prefix('+').unwrap_or(last);
+        let dest = last.strip_prefix("refs/heads/").or_else(|| last.strip_prefix("heads/")).unwrap_or(last);
+        runners::unresolved(spec) || PROTECTED.contains(&dest) || (dest == "HEAD" && on_protected_branch(&repo))
+    })
 }
 
 /// The text of the most recent message Shri typed, or None.
@@ -335,7 +427,7 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
     let programs = match shell::programs(command, cwd.clone()) {
         Ok(programs) => programs,
         Err(unread) if unread.parser_failed && shell::bash_accepts(command) => {
-            return text_reading::any_push(command, cwd, &pushes_to_protected).then(|| "pushing to main".into())
+            return text_reading::any_push(command, cwd, &|words, cwd| pushes_to_protected(words, cwd, &[])).then(|| "pushing to main".into())
         }
         Err(shell::Unread { why, .. }) => return Some(format!("running a command it can't read as bash ({why})")),
     };
@@ -356,7 +448,7 @@ fn any_push(programs: Vec<shell::Program>) -> bool {
         let words: Vec<String> = program.words.into_iter().map(|w| w.text).collect();
         let scripts = || words[1..].iter().filter(|w| w.trim().contains(char::is_whitespace));
         program.cwds.iter().any(|cwd| {
-            pushes_to_protected(&words, cwd)
+            pushes_to_protected(&words, cwd, &program.git_env)
                 || (runners::unresolved(&words[0])
                     && scripts().any(|script| shell::programs(script, cwd.clone()).is_ok_and(any_push)))
         })
@@ -730,6 +822,33 @@ mod tests {
             "cat <<A <<B\nx\nA\nEOF2 gh pr review --approve\nB",
         ] {
             check(&fx, command, "feat/x", None, None);
+        }
+    }
+
+    #[test]
+    fn git_options_and_push_options_are_read_as_git_reads_them() {
+        let fx = Fixture::new();
+        let feat = TempDir::repo("feat/y");
+        git(&["-C", fx.repo.path(), "checkout", "-q", "-B", "main"]);
+        let (r, f) = (fx.repo.path(), feat.path());
+        let decide = |command: String| decision_of(&json!({"tool_input": {"command": command}, "cwd": f}));
+        for command in [
+            format!("git -c a.b=c -C {r} push"),
+            format!("GIT_DIR={r}/.git git push"),
+            format!("git --git-dir={r}/.git push"),
+            format!("git --git-dir {r}/.git push"),
+            "git -c alias.p='push origin main' p".to_string(),
+            "git push --all origin".to_string(),
+            "git push --mirror origin".to_string(),
+            "git push origin heads/main".to_string(),
+            "git push origin refs/heads/main".to_string(),
+            format!("git -C {r} push -o ci.skip origin"),
+            format!("git -C {r} push --push-option ci.skip origin"),
+        ] {
+            assert_eq!(decide(command.clone()).as_deref(), DENY, "{command}");
+        }
+        for command in ["git push -o ci.skip origin feat/y", "git -c color.ui=never push origin feat/y", "git -c alias.p=status p"] {
+            assert_eq!(decide(command.to_string()), None, "{command}");
         }
     }
 

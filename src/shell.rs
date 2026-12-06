@@ -53,7 +53,12 @@ pub struct Program {
     /// The file names of the runners it runs under, outermost first.
     pub runners: Vec<String>,
     pub cwds: Arc<Cwds>,
+    /// `GIT_DIR` and `GIT_WORK_TREE` as set for it (unexpanded), last one winning.
+    pub git_env: Vec<(String, String)>,
 }
+
+/// Variables a program keeps with it: they move git to another repository.
+const GIT_ENV: [&str; 2] = ["GIT_DIR", "GIT_WORK_TREE"];
 
 /// How long reading may take: brush-parser backtracks exponentially on some malformed input (30 unclosed
 /// `(` take about half a minute), and a guard that doesn't answer lets the command through.
@@ -204,6 +209,8 @@ struct Walk {
     aliases: BTreeMap<String, String>,
     /// Trap actions set so far: each may run in whatever directory the shell is in later.
     traps: Vec<String>,
+    /// `NAME=value` in front of the simple command being read: set for it alone.
+    command_env: Vec<(String, String)>,
     bytes_left: usize,
     deadline: Instant,
 }
@@ -220,6 +227,7 @@ impl Default for Walk {
             lastpipe: false,
             aliases: BTreeMap::new(),
             traps: Vec::new(),
+            command_env: Vec::new(),
             bytes_left: usize::MAX,
             deadline: Instant::now() + READ_TIME,
         }
@@ -544,6 +552,10 @@ impl Walk {
             self.item(item, &mut words, &mut assigned, &mut stdin, &state)?;
         }
         let mut after = state.clone();
+        let command_env: Vec<(String, String)> = match words.is_empty() {
+            true => Vec::new(),
+            false => prefix_assigned.iter().map(|(name, value)| (name.clone(), value.clone().unwrap_or_else(|| SUBSTITUTION_OUTPUT.into()))).collect(),
+        };
         let assigned = match words.first().filter(|w| w.lone_var.is_none()).map(|w| w.text.as_str()) {
             None => prefix_assigned,
             Some("export" | "declare" | "typeset" | "local" | "readonly") => assigned,
@@ -580,7 +592,10 @@ impl Walk {
                 vars.remove(name);
             }
         }
-        Ok(self.run(&words, &state, stdin.as_deref())?.unwrap_or(after))
+        let outer = std::mem::replace(&mut self.command_env, command_env);
+        let ran = self.run(&words, &state, stdin.as_deref());
+        self.command_env = outer;
+        Ok(ran?.unwrap_or(after))
     }
 
     fn run(&mut self, words: &[Word], state: &State, stdin: Option<&str>) -> Result<Option<State>, String> {
@@ -635,7 +650,12 @@ impl Walk {
             + runners.iter().map(|r| r.len() + std::mem::size_of::<String>()).sum::<usize>();
         self.charge(kept)?;
         self.last_printed = runners::printed(&words, stdin);
-        self.out.push(Program { words, runners, cwds: state.cwds.clone() });
+        let git_env = GIT_ENV
+            .iter()
+            .filter_map(|name| Some((name.to_string(), state.vars.get(*name)?.clone())))
+            .chain(self.command_env.iter().filter(|(name, _)| GIT_ENV.contains(&name.as_str())).cloned())
+            .collect();
+        self.out.push(Program { words, runners, cwds: state.cwds.clone(), git_env });
         Ok(())
     }
 
