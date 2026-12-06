@@ -258,9 +258,12 @@ test('an effort its requests carried higher than set is not called lowered', asy
 test('an agent whose requests carried no effort says so', async ($, on) => {
   agents(on, [{ ...EXPLORER, lastRequest: { at: 0, model: 'claude-haiku-5-5' } }])
   await view($, 'a1')
-  await rowsOf($)
 
-  expect(await cardLines($)).toContain('Effort: high, as set; its last request carried none.')
+  const [top] = await rowsOf($)
+  expect(top).toStartWith(' Explore  Haiku 5.5 high→none  find the flaky test │')
+  const cards = await cardLines($)
+  expect(cards).toContain('Effort: none, as its last request carried it.')
+  expect(cards).toContain('Set for it: high, not what its last request carried.')
 })
 
 test('an agent that has sent no request yet shows the effort set for it', async ($, on) => {
@@ -330,6 +333,10 @@ for (const [what, text] of [
   ['a link', 'see \x1b]8;;https://example.com\x07docs\x1b]8;;\x07 here'],
   ['an erase to the end of the line', 'model\x1b[K'],
   ['a window title', '\x1b]0;my title\x07model'],
+  ['a bell', 'model\x07'],
+  ['a NUL', 'model\x00'],
+  ['a DEL', 'model\x7f'],
+  ['an 8-bit CSI', '\x9b31mmodel'],
 ] as const) {
   test(`a status line with ${what} is handed to Claude Code as it came`, async ($, on) => {
     agents(on, [EXPLORER])
@@ -347,5 +354,44 @@ test("a │ in the folder's name stays in the folder's card", async ($, on) => {
 
   const cards = await cardLines($)
   expect(cards).toContain('Working folder: ~/a│b')
+  expect(cards).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
+})
+
+test('the colour after SGR 58 is not read as styles', async ($, on) => {
+  agents(on, [])
+  await view($)
+
+  const { texts } = await textsOf($, '\x1b[58;2;1;3;7mA\x1b[0m \x1b[58;5;3mB')
+  for (const t of ['A', 'B']) {
+    const found = texts.find(x => x.text === t)
+    expect(found?.props.italic).not.toBe(true)
+    expect(found?.props.inverse).not.toBe(true)
+  }
+})
+
+test('a tab is drawn by the mod, not handed on', async ($, on) => {
+  agents(on, [])
+  await view($)
+
+  expect((await textsOf($, 'a\tb')).beneath).toBe(false)
+})
+
+test("an emoji in the folder's name leaves the context card right", async ($, on) => {
+  agents(on, [])
+  await view($)
+  await rowsOf($, { text: SCRIPT_OUTPUT.replace('~/code/app', '~/x🙂y🚀') })
+
+  const cards = await cardLines($)
+  expect(cards).toContain('Working folder: ~/x🙂y🚀')
+  expect(cards).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
+})
+
+test("a folder whose name starts with │ stays in the folder's card", async ($, on) => {
+  agents(on, [])
+  await view($)
+  await rowsOf($, { text: SCRIPT_OUTPUT.replace('~/code/app', '│app') })
+
+  const cards = await cardLines($)
+  expect(cards).toContain('Working folder: │app')
   expect(cards).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
 })
