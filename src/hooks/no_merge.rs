@@ -178,7 +178,8 @@ struct Repo {
 
 /// What `git args` prints in `repo`, trimmed, if it exits 0 within 5 s.
 fn git_output(repo: &Repo, args: &[&str]) -> Option<String> {
-    let cwd = need(&repo.cwd);
+    // An absolute `--git-dir` needs no directory to run in.
+    let cwd = Some(need(&repo.cwd)).filter(|cwd| !cwd.starts_with(shell::UNKNOWN_DIR)).unwrap_or("/");
     assert!(!cwd.contains('\0'), "embedded null byte in cwd");
     let mut git = Command::new("git");
     git.args(["-C", cwd]);
@@ -208,8 +209,19 @@ fn git_output(repo: &Repo, args: &[&str]) -> Option<String> {
     status.success().then(|| String::from_utf8_lossy(&bytes).trim_matches(py_space).to_string())
 }
 
+impl Repo {
+    /// Whether the walk knows which repository git would read: not from a directory it couldn't
+    /// resolve (without an absolute `--git-dir`), nor from a `--git-dir` it couldn't resolve.
+    fn known(&self) -> bool {
+        let dir_known = self.git_dir.as_deref().is_none_or(|dir| !runners::unresolved(dir));
+        let cwd_known = !need(&self.cwd).starts_with(shell::UNKNOWN_DIR) || self.git_dir.as_deref().is_some_and(|dir| dir.starts_with('/'));
+        dir_known && cwd_known
+    }
+}
+
+/// Whether HEAD is main, or the walk can't tell which repository git would read.
 fn on_protected_branch(repo: &Repo) -> bool {
-    git_output(repo, &["symbolic-ref", "--short", "HEAD"]).is_some_and(|b| PROTECTED.contains(&b.as_str()))
+    !repo.known() || git_output(repo, &["symbolic-ref", "--short", "HEAD"]).is_some_and(|b| PROTECTED.contains(&b.as_str()))
 }
 
 /// git's own commands: any other may be an alias from the repository's config.
@@ -241,10 +253,12 @@ fn pushes_from(words: &[String], cwd: &Option<String>, git_env: &[(String, Strin
         let next = words.get(i + 1);
         match word.as_str() {
             "-C" => {
-                // A directory the walk can't resolve (`$(git rev-parse --show-toplevel)`) is taken as this repo.
-                if let Some(dir) = next.filter(|dir| !runners::unresolved(dir)) {
-                    repo.cwd = Some(join(need(&repo.cwd), &expanduser(dir)));
-                }
+                repo.cwd = Some(match next {
+                    Some(dir) if !runners::unresolved(dir) && !need(&repo.cwd).starts_with(shell::UNKNOWN_DIR) || dir.starts_with('/') => {
+                        join(need(&repo.cwd), &expanduser(dir))
+                    }
+                    _ => shell::UNKNOWN_DIR.to_string(),
+                });
                 i += 2;
             }
             "-c" => {
@@ -271,11 +285,11 @@ fn pushes_from(words: &[String], cwd: &Option<String>, git_env: &[(String, Strin
         if depth > 8 {
             return false;
         }
-        let configured = || {
-            (!GIT_COMMANDS.contains(&command.as_str()) && repo.cwd.is_some())
-                .then(|| git_output(&repo, &["config", "--get", &format!("alias.{command}")]))
-                .flatten()
-        };
+        let own = GIT_COMMANDS.contains(&command.as_str());
+        if !own && !repo.known() {
+            return true; // an alias in a repository the walk can't find may push
+        }
+        let configured = || (!own).then(|| git_output(&repo, &["config", "--get", &format!("alias.{command}")])).flatten();
         let alias = aliases.iter().rev().find(|(name, _)| name == command).map(|(_, value)| value.clone()).or_else(configured);
         return match alias {
             // `!cmd`: a shell command line, given the arguments after the alias.
@@ -445,7 +459,7 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
 /// command lines count as scripts it runs.
 fn any_push(programs: Vec<shell::Program>) -> bool {
     programs.into_iter().any(|program| {
-        let words: Vec<String> = program.words.into_iter().map(|w| w.text).collect();
+        let words: Vec<String> = program.words.into_iter().map(shell::Word::path).collect();
         let scripts = || words[1..].iter().filter(|w| w.trim().contains(char::is_whitespace));
         program.cwds.iter().any(|cwd| {
             pushes_to_protected(&words, cwd, &program.git_env)
@@ -850,6 +864,31 @@ mod tests {
         for command in ["git push -o ci.skip origin feat/y", "git -c color.ui=never push origin feat/y", "git -c alias.p=status p"] {
             assert_eq!(decide(command.to_string()), None, "{command}");
         }
+    }
+
+    #[test]
+    fn cd_forms_bash_follows_are_followed() {
+        let fx = Fixture::new();
+        let feat = TempDir::repo("feat/y");
+        git(&["-C", fx.repo.path(), "checkout", "-q", "-B", "main"]);
+        let (r, f) = (fx.repo.path(), feat.path());
+        let decide = |command: String| decision_of(&json!({"tool_input": {"command": command}, "cwd": f}));
+        let parent = std::path::Path::new(r).parent().unwrap().to_str().unwrap();
+        let name = std::path::Path::new(r).file_name().unwrap().to_str().unwrap();
+        for command in [
+            format!("cd -P {r} && git push"),
+            format!("cd -- {r} && git push"),
+            format!("builtin cd {r}; git push"),
+            format!("command cd {r}; git push"),
+            format!("cd {r}; cd /tmp; cd -; git push"),
+            format!("CDPATH={parent}; cd {name}; git push"),
+            format!("d={r}; cd $d; git push"),
+            format!("pushd {r}; git push"),
+            format!("pushd {r}; cd /tmp; popd; git push"),
+        ] {
+            assert_eq!(decide(command.clone()).as_deref(), DENY, "{command}");
+        }
+        assert_eq!(decide(format!("(cd {r}); git push")), None);
     }
 
     #[test]
