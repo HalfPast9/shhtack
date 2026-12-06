@@ -92,7 +92,7 @@ if [ -n "${unwritable:-}" ]; then
 elif ! command -v cargo > /dev/null; then
   cause="cargo isn't on the hooks' PATH"
 elif [ -n "${stale_but_answers:-}" ]; then
-  cause="a source change doesn't compile (log: $root/build.log)"
+  cause="a source changed and the rebuild failed (log: $root/build.log)"
 else
   cause="it didn't build or didn't run (log: $root/build.log)"
 fi
