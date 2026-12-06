@@ -58,11 +58,11 @@ This part is TypeScript, not Rust or bash: Claude Code loads a mod only as a Typ
 `statusline/statusline.sh` is a two-line Claude Code status line:
 
 ```
- CLAUDE  Opus 5.5  ~/code/app │ ▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱ 25% 101k │ 5h 37% ↻2h13m 7d 61%
+ CLAUDE  Opus 5.5  ~/code/app │ ▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱ 25% 101k │ 5h 37% ↻2h13m 7d 61% ↻3d04h
 ■ mcp 18k  ■ tools 5.2k  ■ sys 2.7k  ■ skills 5.8k  ■ mem 1.1k  ■ other 1.7k  ■ msgs 67k  ■ buf 33k  ■ free 272k
 ```
 
-- **First line.** A badge, the model and the folder. Then a 20-cell context bar split into `/context`'s categories and in its colours, with the percentage used and the token count. Then the 5-hour limit with the time until it resets. The 7-day limit appears once it passes 50%. Percentages turn yellow at 50% and red at 80%.
+- **First line.** A badge, the model and the folder. Then a 20-cell context bar split into `/context`'s categories and in its colours, with the percentage used and the token count. Then the 5-hour and 7-day limits, each with the time until it resets (`2h13m`, or `3d04h` once a reset is a day or more away). Claude Code sends the limits only on Pro, Max and Ultra plans, after the first reply. Percentages turn yellow at 50% and red at 80%.
 - **Second line.** The legend: each category's colour and tokens.
 
 The status line input has no per-category breakdown, so `statusline/context-breakdown.sh` runs a headless `claude -p /context` for the folder in the background, with shhtack turned off for that run, and caches the result for 6 hours under `~/.cache/claude-statusline/`. Until the first run finishes, the split is approximate: the first request's setup tokens show as MCP tools and the rest as messages.
