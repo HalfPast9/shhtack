@@ -93,6 +93,26 @@ fn guards_fail_closed_on_an_empty_binary() {
     }
 }
 
+/// A binary broken after cargo built it is rebuilt, and the guard then judges the command itself.
+#[test]
+fn a_broken_binary_is_rebuilt() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Kept between runs, so only the first run builds the dependencies.
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("launcher-built");
+    let bin = target.join("release/shhtack-hooks");
+    let cargo_dir = Path::new(env!("CARGO")).parent().unwrap();
+    let path = format!("{}:/usr/bin:/bin", cargo_dir.display());
+    let attributed = "git commit -m 'fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>'";
+    let breaks: [(&str, fn(&Path)); 1] = [("emptied in place", |bin| fs::write(bin, "").unwrap())];
+    assert_eq!(run("no_attribution", &target, &path, "ls"), "", "a fresh build allows ls");
+    for (how, break_it) in breaks {
+        break_it(&bin);
+        let reason = denial("no_attribution", &run("no_attribution", &target, &path, attributed));
+        assert!(reason.contains("AI attribution line"), "{how}: {reason}");
+        assert_eq!(run("no_attribution", &target, &path, "ls"), "", "{how}");
+    }
+}
+
 #[test]
 fn session_start_says_the_mode_did_not_load() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
