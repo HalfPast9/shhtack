@@ -34,7 +34,7 @@ build() {
 
 check() {
   [ ! -L "$bin" ] || return 1
-  # Without timeout on the PATH, a binary that hangs holds the hook until its timeout in hooks.json.
+  # Without timeout(1) on the PATH, a binary that hangs holds the hook until hooks.json stops it.
   bound=
   command -v timeout > /dev/null && bound="timeout 3"
   case $($bound "$bin" --version < /dev/null 2> /dev/null 9>&-) in
@@ -52,10 +52,9 @@ failed() {
 
 refresh() {
   failed && built && return 1
-  # A git checkout whose binary answers but is older than a source: only a failed build can deny it.
-  check && { built && return 0; uncompiled=1; }
+  check && { built && return 0; stale_but_answers=1; }
   build build || return 1
-  uncompiled=
+  stale_but_answers=
   # cargo leaves the binary alone when no real input changed (an editor's swap file, a touched Cargo.toml).
   touch -c "$bin"
   check && return 0
@@ -85,7 +84,7 @@ fi
 
 if ! command -v cargo > /dev/null; then
   cause="cargo isn't on the hooks' PATH"
-elif [ -n "${uncompiled:-}" ]; then
+elif [ -n "${stale_but_answers:-}" ]; then
   cause="a source change doesn't compile (log: $root/build.log)"
 else
   cause="it didn't build or didn't run (log: $root/build.log)"
