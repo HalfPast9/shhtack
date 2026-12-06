@@ -278,6 +278,29 @@ fn a_read_only_plugin_runs_a_binary_that_answers() {
 }
 
 #[test]
+fn the_repair_command_runs_from_a_path_with_spaces() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::new("my plugin");
+    for target in [None, Some(plugin.root.join("my target"))] {
+        let child = spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", target.as_deref(), &plugin.path(), "ls");
+        let reason = denial("repair", &finish("no_merge", child));
+        let (_, repair) = reason.split_once("Shri has to rebuild it in a terminal").expect(&reason);
+        let (_, repair) = repair.split_once(" until it runs: ").expect(&reason);
+        let _ = fs::remove_file(plugin.root.join("cargo.log"));
+        plugin.cargo("");
+        let status = Command::new("sh").arg("-c").arg(repair).env("PATH", plugin.path()).env_remove("CARGO_TARGET_DIR").status().unwrap();
+        assert!(status.success(), "{repair}");
+        let manifest = format!("|--manifest-path|{}|", plugin.root.join("Cargo.toml").display());
+        let target = target.map(|t| t.display().to_string()).unwrap_or_default();
+        for call in plugin.cargo_calls() {
+            assert!(call.starts_with(&format!("{target}|")) && call.ends_with(&manifest), "{call}");
+        }
+        assert_eq!(plugin.cargo_calls().len(), 2, "{repair}");
+        plugin.cargo("exit 101");
+    }
+}
+
+#[test]
 fn a_broken_binary_is_rebuilt() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let cached_target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("launcher-built");
