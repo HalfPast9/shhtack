@@ -64,6 +64,7 @@ function applySgr(style: Style, params: number[]): Style {
     else if (p >= 90 && p <= 97) s.color = xterm(p - 90 + 8)
     else if (p >= 40 && p <= 47) s.backgroundColor = xterm(p - 40)
     else if (p >= 100 && p <= 107) s.backgroundColor = xterm(p - 100 + 8)
+    else if (p === 58) i += params[i + 1] === 5 ? 2 : params[i + 1] === 2 ? 4 : 0
     else if (p === 38 || p === 48) {
       const key = p === 38 ? 'color' : 'backgroundColor'
       if (params[i + 1] === 5) {
@@ -125,7 +126,8 @@ function level(pct: number): string {
 }
 
 function bars(row: Cell[]): number[] {
-  return row.flatMap((c, i) => (c.ch === '│' && !row[i - 1]?.style.dimColor ? [i] : []))
+  const space = (c: Cell | undefined) => c?.ch === ' ' && !c.style.dimColor
+  return row.flatMap((c, i) => (c.ch === '│' && c.style.dimColor && space(row[i - 1]) && space(row[i + 1]) ? [i] : []))
 }
 
 function paint(bar: Bar): Bar {
@@ -158,7 +160,7 @@ function mainBar(text: string): Bar {
   mark(top, /7d \d+%(?: ↻\w+)?/g, () => '7d')
 
   const plain = plainOf(top)
-  const ctx = plain.slice(first + 1, second).match(/(\d+)% (\S+)/)
+  const ctx = [...plain].slice(first + 1, second).join('').match(/(\d+)% (\S+)/)
   const ctxPct = Number(ctx?.[1] ?? 0)
   const tok = ctx?.[2] ?? '?'
   const ctxTokens = tokens(tok)
@@ -251,15 +253,14 @@ function agentBar(agent: AgentInfo | undefined, main: Bar): Bar {
     cards.push({ seg: 'model', lines: [`Model: ${model}`] })
   }
   const set = agent.effort
-  const carried = agent.lastRequest?.effort
-  if (set !== undefined || carried !== undefined) {
+  const carried = agent.lastRequest ? (agent.lastRequest.effort ?? 'none') : undefined
+  if (set !== undefined || agent.lastRequest?.effort !== undefined) {
     const differs = set !== undefined && carried !== undefined && set !== carried
-    const sent = agent.lastRequest ? 'its last request carried none.' : 'it has sent no request yet.'
     top.push(...cells(' '), ...cells(differs ? `${set}→${carried}` : String(carried ?? set), { bold: true }, 'effort'))
     cards.push({
       seg: 'effort',
       lines: [
-        `Effort: ${carried ?? set}${carried === undefined ? `, as set; ${sent}` : ', as its last request carried it.'}`,
+        `Effort: ${carried ?? set}${carried === undefined ? ', as set; it has sent no request yet.' : ', as its last request carried it.'}`,
         set === undefined ? 'None set for it: it takes the session’s.' : `Set for it: ${set}${differs ? ', not what its last request carried.' : '.'}`,
       ],
     })
@@ -322,7 +323,7 @@ const scope = (seg: string) => `sl-${seg}`
 
 export const register: Register = on => {
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
-    if (!e.props.text || /\x1b(?!\[[0-9;]*m)/.test(e.props.text)) return next(e)
+    if (!e.props.text || /\x1b(?!\[[0-9;]*m)|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f]/.test(e.props.text)) return next(e)
     const main = mainBar(e.props.text)
     const shown = viewed === undefined ? main : agentBar((await $.agent.list()).find(a => a.id === viewed), main)
     if (JSON.stringify(shown.cards) !== JSON.stringify(cards)) {
