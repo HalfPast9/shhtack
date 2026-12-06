@@ -1015,6 +1015,20 @@ mod tests {
             ("how are the agents working on it", None),
             ("why is CI red like this", None),
             ("is there a reason u deleted that file", None),
+            ("i dont get it at all", Some("teach")),
+            ("i still dont get it lol", Some("teach")),
+            ("i dont get it tbh", Some("teach")),
+            ("i dont get this part", Some("teach")),
+            ("i dont get it\nwhat is the estimator for", Some("teach")),
+            ("i didnt get it to compile", None),
+            ("how does it all work", Some("how")),
+            ("how does it actually work", Some("how")),
+            ("how does it even work", Some("how")),
+            ("why does it look like this", Some("why")),
+            ("is there a reason?", Some("why")),
+            ("was there a reason", Some("why")),
+            ("i want to make a game", Some("reframe")),
+            ("i want to make a quick fix", None),
         ] {
             if fits(prompt, false) != want {
                 misses.push(format!("{prompt}: got {:?}, want {want:?}", fits(prompt, false)));
