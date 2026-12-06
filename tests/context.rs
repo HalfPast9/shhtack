@@ -434,6 +434,13 @@ fn a_self_paced_proactive_loop_fires_as_loop() {
 }
 
 #[test]
+fn a_self_paced_loop_fires_its_trimmed_line() {
+    for opener in ["/loop  check the deploy", "/loop\tcheck the deploy", "/loop check the deploy "] {
+        self_paced_firings_leave_the_away_clock(opener);
+    }
+}
+
+#[test]
 fn typing_the_command_a_self_paced_loop_runs_resets_the_away_clock() {
     let t = Nudges::new();
     t.prompt_at("fix the build", "a", 1_000);
