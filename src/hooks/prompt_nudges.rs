@@ -116,10 +116,17 @@ const CORRECTION_CLASSES: [(&str, &str); 5] = [
 ];
 // The regex crate is built without unicode-case, so INJECTED's re.IGNORECASE is spelled out by
 // `ignore_case`. Python's \s also matches \x1c-\x1f; Rust's (Unicode White_Space) doesn't.
-const INJECTED_TAGS: [&str; 14] = [
+const INJECTED_TAGS: [&str; 21] = [
     "agent-message",
     "task-notification",
     "system-reminder",
+    "teammate-message",
+    "cross-session-message",
+    "channel",
+    "tick",
+    "mcp-resource-update",
+    "mcp-polling-update",
+    "fork-boilerplate",
     "command-name",
     "command-message",
     "command-args",
@@ -132,8 +139,11 @@ const INJECTED_TAGS: [&str; 14] = [
     "bash-exit-code",
     "artifact-content",
 ];
-const INJECTED_TEXTS: [&str; 2] =
-    ["Another Claude session sent a message", "This session is being continued from a previous conversation"];
+const INJECTED_TEXTS: [&str; 3] = [
+    "Another Claude session sent a message",
+    "A peer session sent a message",
+    "This session is being continued from a previous conversation",
+];
 
 /// A literal matched the way Python's re.IGNORECASE matches it: each ASCII letter also matches its
 /// other case and the non-ASCII letters that lowercase (or case-fold) to it.
