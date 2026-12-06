@@ -117,7 +117,7 @@ const CORRECTION_CLASSES: [(&str, &str); 5] = [
         r"\bwhy (did|are|would) (u|you)\b|\bthats (wrong|not what)|\bnot what i (said|asked|meant)|\bi (said|told (u|you))\b|^(undo|revert)\b",
     ),
 ];
-const INJECTED_TAGS: [&str; 21] = [
+pub(crate) const INJECTED_TAGS: [&str; 21] = [
     "agent-message",
     "task-notification",
     "system-reminder",
@@ -140,10 +140,11 @@ const INJECTED_TAGS: [&str; 21] = [
     "bash-exit-code",
     "artifact-content-authored-by-others",
 ];
-const INJECTED_TEXTS: [&str; 7] = [
+pub(crate) const INJECTED_TEXTS: [&str; 8] = [
     "Another Claude session sent a message",
     "A peer session sent a message",
     "This session is being continued from a previous conversation that ran out of context.",
+    "This session is being continued from another machine.",
     "# Autonomous loop check",
     "# Autonomous loop tick",
     "# /loop tick \u{2014}",
@@ -168,7 +169,7 @@ fn case_variants(c: char) -> String {
 
 /// A prompt Claude Code wrote, not Shri: after whitespace (Python's, `\x1c`-`\x1f` included), a listed text, or a
 /// listed tag name after `<` and ended by whitespace, `/` or `>`, each matched under that case rule.
-fn injected(prompt: &str) -> bool {
+pub(crate) fn injected(prompt: &str) -> bool {
     let start = prompt.trim_start_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c));
     let after = |literal: &str| {
         let mut rest = start.chars();
