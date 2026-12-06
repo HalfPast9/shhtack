@@ -174,11 +174,29 @@ fn slash_command(prompt: &str) -> Option<&str> {
     is_name.then_some(name)
 }
 
+/// The prompt without collapsed pastes or `>`-quoted lines. Claude Code puts a paste between a
+/// `<pasted_content id="…">` line and a `</pasted_content id="…">` line. Ids are unique within a
+/// prompt, so the paste ends at the last closing line with its id: an earlier one is pasted text.
+/// An opening line with no closing line is kept, so it can't hide what Shri typed after it.
 fn without_pastes_or_quotes(prompt: &str) -> String {
-    static PASTE: OnceLock<Regex> = OnceLock::new();
-    let paste = PASTE.get_or_init(|| Regex::new(r"(?s)<pasted_content\b[^>]*>.*?(</pasted_content\b[^>]*>|\z)").expect("valid regex"));
-    let unpasted = paste.replace_all(prompt, "\n");
-    unpasted.lines().filter(|line| !line.trim_start().starts_with('>')).collect::<Vec<_>>().join("\n")
+    let lines: Vec<&str> = prompt.lines().collect();
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let closing = lines[i]
+            .strip_prefix("<pasted_content")
+            .filter(|attrs| attrs.starts_with([' ', '>']) && attrs.ends_with('>'))
+            .map(|attrs| format!("</pasted_content{attrs}"));
+        if let Some(len) = closing.and_then(|closing| lines[i + 1..].iter().rposition(|line| *line == closing)) {
+            i += len + 2;
+            continue;
+        }
+        if !lines[i].trim_start().starts_with('>') {
+            kept.push(lines[i]);
+        }
+        i += 1;
+    }
+    kept.join("\n")
 }
 
 fn normalize(prompt: &str) -> String {
