@@ -218,27 +218,74 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
 /// the rest after a leading `^\d+[smhd]$` token, or the input before a trailing `every <N><unit>` or
 /// `every <unit-word>` clause and any `,` or `;` ahead of it. Haiku also read a leading `every 1m` as an
 /// interval in one live run, outside the skill's rules, so that loop's line is kept both ways.
+///
+/// The clauses are parsed by hand, not by a regex: each hook run is a new process, and compiling one cost every
+/// `/loop` about 1 ms.
 fn loop_firings(args: &str) -> Vec<String> {
-    static EVERY: OnceLock<(Regex, Regex)> = OnceLock::new();
-    let every = || EVERY.get_or_init(|| {
-        let words = "secs?|seconds?|mins?|minutes?|hrs?|hours?|days?";
-        let interval = format!(r"every\s+(?:\d+\s*(?:[smhd]|{words})|{words})");
-        let leading = Regex::new(&format!(r"(?i)\A{interval}\s+")).expect("valid regex");
-        let trailing = Regex::new(&format!(r"(?i)(?:\s*[,;])?\s+{interval}\s*[[:punct:]]*\s*\z")).expect("valid regex");
-        (leading, trailing)
-    });
     let args = args.trim();
     let is_interval = |token: &str| {
         token.strip_suffix(['s', 'm', 'h', 'd']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     };
-    let fixed = match args.split_once(char::is_whitespace) {
-        Some((interval, rest)) if is_interval(interval) => Some(rest.trim_start()),
-        _ => {
-            let (leading, trailing) = every();
-            leading.find(args).map(|clause| &args[clause.end()..]).or_else(|| trailing.find(args).map(|clause| &args[..clause.start()]))
+    let space = char::is_whitespace;
+    let leading = || {
+        after_every(args).into_iter().find_map(|rest| Some(rest.trim_start_matches(space)).filter(|prompt| prompt.len() < rest.len()))
+    };
+    let ends_clause = |rest: &str| {
+        rest.trim_start_matches(space).trim_start_matches(|c: char| c.is_ascii_punctuation()).is_empty()
+    };
+    // A trailing clause is made of these characters and nothing after it spells `every`, so only the last `every`
+    // in the run of them that ends the input can start it.
+    let clause_char = |c: char| {
+        space(c) || c.is_ascii_punctuation() || c == 'ſ' || "everysecondminuthad".contains(c.to_ascii_lowercase()) || is_decimal_digit(c)
+    };
+    let trailing = || {
+        let start = args.trim_end_matches(clause_char).len();
+        let at = start + args[start..].to_ascii_lowercase().rfind("every")?;
+        if !args[..at].ends_with(space) || !after_every(&args[at..]).into_iter().any(ends_clause) {
+            return None;
         }
+        let prompt = args[..at].trim_end_matches(space);
+        Some(prompt.strip_suffix([',', ';']).map_or(prompt, |p| p.trim_end_matches(space)))
+    };
+    let fixed = match args.split_once(space) {
+        Some((interval, rest)) if is_interval(interval) => Some(rest.trim_start()),
+        _ => leading().or_else(trailing),
     };
     [format!("/loop {args}")].into_iter().chain(fixed.map(str::to_string)).collect()
+}
+
+/// What can follow an `every <N><unit>` or `every <unit-word>` clause at the start of `text`, one entry per unit
+/// that fits. The units nest (`m`, `min`, `mins`), so at most one entry starts with a non-letter. It matches as the
+/// regex `(?i)every\s+(?:\d+\s*(?:[smhd]|<words>)|<words>)` did: whitespace is Unicode's, a digit is any Unicode
+/// decimal digit, and a letter matches either ASCII case, or `ſ` for `s`.
+fn after_every(text: &str) -> Vec<&str> {
+    const WORDS: [&str; 14] = ["sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "hr", "hrs", "hour", "hours", "day", "days"];
+    let Some(spaced) = without_word(text, "every") else { return Vec::new() };
+    let rest = spaced.trim_start_matches(char::is_whitespace);
+    if rest.len() == spaced.len() {
+        return Vec::new();
+    }
+    let number = rest.trim_start_matches(is_decimal_digit);
+    let (unit, letters) = if number.len() < rest.len() {
+        (number.trim_start_matches(char::is_whitespace), ["s", "m", "h", "d"].as_slice())
+    } else {
+        (rest, [].as_slice())
+    };
+    letters.iter().chain(&WORDS).filter_map(|word| without_word(unit, word)).collect()
+}
+
+/// `text` after a leading `word` of lowercase ASCII letters, matched as the regex crate's `(?i)` matches them: either
+/// case, and `ſ` for `s` (the only other match for the letters `loop_firings` uses).
+fn without_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let mut rest = text.chars();
+    word.chars().all(|w| rest.next().is_some_and(|c| c.eq_ignore_ascii_case(&w) || (w == 's' && c == 'ſ'))).then_some(rest.as_str())
+}
+
+/// The regex crate's `\d`: Unicode's decimal digits. Only a non-ASCII number pays for the regex.
+fn is_decimal_digit(c: char) -> bool {
+    static DIGIT: OnceLock<Regex> = OnceLock::new();
+    let unicode_digit = || DIGIT.get_or_init(|| Regex::new(r"\A\d\z").expect("valid regex")).is_match(c.encode_utf8(&mut [0; 4]));
+    c.is_ascii_digit() || (!c.is_ascii() && c.is_numeric() && unicode_digit())
 }
 
 fn fnv1a(text: &str) -> String {
