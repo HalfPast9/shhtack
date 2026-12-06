@@ -1182,10 +1182,13 @@ fn cd(words: &[Word], state: &State) -> Option<Cwds> {
             _ if dir.starts_with(UNKNOWN_DIR) => UNKNOWN_DIR.to_string(),
             _ => join(dir, &target),
         };
-        moved.insert(Some(here(cwd)));
-        for entry in &cdpath {
-            moved.insert(Some(if entry.is_empty() { here(cwd) } else { here(&join(cwd, entry)) }));
+        let tried: Vec<String> =
+            std::iter::once(here(cwd)).chain(cdpath.iter().map(|entry| if entry.is_empty() { here(cwd) } else { here(&join(cwd, entry)) })).collect();
+        // A cd to a directory that isn't there fails, and the shell stays where it was.
+        if tried.iter().all(|dir| dir.starts_with('/') && !std::path::Path::new(dir).is_dir()) {
+            moved.insert(Some(cwd.clone()));
         }
+        moved.extend(tried.into_iter().map(Some));
     }
     Some(moved)
 }

@@ -1418,6 +1418,14 @@ mod tests {
     }
 
     #[test]
+    fn a_cd_to_a_missing_directory_leaves_the_shell_where_it_was() {
+        // bash's cd fails and the push runs from the repository on main; main's reading denied it.
+        let fx = Fixture::new();
+        check(&fx, "cd no-such-dir 2>/dev/null; git push", "main", None, DENY);
+        check(&fx, "cd no-such-dir 2>/dev/null; git push", "feat/x", None, None);
+    }
+
+    #[test]
     fn cds_past_the_limit_are_denied_not_read_as_main_did() {
         // Main's reading misses a push through a variable: past the walk's own limit, deny.
         let cds: String = (0..7).map(|i| format!("true || cd d{i}; ")).collect();
