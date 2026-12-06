@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::shell::{self, shlex_split};
+use crate::shell::{self, expanduser, join, shlex_split, State};
 use crate::out;
 
 const PROTECTED: [&str; 2] = ["main", "master"];
@@ -163,57 +163,6 @@ fn splitlines(text: &str) -> Vec<&str> {
         lines.push(&text[start..]);
     }
     lines
-}
-
-/// `os.path.join(a, b)`.
-fn join(a: &str, b: &str) -> String {
-    if b.starts_with('/') || a.is_empty() {
-        b.to_string()
-    } else if a.ends_with('/') {
-        format!("{a}{b}")
-    } else {
-        format!("{a}/{b}")
-    }
-}
-
-/// The home directory /etc/passwd gives for the entry whose `field` (0 = name, 2 = uid) is `value`.
-fn passwd_home(field: usize, value: &str) -> Option<String> {
-    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
-    passwd.lines().find_map(|line| {
-        let parts: Vec<&str> = line.split(':').collect();
-        (parts.len() >= 7 && parts[field] == value).then(|| parts[5].to_string())
-    })
-}
-
-fn own_uid() -> Option<String> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = status.lines().find(|l| l.starts_with("Uid:"))?;
-    line.split_whitespace().nth(1).map(str::to_string)
-}
-
-/// `os.path.expanduser(path)`.
-fn expanduser(path: &str) -> String {
-    if !path.starts_with('~') {
-        return path.to_string();
-    }
-    let i = path[1..].find('/').map_or(path.len(), |n| n + 1);
-    let home = if i == 1 {
-        match std::env::var_os("HOME") {
-            Some(home) => Some(home.to_string_lossy().into_owned()),
-            None => own_uid().and_then(|uid| passwd_home(2, &uid)),
-        }
-    } else {
-        passwd_home(0, &path[1..i])
-    };
-    let Some(home) = home else {
-        return path.to_string();
-    };
-    let joined = format!("{}{}", home.trim_end_matches('/'), &path[i..]);
-    if joined.is_empty() {
-        "/".into()
-    } else {
-        joined
-    }
 }
 
 // --- The hook -------------------------------------------------------------------------------------
@@ -388,22 +337,14 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
             return Some(what.to_string());
         }
     }
-    let commands = match shell::commands(command) {
+    let commands = match shell::commands(command, State::at(cwd)) {
         Ok(commands) => commands,
         Err(why) => return Some(format!("running a command it can't read as bash ({why})")),
     };
-    let mut cwd = cwd;
     for simple in commands {
         let words: Vec<String> = simple.words.into_iter().map(|w| w.text).collect();
-        // Follow `cd` through the command: the push runs where the last cd left it, not where the shell started.
-        if words.first().is_some_and(|w| w == "cd") && words.len() <= 2 {
-            let target = words.get(1).cloned().unwrap_or_else(|| "~".into());
-            if target != "-" {
-                cwd = Some(join(need(&cwd), &expanduser(&target)));
-            }
-            continue;
-        }
-        if pushes_to_protected(&words, &cwd) {
+        // The push runs wherever the cds before it may have left the shell, not only where it started.
+        if simple.state.cwds.iter().any(|cwd| pushes_to_protected(&words, cwd)) {
             return Some("pushing to main".into());
         }
     }
@@ -616,6 +557,51 @@ mod tests {
         check(&fx, &format!("git -C {o} push -u origin HEAD"), "main", None, None);
         check(&fx, &format!("cd {o} && cd {r} && git push"), "main", None, DENY);
         check(&fx, &format!("cd {o} && git push origin main"), "main", None, DENY);
+    }
+
+    #[test]
+    fn follows_only_the_cds_that_move_the_shell_running_the_push() {
+        // Each cd here runs in a subshell, a function body, a background job or a branch not taken (or
+        // goes somewhere unknown), so the push may still run in the repo on main.
+        let fx = Fixture::new();
+        let other = TempDir::repo("feat/y");
+        let o = other.path();
+        for command in [
+            format!("(cd {o} && ls); git push"),
+            format!("echo $(cd {o}); git push"),
+            format!("ROOT=$(cd {o} && pwd); git push"),
+            format!("cd {o} | cat; git push"),
+            format!("cd {o} & git push"),
+            format!("f() {{ cd {o}; }}; git push"),
+            format!("if false; then cd {o}; fi; git push"),
+            format!("false && cd {o}; git push"),
+            format!("cd \"$(git -C {o} rev-parse --show-toplevel)\" && git push"),
+            format!("cd $(echo {o}) && git push"),
+        ] {
+            check(&fx, &command, "main", None, DENY);
+        }
+        check(&fx, &format!("if true; then cd {o}; else cd {o}; fi; git push"), "main", None, None);
+        check(&fx, &format!("{{ cd {o}; }}; git push"), "main", None, None);
+        check(&fx, &format!("cd {o} && (git push)"), "main", None, None);
+        // From a feature branch, a cd into the repo on main that a subshell keeps to itself.
+        let r = fx.repo.path();
+        let feat = TempDir::repo("feat/z");
+        let event = json!({"tool_input": {"command": format!("(cd {r} && ls); git push")}, "cwd": feat.path()});
+        git(&["-C", r, "checkout", "-q", "-B", "main"]);
+        assert_eq!(decision_of(&event), None);
+    }
+
+    #[test]
+    fn a_cd_to_where_bash_expands_keeps_the_directory_it_left() {
+        // Seen in review: from a subdirectory, the cd's target became the literal `<cwd>/$(…)`.
+        let fx = Fixture::new();
+        let sub = fx.repo.0.join("sub");
+        std::fs::create_dir_all(&sub).expect("subdir");
+        git(&["-C", fx.repo.path(), "checkout", "-q", "-B", "main"]);
+        for command in ["cd \"$(git rev-parse --show-toplevel)\" && git push origin HEAD", "cd $(git rev-parse --show-toplevel) && git push"] {
+            let event = json!({"tool_input": {"command": command}, "cwd": sub.to_str().unwrap()});
+            assert_eq!(decision_of(&event).as_deref(), DENY, "{command}");
+        }
     }
 
     #[test]

@@ -4,7 +4,6 @@
 //! The wrapper caps all agent work in one systemd slice and waits for room before starting, so parallel
 //! agents can't run the laptop out of memory. Generalized from the hackathon's "RESOURCES FIRST" rule.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -12,7 +11,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::out;
-use crate::shell::{self, SimpleCommand, Word};
+use crate::shell::{self, SimpleCommand, State, Word};
 
 const HEAVY: &str = r"^(?x)(
     (npx\s+|pnpm\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
@@ -101,26 +100,19 @@ fn takes_next_word(option: &str, runner: &Runner) -> bool {
 }
 
 fn unwrapped_heavy(script: &str) -> Result<Option<String>, String> {
-    check_script(script, &HashSet::new())
+    check_script(script, State::at(None))
 }
 
-fn check_script(script: &str, wrapper_vars: &HashSet<String>) -> Result<Option<String>, String> {
-    let commands = shell::commands(script)?;
-    let mut wrappers = wrapper_vars.clone();
-    for (name, value) in commands.iter().flat_map(|c| &c.assignments) {
-        if file_name(&value.text) == "shhtack-run" {
-            wrappers.insert(name.clone());
-        }
-    }
-    for command in &commands {
-        if let Some(found) = check_command(command, &wrappers)? {
+fn check_script(script: &str, start: State) -> Result<Option<String>, String> {
+    for command in shell::commands(script, start)? {
+        if let Some(found) = check_command(&command)? {
             return Ok(Some(found));
         }
     }
     Ok(None)
 }
 
-fn check_command(command: &SimpleCommand, wrappers: &HashSet<String>) -> Result<Option<String>, String> {
+fn check_command(command: &SimpleCommand) -> Result<Option<String>, String> {
     static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
     static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
     static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
@@ -129,7 +121,7 @@ fn check_command(command: &SimpleCommand, wrappers: &HashSet<String>) -> Result<
     loop {
         let Some(first) = words.first() else { return Ok(None) };
         if let Some(var) = &first.lone_var {
-            if wrappers.contains(var) {
+            if command.state.vars.get(var).is_some_and(|text| file_name(text) == "shhtack-run") {
                 return Ok(None);
             }
             words = &words[1..];
@@ -157,7 +149,7 @@ fn check_command(command: &SimpleCommand, wrappers: &HashSet<String>) -> Result<
         }
         if SHELLS.contains(&name) {
             return match shell_command_string(&words[1..]) {
-                Some(script) => check_script(&script.text, wrappers),
+                Some(script) => check_script(&script.text, command.state.clone()),
                 None => Ok(None),
             };
         }
@@ -348,6 +340,20 @@ mod tests {
         assert_eq!(decision("W=$HOME/s/bin/shhtack-run; $W cargo test"), None);
         assert_eq!(decision("R=/x/bin/shhtack-run; for t in a b; do $R cargo test $t; done"), None);
         assert_eq!(decision("W=/x/bin/shhtack-run; time $W cargo test"), None);
+    }
+
+    #[test]
+    fn the_wrapper_variable_counts_only_where_bash_keeps_it() {
+        // Set in a subshell, a substitution, a branch that may not run, or for one command's environment.
+        assert!(denied("(W=/x/bin/shhtack-run); $W cargo test"));
+        assert!(denied("echo $(W=/x/bin/shhtack-run); $W cargo test"));
+        assert!(denied("if false; then W=/x/bin/shhtack-run; fi; $W cargo test"));
+        assert!(denied("W=/x/bin/shhtack-run env; $W cargo test"));
+        assert!(denied("W=/x/bin/shhtack-run | cat; $W cargo test"));
+        assert!(denied("W=/x/bin/shhtack-run; W=/x/bin/foo; $W cargo test"));
+        assert!(denied("W=/x/bin/shhtack-run; unset W; $W cargo test"));
+        assert_eq!(decision("if [ -d x ]; then W=/x/bin/shhtack-run; else W=/x/bin/shhtack-run; fi; $W cargo test"), None);
+        assert_eq!(decision("{ W=/x/bin/shhtack-run; }; $W cargo test"), None);
     }
 
     #[test]
