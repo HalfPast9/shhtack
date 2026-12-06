@@ -11,7 +11,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::runners::file_name;
-use crate::shell::{self, State};
+use crate::shell;
 use crate::{out, text_reading};
 
 const HEAVY: &str = r"^(?x)(
@@ -47,7 +47,7 @@ fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
     static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
     static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
 
-    for program in shell::programs(script, State::at(None))? {
+    for program in shell::programs(script, None)? {
         if program.runners.iter().any(|r| EXEMPT_RUNNERS.contains(&r.as_str())) {
             continue;
         }
