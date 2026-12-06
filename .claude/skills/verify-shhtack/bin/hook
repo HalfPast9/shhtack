@@ -15,7 +15,7 @@
 #                            runs the candidate only and prints each case whose decision differs from want
 # Output: one line per case and side, "<case> <side> <DECISION> <secs>s <maxrss>kB rc=<n> <reason>", with
 # "<< differs" after a candidate line whose decision class differs from the baseline's. Every event, output and
-# stderr is kept under $SHHTACK_VERIFY_RUN/evidence/hook/.
+# stderr is kept under $SHHTACK_VERIFY_RUN/evidence/hook/call-<n>/, a dir each call claims for itself.
 . "$(dirname -- "$0")/_lib.sh"
 load_run
 
@@ -52,11 +52,16 @@ done
 
 ev=$RUN/evidence/hook
 mkdir -p "$ev"
-n=$(find "$ev" -mindepth 1 -maxdepth 1 | wc -l)
+k=$(find "$ev" -mindepth 1 -maxdepth 1 -name 'call-*' | wc -l)
+while ! mkdir -- "$ev/call-$k" 2> /dev/null; do
+  [ -e "$ev/call-$k" ] || die "can't create $ev/call-$k"
+  k=$((k + 1))
+done
+call=$ev/call-$k
 
 transcript=/dev/null
 if [ -n "$said" ]; then
-  transcript=$ev/transcript-$n.jsonl
+  transcript=$call/transcript.jsonl
   python3 -I -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.argv[1]}}))' \
     "$said" > "$transcript"
 fi
@@ -126,37 +131,37 @@ run_side() {
   printf '%s\t%s\n' "${s%% *}" "$(printf '%s %ss %skB %s' "${s%% *}" "$secs" "$kb" "${s#* }")"
 }
 
-if [ -n "$session" ]; then chat=$session data=$ev/sessions/$session; else chat=call-$n data=$ev/call-$n; fi
+if [ -n "$session" ]; then chat=$session data=$ev/sessions/$session; else chat=call-$k data=$call; fi
 mkdir -p "$data/cand" "$data/base"
 if [ -n "$corpus" ]; then
-  mkdir -p "$ev/corpus-$n"
   i=0 bad=0
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     i=$((i + 1))
     want=$(jq -r .want <<<"$line")
-    jq -j .cmd <<<"$line" > "$ev/corpus-$n/$i.case"
-    event_for "$ev/corpus-$n/$i.case" "$chat" > "$ev/corpus-$n/$i.event"
-    got=$(run_side "$CAND_ROOT" "$i.cand" "$ev/corpus-$n/$i.event" "$ev/corpus-$n" "$data/cand" | cut -f1)
+    jq -j .cmd <<<"$line" > "$call/$i.case"
+    event_for "$call/$i.case" "$chat" > "$call/$i.event"
+    got=$(run_side "$CAND_ROOT" "$i.cand" "$call/$i.event" "$call" "$data/cand" | cut -f1)
     [ "$got" = DENY ] && got=deny || got=allow
     if [ "$got" != "$want" ]; then
       bad=$((bad + 1))
       printf 'MISMATCH #%s want=%s got=%s %s\n' "$i" "$want" "$got" "$(jq -c .cmd <<<"$line" | cut -c1-120)"
     fi
   done < "$corpus"
-  printf 'corpus %s: %s/%s as wanted (evidence: %s)\n' "$corpus" $((i - bad)) "$i" "$ev/corpus-$n"
+  printf 'corpus %s: %s/%s as wanted (evidence: %s)\n' "$corpus" $((i - bad)) "$i" "$call"
   exit 0
 fi
 
 [ ${#cases[@]} -gt 0 ] || die "no case files"
+i=0
 for case in "${cases[@]}"; do
   [ -f "$case" ] || die "no such case file: $case"
-  n=$((n + 1))
-  dir=$ev/$n-$(basename -- "$case")
-  mkdir -p "$dir"
+  i=$((i + 1))
+  dir=$call/$i-$(basename -- "$case")
+  mkdir "$dir"
   cp -- "$case" "$dir/case"
   if [ "$fresh" = 1 ]; then
-    chat=$(basename -- "$dir") data=$dir/data
+    chat=call-$k-$i data=$dir/data
     mkdir -p "$data/cand" "$data/base"
   fi
   event_for "$case" "$chat" > "$dir/event.json"
