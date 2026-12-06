@@ -250,6 +250,20 @@ fn a_failed_rebuild_of_a_stale_binary_is_named() {
 }
 
 #[test]
+fn a_source_saved_during_a_build_is_built_next() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::checkout("saved mid-build");
+    plugin.install_hooks();
+    assert_guard_runs("before", &plugin);
+    let main = sh_quote(&plugin.root.join("src/main.rs"));
+    plugin.cargo(&format!("[ -e \"$0.ran\" ] && {{ echo 'error: fake cargo' >&2; exit 101; }}\n[ \"$1\" = build ] && touch \"$0.ran\" && sleep 0.05 && touch {main} && sleep 0.05\nexit 0"));
+    fs::File::options().write(true).open(plugin.root.join("src/main.rs")).unwrap().set_modified(SystemTime::now()).unwrap();
+    assert_eq!(plugin.run("no_merge", "ls"), "", "the build that a save overlaps");
+    let reason = denial("after the build", &plugin.run("no_merge", "ls"));
+    assert!(reason.contains("a source changed and the rebuild failed"), "{reason}");
+}
+
+#[test]
 fn a_binary_that_never_answers_is_rebuilt_once() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::cached("never answers");
