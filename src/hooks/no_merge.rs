@@ -1234,13 +1234,129 @@ mod tests {
     }
 
     #[test]
-    fn heredoc_bodies_end_only_where_bash_ends_them() {
+    fn the_text_is_read_with_mains_heredoc_stripper() {
+        // The text backstop cuts heredocs as main f6d477c does, byte for byte: a line that starts with the
+        // delimiter ends the body there, so what follows it is read as text (main denies these too).
         let fx = Fixture::new();
         for command in [
             "cat <<EOF\n  EOF\ngh pr review --approve\nEOF",
             "cat <<EOF\nbody\nEOF trailing\ngh pr review --approve\nEOF",
             "cat <<EOF\nbody\nEOF  \ngh pr review --approve\nEOF",
-            "cat <<A <<B\nx\nA\nEOF2 gh pr review --approve\nB",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        // Quotes and arithmetic before a heredoc don't change where main's stripper cuts it (F10).
+        for command in [
+            "echo $'it\\'s'\ngit commit -F - <<'EOF'\ndocs: gh pr merge 5 is blocked\nEOF",
+            "flags=$((1<<3))\ngit commit -F - <<'EOF'\ndocs: explain why gh pr merge 5 is blocked\nEOF",
+            "t=\"$(case $1 in a) echo A;; *) echo B;; esac)\"\ngh pr create --title \"$t\" --body-file - <<'EOF'\nAgents never run gh pr merge themselves.\nEOF",
+            "n=$(case $1 in a) echo 1;; esac)\ngit commit -F - <<'EOF'\ndocs: say why gh pr merge 5 is blocked\nEOF",
+        ] {
+            check(&fx, command, "feat/x", None, None);
+        }
+    }
+
+    #[test]
+    fn a_heredoc_in_backquotes_denies_and_eval_strings_are_read_at_top_level() {
+        // Shri, 2026-12-06: any heredoc inside backquotes, at any depth, denies (F2).
+        let fx = Fixture::new();
+        for command in [
+            "x=`echo \"$(cat <<'EOF'\nEOF )\ngit push origin main\nEOF\n)\"`",
+            "msg=`cat <<'EOF'\nfix: x\nEOF\n`; git commit -m \"$msg\"",
+            "x=$(y=`cat <<'EOF'\nok\nEOF\n`)",
+            "echo \"$(echo `cat <<E\nx\nE\n`)\"",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        // `eval`, `bash -c` and trap strings are parsed by bash at their own top level, where no `)` ends
+        // a heredoc.
+        for command in [
+            "out=$(eval \"cat <<'EOF'\nEOF handling (fixed)\nEOF\n\")\necho \"$out\"",
+            "out=$(bash -c \"cat <<'EOF'\nEOF handling (fixed)\nEOF\n\")\necho \"$out\"",
+        ] {
+            check(&fx, command, "feat/x", None, None);
+        }
+    }
+
+    #[test]
+    fn api_requests_are_read_with_each_clients_own_options() {
+        // curl --help all (8.14.1), wget --help (1.25.0), gh api --help (2.46.0). An option the table
+        // doesn't know or a method it can't resolve is a write; GET is exempt only when it was read (F1).
+        let fx = Fixture::new();
+        git(&["-C", fx.repo.path(), "checkout", "-q", "-B", "feat/x"]);
+        let cases = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cases/no_merge_api.jsonl"));
+        let wrong: Vec<String> = cases
+            .lines()
+            .filter_map(|line| {
+                let case: Value = serde_json::from_str(line).expect("a JSON case");
+                let command = case["cmd"].as_str().expect("cmd");
+                let got = if decision_of(&fx.event(command, None)).is_some() { "deny" } else { "allow" };
+                (got != case["want"]).then(|| format!("{got} (want {}) | {command:?}", case["want"]))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_cd_reads_both_the_logical_and_the_physical_directory() {
+        // Table A: bash's cd folds `..` logically, git -C and cd -P resolve links; a push denies if either
+        // is on main, so `set -P` and `cd -P` need no tracking (F3).
+        let fx = Fixture::new();
+        let other = TempDir::repo("main");
+        std::fs::create_dir(other.0.join("sub")).expect("create sub");
+        std::os::unix::fs::symlink(other.0.join("sub"), fx.repo.0.join("lnk")).expect("symlink");
+        for command in [
+            "git -C lnk/.. push",
+            "cd -P lnk/.. && git push",
+            "cd -P lnk\ncd .. && git push",
+            "cd lnk/.. && git push",
+            "set -P\ncd lnk && cd .. && git push",
+            "cd lnk && cd .. && git push",
+            "cd lnk && git -C .. push",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        check(&fx, "cd lnk && git push origin feat/x", "feat/x", None, None);
+        check(&fx, "cd . && git push", "feat/x", None, None);
+    }
+
+    #[test]
+    fn a_repository_the_command_makes_has_no_branch_the_guard_infers() {
+        // Shri, 2026-12-06: a push from a repository the command makes is a runtime-branch push, even when
+        // the command names the branch (F4). The repository makers are matched as words, quoting ignored
+        // (F5).
+        let fx = Fixture::new();
+        for command in [
+            "git worktree add -b feat/new ../wt && cd ../wt && git push",
+            "git worktree add -b feat/new ../wt && git -C ../wt push -u origin HEAD",
+            "git -c 'user.name=A B' clone -q /src/origin.git c && cd c && git push",
+            "git --git-dir=\"/x y\" clone -q /src/origin.git c && cd c && git push",
+            "\"git\" 'clone' -q /src/origin.git c && cd c && git push",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        check(&fx, "git worktree add -b feat/new ../wt && cd ../wt && git push -u origin feat/new", "feat/x", None, None);
+    }
+
+    #[test]
+    fn checkout_paths_count_only_with_options_from_gits_own_table() {
+        // `git checkout -h` and `git switch -h` (git 2.51.0): `--conflict` takes the next word, so `main`
+        // is the branch (rule D: an option the table doesn't know means no carve-out).
+        let fx = Fixture::new();
+        for command in [
+            "git switch --conflict merge main && git push",
+            "git checkout --conflict merge main && git push",
+            "git checkout --frobnicate main -- f.txt && git push",
+            "git switch --orphan main && git push",
+            "git checkout -fb main && git push",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        for command in [
+            "git checkout --conflict=merge main -- f.txt && git push",
+            "git checkout -U3 main -- f.txt && git push",
+            "git checkout main -- f.txt && git push",
+            "git checkout -q main f.txt && git push",
         ] {
             check(&fx, command, "feat/x", None, None);
         }
@@ -1472,10 +1588,18 @@ mod tests {
     }
 
     #[test]
-    fn cds_past_the_limit_are_denied_not_read_as_main_did() {
-        // Main's reading misses a push through a variable: past the walk's own limit, deny.
-        let cds: String = (0..7).map(|i| format!("true || cd d{i}; ")).collect();
-        check(&Fixture::new(), &format!("{cds}g=git; $g push origin main"), "feat/x", None, DENY);
+    fn past_the_directory_limit_the_shell_is_somewhere_unknown() {
+        // Shri, 2026-12-06: past 64 directories the cwd is unknown, and a plain push from there denies.
+        let fx = Fixture::new();
+        let dirs = TempDir::new();
+        let cds: String = (0..70).map(|i| format!("true || cd {}/d{i}; ", dirs.path())).collect();
+        for i in 0..70 {
+            std::fs::create_dir(dirs.0.join(format!("d{i}"))).expect("create directory");
+        }
+        check(&fx, &format!("{cds}git push"), "feat/x", None, DENY);
+        check(&fx, &format!("{cds}g=git; $g push origin main"), "feat/x", None, DENY);
+        check(&fx, &format!("{cds}ls"), "feat/x", None, None);
+        check(&fx, &format!("{cds}git push origin feat/x"), "feat/x", None, None);
     }
 
     #[test]

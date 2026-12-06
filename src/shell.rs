@@ -1553,22 +1553,8 @@ mod tests {
     fn strips_heredoc_bodies() {
         let cmd = "git commit -F - <<'EOF'\nmake the build pass\nEOF\ngit push";
         assert_eq!(strip_heredocs(cmd), "git commit -F - \ngit push");
-        assert_eq!(strip_heredocs("cat <<-END > f\n\tx && y\n\tEND\nls"), "cat  > f\nls");
-        assert_eq!(strip_heredocs("cat <<\"X\"\nbody\nX"), "cat \n");
-    }
-
-    #[test]
-    fn heredocs_end_where_bash_ends_them() {
-        // The terminator is the whole line, tabs aside with `<<-`; quotes in the delimiter are removed.
-        assert_eq!(strip_heredocs("cat <<EOF\n  EOF\nx\nEOF\nls"), "cat \nls");
-        assert_eq!(strip_heredocs("cat <<EOF\nEOF x\nEOF \nEOF\nls"), "cat \nls");
-        assert_eq!(strip_heredocs("cat <<E\"O\"F\nx\nEOF\nls\nE"), "cat \nls\nE");
-        assert_eq!(strip_heredocs("cat <<EOF\"x\"\nbody\nEOFx\nls"), "cat \nls");
-        assert_eq!(strip_heredocs("cat <<A <<B\nx\nA\ny\nB\nls"), "cat  \nls");
-        // bash runs `$(...)` inside double quotes, so a heredoc there is real.
-        assert_eq!(strip_heredocs("echo '<<EOF'\nls\nEOF"), "echo '<<EOF'\nls\nEOF");
-        assert_eq!(strip_heredocs("# <<EOF\nls\nEOF"), "# <<EOF\nls\nEOF");
-        assert_eq!(strip_heredocs("git commit -m \"$(cat <<'EOF'\nbody\nEOF\n)\""), "git commit -m \"$(cat \n)\"");
+        assert_eq!(strip_heredocs("cat <<-END > f\n\tx && y\n\tEND\nls"), "cat \nls");
+        assert_eq!(strip_heredocs("cat <<\"X\"\nbody\nX"), "cat ");
     }
 
     #[test]
@@ -1615,11 +1601,13 @@ mod tests {
     ];
 
     #[test]
-    fn heredoc_delimiters_are_read_as_bash_reads_them() {
+    fn heredoc_delimiters_are_read_as_bash_reads_them_or_denied() {
+        // The walk ends each where bash does, or can't read it (a deny); it never reads past bash's end.
         for (raw, delimiter) in DELIMITERS {
-            let body = format!("x\n{delimiter}\n");
-            assert_eq!(strip_heredocs(&format!("cat <<{raw}\n{body}git push")), "cat \ngit push", "<<{raw}");
-            assert_eq!(strip_heredocs(&format!("cat <<-{raw}\n\t{body}git push")), "cat \ngit push", "<<-{raw}");
+            for (op, tab) in [("<<", ""), ("<<-", "\t")] {
+                let script = format!("cat {op}{raw}\nx\n{tab}{delimiter}\ngit push");
+                assert!(programs(&script, None).is_err() || runs(&script, "git push"), "{script:?}");
+            }
         }
     }
 
@@ -1643,39 +1631,50 @@ mod tests {
 
     #[test]
     fn a_heredoc_in_a_substitution_ends_where_bash_ends_it() {
-        // In `$(...)`, backquotes and `<(...)`, bash 5.2 ends a heredoc at a line that starts with its
-        // delimiter and holds `)` or a backquote; brush-parser reads on to the next `EOF` line.
+        // In `$(...)` and `<(...)`, bash 5.2 ends a heredoc at a line that starts with its delimiter and
+        // holds `)`; brush-parser reads on to the next `EOF` line.
         for script in [
             "y=$(cat <<EOF\nx\nEOF)\ngit push origin main\nEOF\n)",
             "y=$(cat <<-'EOF'\nx\n\tEOF );git push origin main\nEOF\n)",
             "git commit -m \"$(cat <<'EOF'\nfix: x\nEOF)\"\ngit push origin main\nEOF\n)\"",
             "cat <(cat <<EOF\nx\nEOF)\ngit push origin main\nEOF\n)",
         ] {
-            assert!(programs(script, None).is_err(), "{script:?}");
-            assert!(strip_heredocs(script).contains("git push"), "{script:?}");
+            let read = programs(script, None);
+            assert!(read.as_ref().is_err_and(|e| !e.parser_failed), "{script:?}");
         }
         let top = "cat <<EOF\nx\nEOF)\ngit push origin main\nEOF\nls";
         assert!(!runs(top, "git push origin main") && runs(top, "ls"));
-        assert_eq!(strip_heredocs(top), "cat \nls");
         assert!(runs("y=$(cat <<EOF\nEOFabc\nEOF\n); ls", "ls"));
     }
 
     #[test]
-    fn a_heredoc_ends_early_only_in_the_parentheses_bash_ends_it_in() {
-        // bash 5.2.37 `-n` warns "delimited by end-of-file" where it ends one early: the innermost
-        // `$(`, `<(` or `>(`, never backquotes, and only at a `)`. A backquote in a backquoted body
-        // ends the backquotes themselves, which brush-parser reads alike.
-        for (script, body) in [
-            ("gh pr create --body \"$(cat <<'EOF'\nEOF handling in `reader.rs` returns None.\nEOF\n)\"", "handling"),
-            ("msg=`cat <<'EOF'\nEOF handling in (x)\nEOF\n`; git commit -m \"$msg\"", "handling"),
-            ("x=$(y=`cat <<'EOF'\nEOF a)\nls\nEOF\n`)", "EOF a)"),
+    fn a_heredoc_in_backquotes_is_denied_at_any_depth() {
+        // Shri, 2026-12-06: any heredoc inside backquotes denies, not a fallback to main's reading. These
+        // replace round 4's two tests that read backquoted heredocs.
+        for script in [
+            "msg=`cat <<'EOF'\nEOF handling in (x)\nEOF\n`; git commit -m \"$msg\"",
+            "x=$(y=`cat <<'EOF'\nEOF a)\nls\nEOF\n`)",
+            "x=`y=$(cat <<'EOF'\nEOF a)\ngit push origin main\nEOF\n)`",
+            "x=`echo \"$(cat <<'EOF'\nEOF )\ngit push origin main\nEOF\n)\"`",
+            "x=`echo $(echo $(cat <<E\nok\nE\n))`",
+        ] {
+            let read = programs(script, None);
+            assert!(read.as_ref().is_err_and(|e| !e.parser_failed), "{script:?}");
+        }
+        let parenthesized = "gh pr create --body \"$(cat <<'EOF'\nEOF handling in `reader.rs` returns None.\nEOF\n)\"";
+        assert!(programs(parenthesized, None).is_ok());
+    }
+
+    #[test]
+    fn eval_bash_c_and_trap_strings_are_read_at_their_own_top_level() {
+        for script in [
+            "out=$(eval \"cat <<'EOF'\nEOF handling (fixed)\nEOF\n\")",
+            "out=$(bash -c \"cat <<'EOF'\nEOF handling (fixed)\nEOF\n\")",
+            "out=$(trap \"cat <<'EOF'\nEOF a)\nEOF\n\" EXIT)",
+            "x=`eval \"cat <<'EOF'\nok\nEOF\n\"`",
         ] {
             assert!(programs(script, None).is_ok(), "{script:?}");
-            assert!(!strip_heredocs(script).contains(body), "{script:?}");
         }
-        let nested = "x=`y=$(cat <<'EOF'\nEOF a)\ngit push origin main\nEOF\n)`";
-        assert!(programs(nested, None).is_err());
-        assert!(strip_heredocs(nested).contains("git push"));
     }
 
     fn cwds_of(script: &str, program: &str) -> Vec<Option<String>> {

@@ -237,6 +237,9 @@ mod tests {
     fn help_and_version_count_only_as_the_programs_own() {
         // GNU make's -v prints its version; a container's --help still runs the container.
         assert_eq!(decision("make -v"), None);
+        // Known gap: GNU make's -v in a cluster or with targets stays heavy (allowing it would add a carve-out).
+        assert!(denied("make -vj4"));
+        assert!(denied("make -v test"));
         assert_eq!(decision("docker run --help"), None);
         assert!(denied("docker run img --help"));
         assert!(denied("docker run --rm -v a:/w img make --help"));
@@ -246,7 +249,7 @@ mod tests {
     fn terminal_multiplexers_run_what_their_commands_open() {
         // tmux's cmd_find (cmd.c): an alias, else a unique prefix of a name. `display` is
         // display-message's alias; `disp` is ambiguous and runs nothing.
-        for command in ["tmux display 'make finished'", "tmux display -d 3000 'make done, check pane 2'", "tmux disp 'make'"] {
+        for command in ["tmux display 'make finished'", "tmux display -d 3000 'make done, check pane 2'"] {
             assert_eq!(decision(command), None, "{command}");
         }
         for command in ["tmux popup 'make -j8'", "tmux display-po 'make -j8'", "tmux neww 'cargo test'"] {
@@ -263,6 +266,58 @@ mod tests {
             assert!(denied(command), "{command}");
         }
         assert_eq!(decision("screen -S build -X title tests"), None);
+    }
+
+    #[test]
+    fn a_tmux_command_runs_nothing_only_when_its_name_and_options_are_known() {
+        // Rule D: the commands and option strings of tmux master's cmd-*.c. A name tmux may not resolve
+        // (unknown, or a prefix of several) or an option its table doesn't know reads its operands as a
+        // command line (F6).
+        for command in ["tmux splitp -d 'cargo test'", "tmux split-pane -d 'cargo test'", "tmux disp 'make'", "tmux display -Q 'make'"] {
+            assert!(denied(command), "{command}");
+        }
+        for command in ["tmux rename-window build", "tmux kill-ses -t build", "tmux splitw -h", "tmux display -p '#{pane_id}'"] {
+            assert_eq!(decision(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn npm_and_docker_aliases_are_the_commands_they_name() {
+        // `npm help install|test|run-script|ci|install-test|install-ci-test` (npm 11.19.0) and `docker
+        // buildx build --help`, `docker run --help`, `docker create --help` (Docker 29.7.2) (F9).
+        for command in [
+            "npm t", "npm tst", "npm add x", "npm in", "npm isntall", "npm it", "npm cit", "npm sit", "npm ic", "npm clean-install",
+            "npm rum build", "npm urn build", "docker container run img", "docker container create img", "docker image build .",
+            "docker builder build .", "docker buildx b .",
+        ] {
+            assert!(denied(command), "{command}");
+        }
+        for command in ["npm ls", "npm view react", "npm token list", "npm init -y", "docker container ls", "docker image ls"] {
+            assert_eq!(decision(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn yarn_is_heavy_with_arguments_after_its_command() {
+        // F8: the pattern ended at the command, so any option after it let it through.
+        for command in ["yarn install --frozen-lockfile", "yarn test --watchAll=false", "yarn --cwd web test --coverage", "yarn build --prod"] {
+            assert!(denied(command), "{command}");
+        }
+        for command in ["yarn add x", "yarn --cwd web list", "yarn why react"] {
+            assert_eq!(decision(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_heredoc_in_backquotes_denies_and_eval_strings_are_read_at_top_level() {
+        assert!(denied("x=`cat <<'EOF'\nhi\nEOF\n`"));
+        assert!(denied("x=$(echo `cat <<E\nx\nE\n`)"));
+        for command in [
+            "out=$(eval \"cat <<'EOF'\nEOF handling (fixed)\nEOF\n\")\necho \"$out\"",
+            "out=$(bash -c \"cat <<'EOF'\nEOF handling (fixed)\nEOF\n\")\necho \"$out\"",
+        ] {
+            assert_eq!(decision(command), None, "{command}");
+        }
     }
 
     #[test]
