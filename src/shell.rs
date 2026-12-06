@@ -269,6 +269,7 @@ struct Walk {
     deadline: Instant,
     parsing_top_level: Arc<AtomicBool>,
     arithmetic_seen: Option<Vec<String>>,
+    /// Reading a `$(...)`, `<(...)` or `>(...)` with no backquotes nearer.
     in_substitution: bool,
     vars_follow_attributes: bool,
     /// The command may make a repository (`git clone`, `git worktree add`, `git init`): a directory
@@ -927,7 +928,9 @@ impl Walk {
                 }
                 WordPiece::CommandSubstitution(s) | WordPiece::BackquotedCommandSubstitution(s) => {
                     self.echoed = None;
-                    let outer = std::mem::replace(&mut self.in_substitution, true);
+                    // bash reads backquotes' text as a script of its own, with no `)` to end a heredoc at.
+                    let parenthesized = matches!(p.piece, WordPiece::CommandSubstitution(_));
+                    let outer = std::mem::replace(&mut self.in_substitution, parenthesized);
                     let walked = self.subshell(s, state);
                     self.in_substitution = outer;
                     walked?;
@@ -1281,20 +1284,21 @@ pub fn strip_heredocs(command: &str) -> String {
     let mut copied = 0;
     // Heredoc operators on the current line: their span, delimiter, and whether tabs are stripped.
     let mut pending: Vec<(usize, usize, String, bool, bool)> = Vec::new();
-    // Open quotes, backquotes and parentheses, innermost last.
+    // Open quotes, backquotes and parentheses, innermost last; `$` for the `(` of `$(`, `<(` or `>(`.
     let mut open: Vec<u8> = Vec::new();
     let mut i = 0;
     while i < b.len() {
         match (open.last().copied(), b[i]) {
-            (Some(b'\''), b'\'') | (Some(b'"'), b'"') | (Some(b'`'), b'`') | (Some(b'('), b')') => drop(open.pop()),
+            (Some(b'\''), b'\'') | (Some(b'"'), b'"') | (Some(b'`'), b'`') | (Some(b'(' | b'$'), b')') => drop(open.pop()),
             (Some(b'\''), _) => {}
             (Some(b'"'), b'$') if b.get(i + 1) == Some(&b'(') => {
-                open.push(b'(');
+                open.push(b'$');
                 i += 1;
             }
             (Some(b'"'), b'`') => open.push(b'`'),
             (Some(b'"'), b'\\') | (_, b'\\') => i += 1,
             (Some(b'"'), _) => {}
+            (_, b'(') if i > 0 && b"$<>".contains(&b[i - 1]) => open.push(b'$'),
             (_, c @ (b'\'' | b'"' | b'`' | b'(')) => open.push(c),
             (_, b'#') if i == 0 || b" \t\n;&|()".contains(&b[i - 1]) => {
                 i = b[i..].iter().position(|&c| c == b'\n').map_or(b.len(), |n| i + n);
@@ -1302,7 +1306,7 @@ pub fn strip_heredocs(command: &str) -> String {
             }
             (_, b'<') if b[i..].starts_with(b"<<") && !b[i..].starts_with(b"<<<") => {
                 if let Some((end, delimiter, tabs)) = heredoc_operator(command, i) {
-                    pending.push((i, end, delimiter, tabs, open.iter().any(|&c| c == b'(' || c == b'`')));
+                    pending.push((i, end, delimiter, tabs, open.iter().rev().find(|&&c| c == b'$' || c == b'`') == Some(&b'$')));
                     i = end;
                     continue;
                 }
@@ -1443,12 +1447,13 @@ fn digits(chars: &mut Peekable<Chars>, radix: u32, most: usize, mut value: u32) 
     (value, most)
 }
 
-/// Whether `body` has a line bash 5.2 ends a heredoc at in `$(...)`, backquotes or `<(...)`, though it
-/// isn't `delimiter`: one that starts with it and holds `)` or a backquote (`EOF)`, `EOF );ls`).
+/// Whether `body` has a line bash 5.2 ends a heredoc at in `$(...)`, `<(...)` or `>(...)`, though it
+/// isn't `delimiter`: one that starts with it and holds the `)` that closes them (`EOF)`, `EOF a)`), as
+/// make_cmd.c's make_here_document reads with PST_EOFTOKEN set.
 fn ends_early(body: &str, delimiter: &str, tabs: bool) -> bool {
     body.lines().any(|line| {
         let line = if tabs { line.trim_start_matches('\t') } else { line };
-        line.strip_prefix(delimiter).is_some_and(|rest| rest.contains([')', '`']))
+        line.strip_prefix(delimiter).is_some_and(|rest| rest.contains(')'))
     })
 }
 
