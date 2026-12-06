@@ -39,6 +39,9 @@ enum Then {
     Screen,
     /// `tmux send-keys`: the keys typed into a pane, which its shell reads as a command line.
     Keys,
+    /// tmux's `shell-command [argument ...]`: one word is a command line a shell runs, more are a command
+    /// and its arguments.
+    ShellCommand,
 }
 
 /// A program or builtin that runs something else, and how to read its options.
@@ -47,7 +50,8 @@ struct Runner {
     /// getopt's optstring: a letter, `:` after one that takes a value, `::` after one whose value is
     /// only ever in the same word.
     short: &'static str,
-    /// Long options: `name=` takes a value, `name?` only after `=`, `name` none.
+    /// Long options: `name=` takes a value (`name==` two, as bwrap's `--bind src dest`), `name?` only after
+    /// `=`, `name` none. With no short options, `-name` is a long option too (gdb's getopt_long_only).
     long: &'static [&'static str],
     /// GNU getopt's default: options may come after operands (`su bob -c cmd`).
     permute: bool,
@@ -69,6 +73,76 @@ const SU_LONG: &[&str] = &[
     "command=", "session-command=", "fast", "group=", "supp-group=", "login", "preserve-environment", "pty", "no-pty", "shell=",
     "whitelist-environment=", "help", "version", "user=",
 ];
+const STRACE_LONG: &[&str] = &[
+    "columns=", "output-append-mode", "detach-on=", "summary-only", "summary", "debug", "daemonize?", "daemonised?", "daemonized?", "env=",
+    "follow-forks", "output-separately", "help", "instruction-pointer", "interruptible=", "kill-on-exit", "stack-trace?", "stack-traces?",
+    "stack-trace-frame-limit=", "syscall-limit=", "syscall-number", "arg-names", "output=", "summary-syscall-overhead=", "attach=",
+    "trace-path=", "relative-timestamps?", "string-limit=", "summary-sort-by=", "absolute-timestamps?", "timestamps?", "syscall-times?",
+    "user=", "summary-columns=", "no-abbrev", "version", "summary-wall-clock", "strings-in-hex?", "const-print-style=",
+    "pidns-translation", "successful-only", "failed-only", "failing-only", "seccomp-bpf", "tips?", "argv0=", "always-show-pid", "trace=",
+    "trace-fds=", "abbrev=", "verbose=", "raw=", "signals=", "status=", "read=", "write=", "fault=", "inject=", "kvm=", "namespace?",
+    "quiet?", "silent?", "silence?", "decode-fds?", "decode-pids=", "secontext?",
+];
+const SYSTEMD_RUN_LONG: &[&str] = &[
+    "help", "version", "user", "system", "capsule=", "scope", "unit=", "description=", "slice=", "slice-inherit", "remain-after-exit",
+    "expand-environment=", "send-sighup", "host=", "machine=", "service-type=", "wait", "uid=", "gid=", "nice=", "setenv=", "property=",
+    "tty", "pty", "pipe", "quiet", "on-active=", "on-boot=", "on-startup=", "on-unit-active=", "on-unit-inactive=", "on-calendar=",
+    "on-timezone-change", "on-clock-change", "timer-property=", "path-property=", "socket-property=", "no-block", "no-ask-password",
+    "collect", "working-directory=", "same-dir", "shell", "ignore-failure", "background=", "json=",
+];
+const NSENTER_LONG: &[&str] = &[
+    "all", "help", "version", "target=", "mount?", "uts?", "ipc?", "net?", "net-socket=", "pid?", "user?", "cgroup?", "time?", "setuid=",
+    "setgid=", "root?", "wd?", "wdns?", "env", "no-fork", "join-cgroup", "preserve-credentials", "keep-caps", "user-parent",
+    "follow-context",
+];
+const UNSHARE_LONG: &[&str] = &[
+    "help", "version", "mount?", "uts?", "ipc?", "net?", "pid?", "user?", "cgroup?", "time?", "fork", "kill-child?", "mount-proc?",
+    "mount-binfmt?", "map-user=", "map-users=", "map-group=", "map-groups=", "map-root-user", "map-current-user", "map-auto", "map-subids",
+    "propagation=", "setgroups=", "keep-caps", "setuid=", "setgid=", "root=", "wd=", "monotonic=", "boottime=", "load-interp=",
+];
+const BWRAP_LONG: &[&str] = &[
+    "help", "version", "args=", "argv0=", "level-prefix", "unshare-all", "share-net", "unshare-user", "unshare-user-try", "unshare-ipc",
+    "unshare-pid", "unshare-net", "unshare-uts", "unshare-cgroup", "unshare-cgroup-try", "userns=", "userns2=", "disable-userns",
+    "assert-userns-disabled", "pidns=", "uid=", "gid=", "hostname=", "chdir=", "clearenv", "setenv==", "unsetenv=", "lock-file=",
+    "sync-fd=", "bind==", "bind-try==", "dev-bind==", "dev-bind-try==", "ro-bind==", "ro-bind-try==", "bind-fd==", "ro-bind-fd==",
+    "remount-ro=", "overlay-src=", "overlay===", "tmp-overlay=", "ro-overlay=", "exec-label=", "file-label=", "proc=", "dev=", "tmpfs=",
+    "mqueue=", "dir=", "file==", "bind-data==", "ro-bind-data==", "symlink==", "seccomp=", "add-seccomp-fd=", "block-fd=",
+    "userns-block-fd=", "info-fd=", "json-status-fd=", "new-session", "die-with-parent", "as-pid-1", "cap-add=", "cap-drop=", "perms=",
+    "size=", "chmod==",
+];
+const GDB_LONG: &[&str] = &[
+    "tui", "readnow", "readnever", "r", "quiet", "q", "silent", "nh", "nx", "n", "batch-silent", "batch", "fullname", "f", "annotate=",
+    "help", "se=", "symbols=", "s=", "exec=", "e=", "core=", "c=", "pid=", "p=", "command=", "eval-command=", "version", "configuration",
+    "x=", "ex=", "init-command=", "init-eval-command=", "ix=", "iex=", "early-init-command=", "early-init-eval-command=", "eix=", "eiex=",
+    "ui=", "interpreter=", "i=", "directory=", "d=", "data-directory=", "D=", "cd=", "tty=", "baud=", "b=", "nw", "nowindows", "w",
+    "windows", "statistics", "write", "args", "l=", "return-child-result",
+];
+const PERF_RECORD_LONG: &[&str] = &[
+    "event=", "filter=", "latency", "exclude-perf", "pid=", "tid=", "realtime=", "no-buffering", "raw-samples", "all-cpus", "cpu=",
+    "count=", "output=", "no-inherit", "tail-synthesize", "overwrite", "no-bpf-event", "strict-freq", "freq=", "mmap-pages=",
+    "mmap-flush=", "call-graph=", "verbose", "quiet", "stat", "data", "phys-data", "data-page-size", "code-page-size", "sample-mem-info",
+    "sample-cpu", "sample-identifier", "timestamp", "period", "no-samples", "no-buildid-cache", "no-buildid", "cgroup=", "delay=", "kcore",
+    "uid=", "branch-any", "branch-filter=", "weight", "transaction", "per-thread", "intr-regs?", "user-regs?", "running-time", "clockid=",
+    "snapshot?", "aux-sample?", "proc-map-timeout=", "namespaces", "all-cgroups", "switch-events", "all-kernel", "all-user",
+    "kernel-callchains", "user-callchains", "vmlinux=", "buildid-all", "buildid-mmap", "timestamp-filename", "timestamp-boundary",
+    "switch-output?", "switch-output-event=", "switch-max-files=", "dry-run", "aio?", "affinity=", "compression-level?", "max-size=",
+    "num-thread-synthesize=", "pfm-events=", "control=", "synth=", "debuginfod?", "threads?", "off-cpu", "setup-filter=", "off-cpu-thresh=",
+];
+const PERF_STAT_LONG: &[&str] = &[
+    "transaction", "event=", "filter=", "no-inherit", "pid=", "tid=", "bpf-prog=", "bpf-counters", "bpf-attr-map=", "all-cpus", "scale",
+    "verbose", "repeat=", "table", "null", "detailed", "sync", "big-num", "cpu=", "no-aggr", "no-merge", "hybrid-merge", "field-separator=",
+    "json-output", "cgroup=", "for-each-cgroup=", "output=", "append", "log-fd=", "pre=", "post=", "interval-print=", "interval-count=",
+    "interval-clear", "timeout=", "per-socket", "per-die", "per-cluster", "per-cache?", "per-core", "per-thread", "per-node", "delay=",
+    "metric-only", "metric-no-group", "metric-no-merge", "metric-no-threshold", "topdown", "record-tpebs", "tpebs-mode=", "td-level=",
+    "smi-cost", "metrics=", "all-kernel", "all-user", "percore-show-thread", "summary", "no-csv-summary", "quiet", "cputype=",
+    "pfm-events=", "control=", "iostat?",
+];
+const PERF_TRACE_LONG: &[&str] = &[
+    "event=", "filter=", "comm", "tool_stats", "expr=", "output=", "input=", "pid=", "tid=", "filter-pids=", "all-cpus", "cpu=",
+    "no-inherit", "mmap-pages=", "uid=", "duration=", "sched", "verbose", "time", "failure", "summary", "with-summary", "errno-summary",
+    "summary-mode=", "pf=", "syscalls", "force", "call-graph=", "libtraceevent_print", "kernel-syscall-graph", "max-events=", "min-stack=",
+    "max-stack=", "sort-events", "print-sample", "proc-map-timeout=", "cgroup=", "delay=", "force-btf", "bpf-summary",
+];
 const PARALLEL_LONG: &[&str] = &[
     "arg-file=", "arg-file-sep=", "arg-sep=", "basefile=", "bf=", "bin=", "block=", "block-size=", "block-timeout=", "bt=", "colsep=",
     "delay=", "delimiter=", "env=", "filter=", "group-by=", "halt-on-error=", "halt=", "header=", "jobs=", "max-procs=", "jl=",
@@ -81,7 +155,11 @@ const PARALLEL_LONG: &[&str] = &[
 /// Sources: `--help` and the man pages of util-linux 2.39 (su, runuser, script, flock, ionice, taskset,
 /// setsid), procps watch, uutils coreutils (env, timeout, nice, stdbuf, nohup), GNU findutils xargs,
 /// sudo-rs 0.2.8, bash 5.2's builtins, GNU parallel's man page, tmux 3.8's tmux.c (its own non-permuting
-/// getopt, per configure.ac) and GNU screen 4.9.1's screen.c.
+/// getopt, per configure.ac) and GNU screen 4.9.1's screen.c. The getopt strings and long-option tables
+/// of util-linux 2.41 (chrt.c, prlimit.c, nsenter.c, unshare.c), strace 6.16 (strace.c), systemd 257
+/// (run.c), gdb 16.3 (main.c), Linux 6.17's perf (builtin-record.c, builtin-stat.c, builtin-trace.c) and
+/// valgrind's launcher-linux.c; bubblewrap 0.11.0's `--help`, Debian's xvfb-run script, and expect's
+/// unbuffer man page. Their options end at the first operand (gdb's at `--args`).
 const RUNNERS: &[Runner] = &[
     Runner { names: &["nohup"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
     Runner { names: &["setsid"], short: "cfw", long: &["ctty", "fork", "wait"], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
@@ -252,6 +330,119 @@ const RUNNERS: &[Runner] = &[
         then: Then::Tmux,
     },
     Runner { names: &["screen"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Screen },
+    Runner {
+        names: &["chrt"],
+        short: "abdD:fiphmoP:T:rRvV",
+        long: &[
+            "all-tasks", "batch", "deadline", "fifo", "idle", "pid", "help", "max", "other", "rr", "sched-runtime=", "sched-period=",
+            "sched-deadline=", "reset-on-fork", "verbose", "version",
+        ],
+        permute: false,
+        // The priority.
+        operands: 1,
+        script: &[],
+        nothing: &["-p", "--pid", "-m", "--max"],
+        then: Then::Command,
+    },
+    Runner {
+        names: &["strace"],
+        short: "a:Ab:cCdDe:E:fFhiI:knNo:O:p:P:qrs:S:tTu:U:vVwxX:yYzZ",
+        long: STRACE_LONG,
+        permute: false,
+        operands: 0,
+        script: &[],
+        nothing: &[],
+        then: Then::Command,
+    },
+    Runner {
+        names: &["prlimit"],
+        short: "c::d::e::f::i::l::m::n::q::r::s::t::u::v::x::y::p:o:vVh",
+        long: &[
+            "pid=", "output=", "as?", "core?", "cpu?", "data?", "fsize?", "locks?", "memlock?", "msgqueue?", "nice?", "nofile?", "nproc?",
+            "rss?", "rtprio?", "rttime?", "sigpending?", "stack?", "version", "help", "noheadings", "raw", "verbose",
+        ],
+        permute: false,
+        operands: 0,
+        script: &[],
+        nothing: &[],
+        then: Then::Command,
+    },
+    Runner {
+        names: &["systemd-run"],
+        short: "hrC:H:M:E:p:tPqGdSu:",
+        long: SYSTEMD_RUN_LONG,
+        permute: false,
+        operands: 0,
+        script: &[],
+        nothing: &[],
+        then: Then::Command,
+    },
+    Runner { names: &["unbuffer"], short: "p", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
+    Runner {
+        names: &["nsenter"],
+        short: "ahVt:m::u::i::n::N:p::C::U::T::S:G:r::w::W::ecFZ",
+        long: NSENTER_LONG,
+        permute: false,
+        operands: 0,
+        script: &[],
+        nothing: &[],
+        then: Then::Command,
+    },
+    Runner {
+        names: &["unshare"],
+        short: "fhVmuinpCTUrR:w:S:G:cl:",
+        long: UNSHARE_LONG,
+        permute: false,
+        operands: 0,
+        script: &[],
+        nothing: &[],
+        then: Then::Command,
+    },
+    Runner { names: &["bwrap"], short: "", long: BWRAP_LONG, permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
+    // Every valgrind option is one word; the first word that isn't one is the program.
+    Runner { names: &["valgrind"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
+    // gdb runs its first operand (with `--args`, the words after it are the program's arguments).
+    Runner { names: &["gdb"], short: "", long: GDB_LONG, permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
+    Runner {
+        names: &["perf record"],
+        short: "e:p:t:r:RaC:c:o:iF:m:gvqsdTPnNBG:D:u:bj:WI::k:S::z::",
+        long: PERF_RECORD_LONG,
+        permute: false,
+        operands: 0,
+        script: &[],
+        nothing: &[],
+        then: Then::Command,
+    },
+    Runner {
+        names: &["perf stat"],
+        short: "Te:ip:t:b:avr:ndSBC:Ax:jG:o:I:D:M:",
+        long: PERF_STAT_LONG,
+        permute: false,
+        operands: 0,
+        script: &[],
+        nothing: &[],
+        then: Then::Command,
+    },
+    Runner {
+        names: &["perf trace"],
+        short: "e:o:i:p:t:aC:m:u:vTsSF:fG:D:",
+        long: PERF_TRACE_LONG,
+        permute: false,
+        operands: 0,
+        script: &[],
+        nothing: &[],
+        then: Then::Command,
+    },
+    Runner {
+        names: &["xvfb-run"],
+        short: "ae:f:hn:lp:s:w:",
+        long: &["auto-servernum", "error-file=", "auth-file=", "help", "server-num=", "listen-tcp", "xauth-protocol=", "server-args=", "wait="],
+        permute: false,
+        operands: 0,
+        script: &[],
+        nothing: &["-h", "--help"],
+        then: Then::Command,
+    },
     Runner { names: &["parallel"], short: "a:d:E:I:j:P:L:n:N:s:C:S:J:", long: PARALLEL_LONG, permute: false, operands: 0, script: &[], nothing: &[], then: Then::Parallel },
     Runner { names: &["find"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Find },
     Runner { names: &["eval"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Eval },
@@ -333,10 +524,13 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
             return (runners, Runs::Unnamed(words.to_vec()));
         }
         let name = file_name(&first.text);
-        let Some(runner) = RUNNERS.iter().find(|r| r.names.contains(&name)) else {
+        // `perf record cmd`: a runner named with its subcommand.
+        let sub = words.get(1).map(|w| w.text.as_str());
+        let named = |n: &&str| n.split_once(' ').map_or(*n == name, |(program, command)| program == name && Some(command) == sub);
+        let Some(runner) = RUNNERS.iter().find(|r| r.names.iter().any(named)) else {
             return (runners, Runs::Program(words.to_vec()));
         };
-        let args = &words[1..];
+        let args = &words[1 + runner.names[0].matches(' ').count()..];
         let read = getopt(args, runner);
         if read.options.iter().any(|(option, _)| runner.nothing.contains(&option.as_str())) {
             return (runners, Runs::Unknown);
@@ -433,10 +627,18 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
             }
             (Then::Tmux, None) => Runs::Script(tmux_script(operands)),
             (Then::Screen, None) => match screen(args) {
-                Some(text) => Runs::Script(text),
+                Some((true, at)) => match args[at..].split_first() {
+                    Some((command, text)) if command.text == "stuff" => Runs::Script(stuffed(&joined(text))),
+                    _ => Runs::Unknown,
+                },
+                Some((false, at)) => {
+                    runners.push(name.into());
+                    words = &args[at..];
+                    continue;
+                }
                 None => Runs::Unknown,
             },
-            (Then::Keys, None) => Runs::Unknown,
+            (Then::Keys | Then::ShellCommand, None) => Runs::Unknown,
             (Then::Find, None) => {
                 let mut commands = Vec::new();
                 let mut rest = args;
@@ -456,16 +658,23 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
 
 /// tmux 3.8's commands that run something, with their option strings (`.args` in cmd-*.c). A command is
 /// named in full, by its alias, or by a unique prefix (cmd.c's cmd_find).
-const TMUX_COMMANDS: &[Runner] = &[Runner {
-    names: &["send-keys", "send"],
-    short: "c:FHKlMN:Rt:X",
-    long: &[],
-    permute: false,
-    operands: 0,
-    script: &[],
-    nothing: &[],
-    then: Then::Keys,
-}];
+const TMUX_COMMANDS: &[Runner] = &[
+    Runner { names: &["send-keys", "send"], short: "c:FHKlMN:Rt:X", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Keys },
+    tmux_shell_command(&["new-session", "new"], "Ac:dDe:EF:f:n:Ps:t:x:Xy:", &[]),
+    tmux_shell_command(&["new-window", "neww"], "abc:de:EF:kn:PSt:", &[]),
+    tmux_shell_command(&["split-window", "splitw"], "bB:c:de:EfF:hIkl:m:p:PR:s:S:t:T:vWZ", &[]),
+    tmux_shell_command(&["new-pane", "newp"], "AbB:Cc:Dde:EfF:hIkl:KLMm:Op:PR:s:S:t:T:vWx:X:y:Y:Z", &[]),
+    tmux_shell_command(&["respawn-pane", "respawnp"], "c:e:Ekt:", &[]),
+    tmux_shell_command(&["respawn-window", "respawnw"], "c:e:Ekt:", &[]),
+    // -C runs a tmux command instead.
+    tmux_shell_command(&["run-shell", "run"], "bd:Ct:Es:c:", &["-C"]),
+    tmux_shell_command(&["display-popup", "popup"], "Bb:Cc:d:e:Eh:kNs:S:t:T:w:x:y:", &[]),
+    tmux_shell_command(&["pipe-pane", "pipep"], "IOot:", &[]),
+];
+
+const fn tmux_shell_command(names: &'static [&'static str], short: &'static str, nothing: &'static [&'static str]) -> Runner {
+    Runner { names, short, long: &[], permute: false, operands: 0, script: &[], nothing, then: Then::ShellCommand }
+}
 
 /// What a tmux command list runs, as a script: each command's lines.
 fn tmux_script(words: &[Word]) -> String {
@@ -499,6 +708,9 @@ fn tmux_command(words: &[Word]) -> Option<String> {
     let read = getopt(args, command);
     let operands = operands_as_words(&read, args, 0);
     let has = |option: &str| read.options.iter().any(|(o, _)| o == option);
+    if command.nothing.iter().any(|option| has(option)) {
+        return None;
+    }
     match command.then {
         // -X runs a copy-mode command: `copy-pipe [-CP] [command]` and `pipe [command]` give theirs to a shell.
         Then::Keys if has("-X") => {
@@ -507,7 +719,11 @@ fn tmux_command(words: &[Word]) -> Option<String> {
         }
         Then::Keys if has("-M") => None,
         Then::Keys => Some(operands.iter().map(|key| typed(&key.text, has("-l"), has("-H"))).collect()),
-        _ => None,
+        _ => match operands {
+            [] => None,
+            [line] => Some(line.text.clone()),
+            words => Some(words.iter().map(|w| format!("'{}'", w.text.replace('\'', "'\\''"))).collect::<Vec<_>>().join(" ")),
+        },
     }
 }
 
@@ -540,9 +756,10 @@ fn typed(key: &str, literal: bool, hex: bool) -> String {
     }
 }
 
-/// What GNU screen 4.9.1 runs (screen.c's own option loop): with -X, a command for a running session,
-/// of which `stuff` types its text into a window; without it, its command and arguments.
-fn screen(args: &[Word]) -> Option<String> {
+/// How GNU screen 4.9.1 reads `args` (screen.c's own option loop): whether -X sends a command to a
+/// running session (`stuff` types its text into a window), and where that command, or the program a new
+/// session runs, starts. None when screen only lists sessions or prints its version.
+fn screen(args: &[Word]) -> Option<(bool, usize)> {
     let mut i = 0;
     let mut command = false;
     while let Some(text) = args.get(i).map(|w| w.text.as_str()).filter(|t| t.starts_with('-')) {
@@ -578,14 +795,7 @@ fn screen(args: &[Word]) -> Option<String> {
             }
         }
     }
-    let rest = args.get(i..).unwrap_or_default();
-    if !command {
-        return None;
-    }
-    match rest.split_first() {
-        Some((name, text)) if name.text == "stuff" => Some(stuffed(&joined(text))),
-        _ => None,
-    }
+    Some((command, i.min(args.len())))
 }
 
 /// The text `stuff` types: screen reads `^M`, `^J`, `\n`, `\r` and their octal codes as line ends.
@@ -618,7 +828,8 @@ struct Getopt<'a> {
 
 enum Takes {
     Nothing,
-    Value,
+    /// Values in the words after it, or one in the same word.
+    Values(usize),
     /// A value only in the same word: `-l5`, `--eof=x`.
     AttachedValue,
 }
@@ -627,19 +838,19 @@ fn short_takes(runner: &Runner, c: char) -> Takes {
     let spec = runner.short.as_bytes();
     match runner.short.find(c).filter(|_| c != ':') {
         Some(at) if spec.get(at + 1..at + 3) == Some(b"::") => Takes::AttachedValue,
-        Some(at) if spec.get(at + 1) == Some(&b':') => Takes::Value,
+        Some(at) if spec.get(at + 1) == Some(&b':') => Takes::Values(1),
         _ => Takes::Nothing,
     }
 }
 
 /// A long option's full name, by exact match or unique prefix, and what it takes.
 fn long_option(runner: &Runner, name: &str) -> Option<(&'static str, Takes)> {
-    let split = |spec: &'static str| match spec.strip_suffix('=') {
-        Some(n) => (n, Takes::Value),
-        None => match spec.strip_suffix('?') {
-            Some(n) => (n, Takes::AttachedValue),
-            None => (spec, Takes::Nothing),
-        },
+    let split = |spec: &'static str| {
+        let name = spec.trim_end_matches('=');
+        match spec.len() - name.len() {
+            0 => spec.strip_suffix('?').map_or((spec, Takes::Nothing), |n| (n, Takes::AttachedValue)),
+            values => (name, Takes::Values(values)),
+        }
     };
     if let Some(spec) = runner.long.iter().find(|spec| split(spec).0 == name) {
         return Some(split(spec));
@@ -680,7 +891,7 @@ fn getopt<'a>(args: &'a [Word], runner: &Runner) -> Getopt<'a> {
         if text == "-" {
             // `su -`: a login shell.
             read.options.push(("-l".into(), None));
-        } else if let Some(long) = text.strip_prefix("--") {
+        } else if let Some(long) = text.strip_prefix("--").or_else(|| text.strip_prefix('-').filter(|_| runner.short.is_empty() && !runner.long.is_empty())) {
             let (name, value) = match long.split_once('=') {
                 Some((name, value)) => (name, Some(value.to_string())),
                 None => (long, None),
@@ -688,9 +899,9 @@ fn getopt<'a>(args: &'a [Word], runner: &Runner) -> Getopt<'a> {
             let (full, takes) = long_option(runner, name).unwrap_or((name, Takes::Nothing));
             let full = format!("--{full}");
             match (takes, value) {
-                (Takes::Value, None) => {
+                (Takes::Values(values), None) => {
                     read.options.push((full, next));
-                    i += 1;
+                    i += values;
                 }
                 (_, value) => read.options.push((full, value)),
             }
@@ -703,12 +914,12 @@ fn getopt<'a>(args: &'a [Word], runner: &Runner) -> Getopt<'a> {
                         read.options.push((format!("-{c}"), (!rest.is_empty()).then(|| rest.to_string())));
                         break;
                     }
-                    Takes::Value if rest.is_empty() => {
+                    Takes::Values(_) if rest.is_empty() => {
                         read.options.push((format!("-{c}"), next.clone()));
                         i += 1;
                         break;
                     }
-                    Takes::Value => {
+                    Takes::Values(_) => {
                         read.options.push((format!("-{c}"), Some(rest.to_string())));
                         break;
                     }

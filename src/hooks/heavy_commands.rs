@@ -14,20 +14,39 @@ use crate::runners::file_name;
 use crate::shell;
 use crate::{out, text_reading};
 
+/// Global options before a subcommand, from `cargo --help` (1.92), `docker --help` and `docker compose
+/// --help` (29.7), and npm's config docs (https://docs.npmjs.com/cli/v11/using-npm/config: a flag takes
+/// the next word as its value unless it's boolean, so either reading counts).
+const CARGO_OPTION: &str = r"(\+\S+ | --(locked|offline|frozen|quiet|verbose) | -[vq]+ | --(color|config|explain)(\s+|=)\S+ | -[CZ]\s*\S+)";
+const DOCKER_OPTION: &str =
+    r"(-D | --(debug|tls|tlsverify) | --(config|context|host|log-level|tlscacert|tlscert|tlskey)(\s+|=)\S+ | -[cHl]\s*\S+)";
+const COMPOSE_OPTION: &str = r"(--(all-resources|compatibility|dry-run)
+    | --(ansi|env-file|file|parallel|profile|progress|project-directory|project-name)(\s+|=)\S+ | -[fp]\s*\S+)";
+const NPM_OPTION: &str = r"(-\S+(\s+[^-\s]\S*)?)";
+
+fn heavy() -> String {
+    HEAVY
+        .replace("CARGO_OPTION", CARGO_OPTION)
+        .replace("DOCKER_OPTION", DOCKER_OPTION)
+        .replace("COMPOSE_OPTION", COMPOSE_OPTION)
+        .replace("NPM_OPTION", NPM_OPTION)
+}
+
 const HEAVY: &str = r"^(?x)(
     (npx\s+|pnpm\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
   | pnpm\s+(install|i|add|build|test|run|dlx|-r|--recursive|--filter)\b
   | (corepack\s+)?pnpm\s+install\b
-  | npm\s+(install|ci|i|run|test)\b
+  | npm(\s+NPM_OPTION)*\s+(install|ci|i|run|test)\b
   | yarn(\s+(install|build|test))?\s*$
   | colcon\s+(build|test)\b
   | west\s+(build|twister)\b | twister(\s|$)
   | cmake\s+--build\b | make(\s|$) | ninja(\s|$)
-  | cargo\s+(\+\S+\s+)?(build|test|run|bench|clippy)\b
+  | cargo(\s+CARGO_OPTION)*\s+(build|test|run|bench|clippy)\b
   | go\s+(build|test)\b
   | (python3?(\.\d+)?\s+-m\s+|uv\s+run\s+)?pytest(\s|$)
   | uv\s+(sync|pip\s+install)\b | pip3?\s+install\b
-  | docker(\s+compose|-compose)?\s+(build|run|create|up)\b | docker\s+buildx\s+build\b
+  | docker(\s+DOCKER_OPTION)*(\s+compose(\s+COMPOSE_OPTION)*)?\s+(build|run|create|up)\b
+  | docker-compose(\s+COMPOSE_OPTION)*\s+(build|run|create|up)\b | docker(\s+DOCKER_OPTION)*\s+buildx\s+build\b
   | podman\s+(build|run)\b
   | ros2\s+launch\b | gz\s+sim\b
   | next\s+build\b | tsc(\s|$) | gradle(\s|$) | mvn(\s|$)
@@ -52,17 +71,18 @@ fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
             continue;
         }
         let words = &program.words;
-        let name = file_name(&words[0].text);
-        let line: Vec<&str> = std::iter::once(name).chain(words[1..].iter().map(|w| w.text.as_str())).collect();
+        // Words as bash runs them, with the variables the walk knows put in: `s=build; cargo $s`.
+        let name = file_name(words[0].expanded());
+        let line: Vec<&str> = std::iter::once(name).chain(words[1..].iter().map(shell::Word::expanded)).collect();
         let line = line.join(" ");
         // A quoted argument is text (a message, a pattern): ANYWHERE looks for `uv run ... pytest` in
         // the words bash splits, as main's reading numbered quoted strings out.
         let unquoted: Vec<&str> =
-            std::iter::once(name).chain(words[1..].iter().map(|w| if w.has_quotes { "''" } else { w.text.as_str() })).collect();
+            std::iter::once(name).chain(words[1..].iter().map(|w| if w.has_quotes { "''" } else { w.expanded() })).collect();
         if prints_help(words, regex(&LIGHT_RE, LIGHT)) {
             continue;
         }
-        if regex(&HEAVY_RE, HEAVY).is_match(&line) || regex(&ANYWHERE_RE, ANYWHERE).is_match(&unquoted.join(" ")) {
+        if HEAVY_RE.get_or_init(|| Regex::new(&heavy()).expect("valid regex")).is_match(&line) || regex(&ANYWHERE_RE, ANYWHERE).is_match(&unquoted.join(" ")) {
             return Ok(Some(line));
         }
     }
@@ -73,9 +93,9 @@ fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
 /// unquoted word of its own before any `--`. In quotes or after `--` they're another program's.
 fn prints_help(words: &[shell::Word], light: &Regex) -> bool {
     let args = &words[1..];
-    let own = &args[..args.iter().position(|w| !w.has_quotes && w.text == "--").unwrap_or(args.len())];
-    own.iter().any(|w| !w.has_quotes && light.is_match(&w.text))
-        || (own.len() == args.len() && args.last().is_some_and(|w| !w.has_quotes && w.text == "-h"))
+    let own = &args[..args.iter().position(|w| !w.has_quotes && w.expanded() == "--").unwrap_or(args.len())];
+    own.iter().any(|w| !w.has_quotes && light.is_match(w.expanded()))
+        || (own.len() == args.len() && args.last().is_some_and(|w| !w.has_quotes && w.expanded() == "-h"))
 }
 
 /// The wrapper's path: under $CLAUDE_PLUGIN_ROOT, else under the nearest ancestor of this binary that

@@ -224,3 +224,65 @@
 {"want": "allow", "from": "r3", "cmd": "tmux send-keys -t x C-c"}
 {"want": "allow", "from": "r3", "cmd": "tmux ls && screen -ls"}
 {"want": "allow", "from": "r3", "cmd": "screen -S work -X stuff 'ls^M'"}
+{"want": "deny", "from": "r3", "cmd": "s=build; cargo $s"}
+{"want": "deny", "from": "r3", "cmd": "t=test; make $t"}
+{"want": "deny", "from": "r3", "cmd": "c=car; ${c}go build"}
+{"want": "allow", "from": "r3", "cmd": "s=fmt; cargo $s"}
+{"want": "allow", "from": "r3", "cmd": "v=--version; cargo $v"}
+{"want": "deny", "from": "r3", "cmd": "chrt -o 0 make -j8"}
+{"want": "deny", "from": "r3", "cmd": "chrt --rr 10 cargo build"}
+{"want": "deny", "from": "r3", "cmd": "strace -f -o /tmp/t -e trace=execve cargo build"}
+{"want": "deny", "from": "r3", "cmd": "prlimit --as=4000000000 cargo build"}
+{"want": "deny", "from": "r3", "cmd": "prlimit -v4000000000 --nofile=1024 make"}
+{"want": "deny", "from": "r3", "cmd": "systemd-run --user --scope -p MemoryMax=4G cargo build"}
+{"want": "deny", "from": "r3", "cmd": "unbuffer -p make -j8"}
+{"want": "deny", "from": "r3", "cmd": "nsenter -t 1 -m -u cargo build"}
+{"want": "deny", "from": "r3", "cmd": "unshare -r --fork --wd /src make"}
+{"want": "deny", "from": "r3", "cmd": "bwrap --ro-bind / / --dev /dev --bind /tmp /tmp --setenv A b cargo build"}
+{"want": "deny", "from": "r3", "cmd": "valgrind --tool=memcheck -q make"}
+{"want": "deny", "from": "r3", "cmd": "gdb -batch -ex run --args make -j8"}
+{"want": "deny", "from": "r3", "cmd": "perf record -g -o /tmp/p.data -- cargo build"}
+{"want": "deny", "from": "r3", "cmd": "perf stat -e cycles -r 3 make"}
+{"want": "deny", "from": "r3", "cmd": "perf trace -s cargo test"}
+{"want": "deny", "from": "r3", "cmd": "xvfb-run -a -s '-screen 0 1x1x24' pytest"}
+{"want": "deny", "from": "r3", "cmd": "screen -dmS build cargo build"}
+{"want": "deny", "from": "r3", "cmd": "screen -d -m -L make -j8"}
+{"want": "deny", "from": "r3", "cmd": "tmux new-session -d -s b 'cargo build'"}
+{"want": "deny", "from": "r3", "cmd": "tmux new -d cargo build"}
+{"want": "deny", "from": "r3", "cmd": "tmux neww -n x 'make -j8'"}
+{"want": "deny", "from": "r3", "cmd": "tmux splitw -h -t x 'cargo test'"}
+{"want": "deny", "from": "r3", "cmd": "tmux run-shell -b 'make'"}
+{"want": "deny", "from": "r3", "cmd": "tmux respawnp -k -t x bash -c 'cargo build'"}
+{"want": "deny", "from": "r3", "cmd": "cargo --locked build"}
+{"want": "deny", "from": "r3", "cmd": "cargo -Z unstable-options build"}
+{"want": "deny", "from": "r3", "cmd": "cargo -Zx --color always test"}
+{"want": "deny", "from": "r3", "cmd": "cargo -C sub --config 'a=1' run"}
+{"want": "deny", "from": "r3", "cmd": "docker -D build ."}
+{"want": "deny", "from": "r3", "cmd": "docker --context x compose -f a.yml -p p up -d"}
+{"want": "deny", "from": "r3", "cmd": "docker-compose --project-name x up"}
+{"want": "deny", "from": "r3", "cmd": "docker -H unix:///x.sock buildx build ."}
+{"want": "deny", "from": "r3", "cmd": "npm --prefix x test"}
+{"want": "deny", "from": "r3", "cmd": "npm -w pkg run build"}
+{"want": "deny", "from": "r3", "cmd": "npm --silent -g install x"}
+{"want": "allow", "from": "r3", "cmd": "chrt -m"}
+{"want": "allow", "from": "r3", "cmd": "chrt -p 0 1234"}
+{"want": "allow", "from": "r3", "cmd": "strace -c -f ls"}
+{"want": "allow", "from": "r3", "cmd": "prlimit --pid 1 --nofile"}
+{"want": "allow", "from": "r3", "cmd": "systemd-run --user --scope ls"}
+{"want": "allow", "from": "r3", "cmd": "unbuffer ls -l"}
+{"want": "allow", "from": "r3", "cmd": "nsenter -t 1 -n ip addr"}
+{"want": "allow", "from": "r3", "cmd": "unshare -r id"}
+{"want": "allow", "from": "r3", "cmd": "bwrap --ro-bind / / --bind /tmp make ls"}
+{"want": "allow", "from": "r3", "cmd": "valgrind --leak-check=full ./a.out"}
+{"want": "allow", "from": "r3", "cmd": "gdb -p 1234"}
+{"want": "allow", "from": "r3", "cmd": "gdb -batch -ex run --args ./a.out -v"}
+{"want": "allow", "from": "r3", "cmd": "perf stat -e cycles ls"}
+{"want": "allow", "from": "r3", "cmd": "perf record -o make -- ./a.out"}
+{"want": "allow", "from": "r3", "cmd": "xvfb-run -a ./gui-check"}
+{"want": "allow", "from": "r3", "cmd": "screen -dmS s htop"}
+{"want": "allow", "from": "r3", "cmd": "tmux new -d -s x"}
+{"want": "allow", "from": "r3", "cmd": "tmux new-window htop"}
+{"want": "allow", "from": "r3", "cmd": "tmux run-shell -C 'new-window'"}
+{"want": "allow", "from": "r3", "cmd": "cargo --locked fmt"}
+{"want": "allow", "from": "r3", "cmd": "docker -D ps"}
+{"want": "allow", "from": "r3", "cmd": "npm --prefix x ls"}
