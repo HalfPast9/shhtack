@@ -30,6 +30,8 @@ pub struct Word {
     pub file_text: Option<String>,
     /// `$(cmd)`, `"$(cmd)"`: the command it substitutes, trimmed.
     pub substitution: Option<String>,
+    /// The command of each `$(…)` left in the text, in order, trimmed.
+    pub substitutions: Vec<String>,
     /// The text with the variables and `$(echo ...)` the walk knows put in, when that differs.
     pub expanded: Option<String>,
 }
@@ -45,15 +47,23 @@ impl Word {
     }
 
     /// The word as git reads it: `$(git rev-parse --show-toplevel)` is the top of the repository it's
-    /// run in, on the same branch, so it reads as `.`, and the current branch's name as `HEAD`.
+    /// run in, on the same branch, so it reads as `.`, and the current branch's name, as a whole
+    /// branch name (`$(git branch --show-current)`, `HEAD:refs/heads/$(...)`), as `HEAD`.
     pub fn resolved(self) -> String {
-        let command: Option<Vec<&str>> = self.substitution.as_deref().map(|c| c.split_whitespace().collect());
-        match command.as_deref() {
-            Some(["git", "rev-parse", "--show-toplevel"]) => ".".to_string(),
-            Some(["git", "branch", "--show-current"] | ["git", "rev-parse", "--abbrev-ref", "HEAD"] | ["git", "symbolic-ref", "--short", "HEAD"]) => {
-                "HEAD".to_string()
-            }
-            _ => self.expanded.unwrap_or(self.text),
+        let words = |c: &str| c.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        if self.substitution.as_deref().map(words).is_some_and(|c| c == ["git", "rev-parse", "--show-toplevel"]) {
+            return ".".to_string();
+        }
+        let current_branch = self.substitutions.last().map(|c| words(c)).is_some_and(|c| {
+            c == ["git", "branch", "--show-current"] || c == ["git", "rev-parse", "--abbrev-ref", "HEAD"] || c == ["git", "symbolic-ref", "--short", "HEAD"]
+        });
+        let text = self.expanded.unwrap_or(self.text);
+        match text.strip_suffix(SUBSTITUTION_OUTPUT) {
+            Some(before) if current_branch && !runners::unresolved(before) && {
+                let rest = before.strip_suffix("refs/heads/").or_else(|| before.strip_suffix("heads/")).unwrap_or(before);
+                rest.is_empty() || rest.ends_with([':', '+'])
+            } => format!("{before}HEAD"),
+            _ => text,
         }
     }
 }
@@ -105,6 +115,7 @@ const READ_TIME: Duration = Duration::from_secs(2);
 const STACK_PER_OPENER: usize = 16 << 10;
 const MAX_STACK: usize = 1 << 30;
 const MAX_CWDS: usize = 64;
+const MAX_FOR_VALUES: usize = 8;
 /// What the walk may keep or copy beyond the input's own size: programs, directories, variables and the
 /// scripts it reads again (`eval`, `bash -c`). Past it the command is denied rather than read with
 /// memory that grows faster than the input.
@@ -485,15 +496,34 @@ impl Walk {
                 self.list(&s.list, state.clone())?;
                 Ok(state)
             }
+            // Words bash takes as they're written (`for b in feat/x 'feat/y'`) are walked one at a time,
+            // the variable set to each; any other (an expansion, a glob, braces), or more than
+            // MAX_FOR_VALUES, leaves it unknown.
             C::ForClause(f) => {
+                let mut values = Some(Vec::new());
                 for w in f.values.iter().flatten() {
-                    self.word(w, &state)?;
+                    let word = self.word(w, &state)?;
+                    let literal = w.value.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:+@%=,^ '\"".contains(c));
+                    values = values.filter(|v: &Vec<String>| literal && v.len() < MAX_FOR_VALUES).map(|mut v| {
+                        v.push(word.text);
+                        v
+                    });
                 }
                 let mut state = state;
                 if state.vars.contains_key(&f.variable_name) {
                     self.vars_mut(&mut state)?.remove(&f.variable_name);
                 }
-                self.repeat(&f.body.list, state)
+                match values.filter(|_| f.values.is_some()) {
+                    None => self.repeat(&f.body.list, state),
+                    // Where an iteration may start or the loop may end.
+                    Some(values) => values.into_iter().try_fold(state, |reached, value| {
+                        self.charge(f.variable_name.len() + value.len())?;
+                        let mut entered = reached.clone();
+                        self.vars_mut(&mut entered)?.insert(f.variable_name.clone(), value);
+                        let after = self.list(&f.body.list, entered)?;
+                        self.either(reached, &after)
+                    }),
+                }
             }
             // `;&` runs the next item's body; `;;&` tests the next item's patterns after this body.
             C::CaseClause(c) => {
@@ -897,7 +927,10 @@ impl Walk {
                     let output = self.echoed.take().filter(|_| !s.contains([';', '&', '|', '\n', '`', '$', '(', '<', '>']));
                     match output.as_deref().map(|o| o.trim_end_matches('\n')) {
                         Some(output) if one_word(output) => word.push(output, output),
-                        _ => word.push(SUBSTITUTION_OUTPUT, SUBSTITUTION_OUTPUT),
+                        _ => {
+                            word.push(SUBSTITUTION_OUTPUT, SUBSTITUTION_OUTPUT);
+                            word.substitutions.push(s.trim().to_string());
+                        }
                     }
                 }
                 WordPiece::ParameterExpansion(e) => {
@@ -988,7 +1021,10 @@ impl Walk {
 
 /// What a word takes to keep.
 fn word_bytes(w: &Word) -> usize {
-    std::mem::size_of::<Word>() + [&w.file_text, &w.substitution, &w.expanded].iter().map(|t| t.as_ref().map_or(0, String::len)).sum::<usize>() + w.text.len()
+    std::mem::size_of::<Word>()
+        + [&w.file_text, &w.substitution, &w.expanded].iter().map(|t| t.as_ref().map_or(0, String::len)).sum::<usize>()
+        + w.substitutions.iter().map(|s| s.len() + std::mem::size_of::<String>()).sum::<usize>()
+        + w.text.len()
 }
 
 /// What `echo WORDS` (no options) or `printf TEXT` (no `%` or `\\`) prints, with its newline.

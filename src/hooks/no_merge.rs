@@ -941,6 +941,40 @@ mod tests {
     }
 
     #[test]
+    fn a_for_loops_literal_values_and_the_current_branch_in_a_refspec_are_read() {
+        let fx = Fixture::new();
+        let nine: String = (0..9).map(|i| format!(" feat/{i}")).collect();
+        for command in [
+            "for b in feat/x feat/y; do git push origin $b; done",
+            "for b in feat/x 'feat/y'; do git push origin \"$b\"; done",
+            "for b in feat/x; do for c in feat/y; do git push origin $b $c; done; done",
+            "git push origin HEAD:refs/heads/$(git branch --show-current)",
+            "git push origin \"HEAD:refs/heads/$(git rev-parse --abbrev-ref HEAD)\"",
+            "git push origin HEAD:`git branch --show-current`",
+        ] {
+            check(&fx, command, "feat/x", None, None);
+        }
+        for command in [
+            "for b in feat/x main; do git push origin $b; done",
+            "for b in feat/x 'main'; do git push origin \"$b\"; done",
+            "for b in feat/x; do git push origin $b:main; done",
+            "for b in {feat/x,main}; do git push origin $b; done",
+            "for b in mai*; do git push origin $b; done",
+            "for b in $list; do git push origin $b; done",
+            "for b; do git push origin $b; done",
+            &format!("for b in{nine}; do git push origin $b; done"),
+            "for b in feat/x; do for b in main; do :; done; git push origin $b; done",
+            "for b in feat/x; do b=main; done; git push origin $b",
+            "git push origin HEAD:refs/heads/$(git branch --show-current)x",
+            "git push origin HEAD:refs/heads/$(git log -1 --format=%s)",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        check(&fx, "git push origin HEAD:refs/heads/$(git branch --show-current)", "main", None, DENY);
+        check(&fx, "for b in feat/x feat/y; do git push origin HEAD; done", "main", None, DENY);
+    }
+
+    #[test]
     fn cds_past_the_limit_are_denied_not_read_as_main_did() {
         // Main's reading misses a push through a variable: past the walk's own limit, deny.
         let cds: String = (0..7).map(|i| format!("true || cd d{i}; ")).collect();
