@@ -123,6 +123,25 @@ impl Admission {
         Command::new("chmod").arg("+x").arg(&date).status().unwrap();
     }
 
+    /// Every `awk` the wrapper runs moves the fake clock on a second first: a stall between
+    /// reading the clock and writing the claim, as on a loaded machine.
+    fn stall_on_awk(&self) {
+        let out = Command::new("sh").args(["-c", "command -v awk"]).output().unwrap();
+        let real = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let clock = self.root.join("clock");
+        let awk = self.root.join("bin").join("awk");
+        let script = format!(
+            "#!/bin/sh\nc=$(cat {clock}); echo $((c + 1)) > {clock}\nexec {real} \"$@\"\n",
+            clock = clock.display()
+        );
+        fs::write(&awk, script).unwrap();
+        Command::new("chmod").arg("+x").arg(&awk).status().unwrap();
+    }
+
+    fn clock_reads(&self) -> u64 {
+        fs::read_to_string(self.root.join("clock")).unwrap().trim().parse().unwrap()
+    }
+
     fn last_admission(&self) -> u64 {
         let last = fs::read_to_string(self.state.join("admit.last")).unwrap();
         last.split_whitespace().next().unwrap().parse().unwrap()
@@ -314,6 +333,19 @@ fn checks_and_claims_under_the_admission_lock() {
     assert!(!claim.trim().is_empty(), "no claim written");
     let status = proc.exits_within(LOADED);
     assert!(status.success(), "exited {status}");
+}
+
+#[test]
+fn the_claim_carries_the_time_it_was_written() {
+    // If the claim kept the time read before a stall, the next job's gap would start that much early.
+    let Some(t) = Admission::setup("stall") else { return };
+    t.procs("");
+    t.admitted("0\n");
+    t.clock(now());
+    t.stall_on_awk();
+    let status = t.start().exits_within(LOADED);
+    assert!(status.success(), "exited {status}");
+    assert_eq!(t.last_admission(), t.clock_reads(), "the claim is stamped earlier than it was written");
 }
 
 #[test]
