@@ -366,6 +366,12 @@ mod tests {
     }
 
     #[test]
+    fn with_lastpipe_a_variable_set_at_the_end_of_a_pipe_stays() {
+        assert!(denied("W=/x/bin/shhtack-run\nshopt -s lastpipe\ntrue | W=env\n$W cargo build"));
+        assert_eq!(decision("W=/x/bin/shhtack-run\ntrue | W=env\n$W cargo build"), None);
+    }
+
+    #[test]
     fn allows_a_wrapped_shell_command_string() {
         assert_eq!(decision("/x/bin/shhtack-run bash -c \"cargo test\""), None);
         assert_eq!(decision("W=/x/bin/shhtack-run; $W bash -c 'cargo test'"), None);

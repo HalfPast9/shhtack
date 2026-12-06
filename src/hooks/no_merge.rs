@@ -617,6 +617,20 @@ mod tests {
     }
 
     #[test]
+    fn with_lastpipe_a_cd_at_the_end_of_a_pipe_stays() {
+        let fx = Fixture::new();
+        let feat = TempDir::repo("feat/y");
+        git(&["-C", fx.repo.path(), "checkout", "-q", "-B", "main"]);
+        let r = fx.repo.path();
+        for command in [format!("shopt -s lastpipe; true | cd {r}; git push"), format!("shopt -s lastpipe\ntrue | cd {r}\ngit push")] {
+            let event = json!({"tool_input": {"command": command}, "cwd": feat.path()});
+            assert_eq!(decision_of(&event).as_deref(), DENY, "{command}");
+        }
+        let event = json!({"tool_input": {"command": format!("true | cd {r}; git push")}, "cwd": feat.path()});
+        assert_eq!(decision_of(&event), None);
+    }
+
+    #[test]
     fn cds_past_the_limit_are_denied_not_read_as_main_did() {
         // Main's reading misses a push through a variable: past the walk's own limit, deny.
         let cds: String = (0..7).map(|i| format!("true || cd d{i}; ")).collect();
