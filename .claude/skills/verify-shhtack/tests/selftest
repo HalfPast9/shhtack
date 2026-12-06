@@ -405,6 +405,16 @@ live_runs_only_in_scratch() {
   case $err in *"live runs only inside the run's scratch dir"*) ;; *) return 1 ;; esac
   [ ! -e "$tmp/claude.log" ]
 }
+a_link_out_of_scratch_is_refused() {
+  local lscratch
+  ln -s "$tmp/outside" "$scratch/out-link"
+  helper_refuses "--run only inside the run's scratch dir" oracle --run --cwd "$scratch/out-link" "$cases/touch" || return 1
+  [ ! -e "$tmp/outside/ran-here" ] || return 1
+  lscratch=$(. "$run/run.env" && printf '%s' "$SCRATCH")
+  ln -s "$tmp/outside" "$lscratch/out-link"
+  rm -f -- "$tmp/claude.log"
+  ! live --cwd "$lscratch/out-link" "$cases/hello" > /dev/null 2>&1 && [ ! -e "$tmp/claude.log" ]
+}
 fake_run() {
   local d=$tmp/fake-run-$1 kv
   shift
@@ -481,6 +491,7 @@ check "oracle --run runs bash with the fakes first on PATH and a scratch HOME" o
 check "oracle --run refuses a cwd outside the scratch dir" oracle_runs_only_in_scratch
 check "live runs claude in the scratch repo with the fakes and the guards-only plugin" live_drives_claude_in_the_scratch_repo
 check "live refuses a cwd outside the scratch dir" live_runs_only_in_scratch
+check "oracle --run and live refuse a link in the scratch dir that leads out of it" a_link_out_of_scratch_is_refused
 check "doctor fails a candidate worktree off the prepped commit" doctor_checks_the_candidate_commit
 check "cleanup removes only the run's own scratch dir" cleanup_removes_only_the_runs_scratch
 check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
