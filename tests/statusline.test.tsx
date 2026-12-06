@@ -1,0 +1,236 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { AgentInfo, On } from 'claude-code'
+
+const SCRIPT_OUTPUT =
+  '\x1b[1;97;48;2;204;120;92m CLAUDE \x1b[0m \x1b[1mOpus 5.5\x1b[0m \x1b[1mhigh\x1b[0m  \x1b[2m~/code/app\x1b[0m \x1b[2m│\x1b[0m ' +
+  '\x1b[38;5;75m▰\x1b[38;5;209m▰\x1b[38;5;43m▰\x1b[38;5;220m▰\x1b[38;5;250m▰\x1b[38;5;141m▰▰▰▰▰▰\x1b[38;5;238m▰▰▰' +
+  '\x1b[38;5;237m▱▱▱▱▱▱\x1b[0m \x1b[38;5;114m42%\x1b[0m \x1b[2m84k\x1b[0m \x1b[2m│\x1b[0m \x1b[2m5h\x1b[0m ' +
+  '\x1b[38;5;221m67%\x1b[0m \x1b[2m↻2h10m\x1b[0m \x1b[2m7d\x1b[0m \x1b[38;5;221m55%\x1b[0m \x1b[2m↻4d00h\x1b[0m\n' +
+  '\x1b[38;5;75m■\x1b[0m \x1b[2mmcp\x1b[0m 2.0k  \x1b[38;5;141m■\x1b[0m \x1b[2mmsgs\x1b[0m 62k  \x1b[38;5;237m■\x1b[0m \x1b[2mfree\x1b[0m 83k'
+
+const MAIN_ROWS = [
+  ' CLAUDE  Opus 5.5 high  ~/code/app │ ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱ 42% 84k │ 5h 67% ↻2h10m 7d 55% ↻4d00h',
+  '■ mcp 2.0k  ■ msgs 62k  ■ free 83k',
+]
+const LIMITS = '│ 5h 67% ↻2h10m 7d 55% ↻4d00h'
+
+const STATUS = { plugin: 'shhtack', component: 'StatusLine', surface: 'terminal' } as const
+const STATUS_PROPS: { text: string | null; isManaged: boolean; isWorking: boolean; maxRows: number; columns: number } = { text: SCRIPT_OUTPUT, isManaged: false, isWorking: false, maxRows: 5, columns: 160 }
+
+const BAND_PROPS = {
+  hasSurvey: false,
+  isCollapsed: false,
+  isWorking: false,
+  maxRows: 10,
+  bodyColumns: 80,
+  scroll: { offset: 0, bodyRows: 9 },
+}
+
+const EXPLORER: AgentInfo = {
+  id: 'a1',
+  description: 'find the flaky test',
+  type: 'Explore',
+  status: 'running',
+  kind: 'local_agent',
+  taskStatus: 'running',
+  label: 'find the flaky test',
+  startTime: 0,
+  cwd: '/home/me/code/app',
+  model: 'claude-haiku-5-5',
+  effort: 'high',
+  lastRequest: { at: 0, model: 'claude-haiku-5-5', effort: 'medium' },
+  contextWindowSize: 1_000_000,
+  tokenCount: 30_000,
+  tokenSamples: [30_000],
+  usage: [
+    {
+      input_tokens: 1200,
+      output_tokens: 800,
+      cache_read_input_tokens: 25_000,
+      cache_creation_input_tokens: 3000,
+      model: 'claude-haiku-5-5',
+    },
+  ],
+  cost: { usd: 0.0123 },
+  hasRow: true,
+}
+
+// A teammate in a terminal pane of its own: Claude Code knows no model, window, usage or cost for it.
+const PANE_TEAMMATE: AgentInfo = {
+  id: 't1',
+  teammateId: 'reviewer@team',
+  name: 'reviewer',
+  description: 'review the diff',
+  type: 'teammate',
+  status: 'idle',
+  kind: 'in_process_teammate',
+  taskStatus: 'running',
+  label: 'review the diff',
+  startTime: 0,
+  cwd: '/home/me/code/app',
+  tokenCount: 5000,
+  tokenSamples: [5000],
+  hasRow: true,
+}
+
+function agents(on: On, list: AgentInfo[]) {
+  on('agent.list', () => ({ value: list }))
+
+  return mock.clock(on)
+}
+
+async function view($: Engine, agentId?: string) {
+  const band = await $.ui.mount({
+    plugin: 'shhtack',
+    component: 'AbovePrompt',
+    surface: 'terminal',
+    props: { ...BAND_PROPS, view: agentId ? { agentId } : {} },
+  })
+  await band.unmount()
+}
+
+async function rowsOf($: Engine, props: Partial<typeof STATUS_PROPS> = {}) {
+  const ui = await $.ui.mount({ ...STATUS, props: { ...STATUS_PROPS, ...props } })
+  if (props.text !== null) expect(await ui.keepsBeneath()).toBe(false)
+  const rows: string[] = []
+  for (let r = 0; ; r++) {
+    const row = await ui.find({ key: `row-${r}` })
+    if (!row) break
+    rows.push(row.text)
+  }
+  await ui.unmount()
+
+  return rows
+}
+
+async function cardLines($: Engine) {
+  const band = await $.ui.mount({
+    plugin: 'shhtack',
+    component: 'AbovePrompt',
+    surface: 'terminal',
+    props: { ...BAND_PROPS, view: {} },
+  })
+  const texts = (await band.findAll({ type: 'Text' })).map(t => t.text)
+  await band.unmount()
+
+  return texts
+}
+
+test('the main view draws the status line as the script printed it', async ($, on) => {
+  agents(on, [EXPLORER])
+  await view($)
+
+  expect(await rowsOf($)).toEqual(MAIN_ROWS)
+})
+
+test("an agent's view draws that agent's model, context, tokens and cost, with the account limits", async ($, on) => {
+  agents(on, [EXPLORER])
+  await view($, 'a1')
+
+  const [top, legend, ...rest] = await rowsOf($)
+  expect(top).toBe(` Explore  Haiku 5.5 high→medium  find the flaky test │ ▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ 3% 30k $0.012 ${LIMITS}`)
+  expect(legend).toBe('■ in 1.2k  ■ cached 25k  ■ written 3.0k  ■ out 800')
+  expect(rest).toEqual([])
+})
+
+test('switching back to the main view draws the main session again', async ($, on) => {
+  agents(on, [EXPLORER])
+  await view($, 'a1')
+  await view($)
+
+  expect(await rowsOf($)).toEqual(MAIN_ROWS)
+})
+
+test("numbers Claude Code doesn't give for an agent are left out, not taken from the main session", async ($, on) => {
+  agents(on, [PANE_TEAMMATE])
+  await view($, 't1')
+
+  expect(await rowsOf($)).toEqual([` reviewer  review the diff │ 5.0k ${LIMITS}`])
+})
+
+test('an agent the session no longer lists keeps only the limits', async ($, on) => {
+  agents(on, [])
+  await view($, 'gone')
+
+  expect(await rowsOf($)).toEqual([` agent  ${LIMITS}`])
+})
+
+test("the viewed agent's numbers refresh while it runs", async ($, on) => {
+  const running = { ...EXPLORER }
+  const clock = agents(on, [running])
+  await view($, 'a1')
+
+  const ui = await $.ui.mount({ ...STATUS, props: STATUS_PROPS })
+  expect(await ui.keepsBeneath()).toBe(false)
+  expect((await ui.find({ key: 'row-0' }))?.text).toContain('3% 30k')
+  running.tokenCount = 120_000
+  await clock.advance(5000)
+  expect((await ui.find({ key: 'row-0' }))?.text).toContain('12% 120k')
+  await ui.unmount()
+})
+
+test("the hover cards describe the agent in view, then the main session's again", async ($, on) => {
+  agents(on, [EXPLORER])
+  await view($, 'a1')
+  await rowsOf($)
+
+  const agentCards = await cardLines($)
+  expect(agentCards).toContain('Viewing agent Explore (Explore), running.')
+  expect(agentCards).toContain('Context: about 3% of 1.0M, 30k tokens.')
+  expect(agentCards).toContain('Cost: $0.0123, an estimate.')
+  expect(agentCards).toContain('Effort: medium, as its last request carried it.')
+  expect(agentCards).toContain('Set for it: high, lowered by the model or a limit.')
+  expect(agentCards).toContain('5-hour usage limit: 67% used.')
+  expect(agentCards.some(line => line.startsWith('Working folder'))).toBe(false)
+
+  await view($)
+  await rowsOf($)
+  const mainCards = await cardLines($)
+  expect(mainCards).toContain('Model: Opus 5.5')
+  expect(mainCards).toContain('Effort: high')
+  expect(mainCards).toContain('Working folder: ~/code/app')
+  expect(mainCards.some(line => line.startsWith('Viewing agent'))).toBe(false)
+})
+
+test('with no status line command it draws nothing of its own', async ($, on) => {
+  agents(on, [EXPLORER])
+  await view($, 'a1')
+
+  expect(await rowsOf($, { text: null })).toEqual([])
+})
+
+test("the hover cards and the skill button's row share the band", async ($, on) => {
+  agents(on, [EXPLORER])
+  on('command.list', () => ({ value: [{ name: 'pstack:tdd', description: 'tdd', source: 'plugin', plugin: 'pstack' }] }))
+  on('turn.complete', () => ({ text: '' }))
+  await $.turn.complete({
+    answer: 'Done.\n\nSkill: /pstack:tdd — the fix needs a failing test first',
+    durationMs: 1,
+    isAborted: false,
+    turnId: 't1',
+    reason: 'answer',
+  })
+  await view($, 'a1')
+  await rowsOf($)
+
+  const band = await cardLines($)
+  expect(band).toContain('💡 /pstack:tdd — the fix needs a failing test first ')
+  expect(band).toContain('Viewing agent Explore (Explore), running.')
+})
+
+test('an agent whose effort its requests carried as set shows it once', async ($, on) => {
+  agents(on, [{ ...EXPLORER, lastRequest: { at: 0, model: 'claude-haiku-5-5', effort: 'high' } }])
+  await view($, 'a1')
+
+  const [top] = await rowsOf($)
+  expect(top).toStartWith(' Explore  Haiku 5.5 high  find the flaky test │')
+})
+
+test('an agent with no effort set shows the one its last request carried', async ($, on) => {
+  agents(on, [{ ...EXPLORER, effort: undefined }])
+  await view($, 'a1')
+
+  const [top] = await rowsOf($)
+  expect(top).toStartWith(' Explore  Haiku 5.5 medium  find the flaky test │')
+})

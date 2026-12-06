@@ -93,6 +93,17 @@ fn renders_a_20_cell_bar_the_percent_and_both_limits() {
 }
 
 #[test]
+fn shows_the_effort_level_after_the_model_when_claude_code_sends_it() {
+    let mut input = session();
+    input["effort"] = serde_json::json!({ "level": "xhigh" });
+    let line = render("effort", input, &[]).lines().next().unwrap().to_string();
+    assert!(line.starts_with(" CLAUDE  Test Model xhigh  "), "{line}");
+
+    let line = render("noeffort", session(), &[]).lines().next().unwrap().to_string();
+    assert!(line.starts_with(" CLAUDE  Test Model  "), "{line}");
+}
+
+#[test]
 fn shows_the_weekly_limit_under_half() {
     let mut input = session();
     input["rate_limits"]["seven_day"]["used_percentage"] = 12.3.into();

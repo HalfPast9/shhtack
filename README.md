@@ -53,18 +53,18 @@ Skill: /pstack:<name> — <why>
 
 `hooks/skill-button.tsx` turns that line into a row above the prompt, `💡 /pstack:<name> — <why>`, with a **Run** button and a **Dismiss** button. Run runs the command as if you had typed it. The row goes away when you press either button or send your next prompt, and each new reply replaces it. Only the main conversation's replies count, not subagents'. The line must be the reply's last line, unindented and outside any code fence, so a Skill line quoted from a file or tool output shows nothing. The command must be pstack's own and the only command of that name: a line naming a skill pstack doesn't ship, or one a project or user command of the same name shadows, shows nothing.
 
-This part is TypeScript, not Rust or bash: Claude Code loads a mod only as a TypeScript or JavaScript hooks module (the plugin-authoring skill that ships with Claude Code says a hooks module is a `.ts`, `.tsx` or `.js` file). `hooks/mods.json` lists it under `modules`, and `plugin.json` names that file under `hooks`, so Claude Code loads it beside `hooks/hooks.json`. The command guards stay in their own file and don't depend on mod support. Its `$.state` contract is `types/index.d.ts`, and `tsconfig.json` is the one Claude Code writes for a mod, so `tsc -p .` type-checks it once a session has loaded the plugin from this folder.
+This part is TypeScript, not Rust or bash: Claude Code loads a mod only as a TypeScript or JavaScript hooks module (the plugin-authoring skill that ships with Claude Code says a hooks module is a `.ts`, `.tsx` or `.js` file). A plugin has one hooks module, so `hooks/mods.tsx` registers this mod and the status line's (below), and `hooks/mods.json` lists that file under `modules`. `plugin.json` names `hooks/mods.json` under `hooks`, so Claude Code loads it beside `hooks/hooks.json`. The command guards stay in their own file and don't depend on mod support. Its `$.state` contract is `types/index.d.ts`, and `tsconfig.json` is the one Claude Code writes for a mod, so `tsc -p .` type-checks it once a session has loaded the plugin from this folder.
 
 ## Status line
 
 `statusline/statusline.sh` is a two-line Claude Code status line:
 
 ```
- CLAUDE  Opus 5.5  ~/code/app │ ▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱ 25% 101k │ 5h 37% ↻2h13m 7d 61% ↻3d04h
+ CLAUDE  Opus 5.5 high  ~/code/app │ ▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱ 25% 101k │ 5h 37% ↻2h13m 7d 61% ↻3d04h
 ■ mcp 18k  ■ tools 5.2k  ■ sys 2.7k  ■ skills 5.8k  ■ mem 1.1k  ■ other 1.7k  ■ msgs 67k  ■ buf 33k  ■ free 272k
 ```
 
-- **First line.** A badge, the model and the folder. Then a 20-cell context bar split into `/context`'s categories and in its colours, with the percentage used and the token count. Then the 5-hour and 7-day limits, each with the time until it resets (`2h13m`, or `3d04h` once a reset is a day or more away). Claude Code sends the limits only on Pro, Max and Ultra plans, after the first reply. Percentages turn yellow at 50% and red at 80%.
+- **First line.** A badge, the model, the session's effort level (when the model takes one) and the folder. Then a 20-cell context bar split into `/context`'s categories and in its colours, with the percentage used and the token count. Then the 5-hour and 7-day limits, each with the time until it resets (`2h13m`, or `3d04h` once a reset is a day or more away). Claude Code sends the limits only on Pro, Max and Ultra plans, after the first reply. Percentages turn yellow at 50% and red at 80%.
 - **Second line.** The legend: each category's colour and tokens.
 
 The status line input has no per-category breakdown, so `statusline/context-breakdown.sh` runs a headless `claude -p /context` for the folder in the background, with shhtack turned off for that run, and caches the result for 6 hours under `~/.cache/claude-statusline/`. Until the first run finishes, the split is approximate: the first request's setup tokens show as MCP tools and the rest as messages.
@@ -74,6 +74,27 @@ Needs `jq`, `flock` and `md5sum`, and `claude` on `PATH` for the breakdown.
 A plugin can't set the status line: `statusLine` lives in user or project settings ([statusline docs](https://code.claude.com/docs/en/statusline)), and `plugin.json` has no field for it ([plugin manifest reference](https://code.claude.com/docs/en/plugins-reference)). Run `/shhtack:statusline` to set it. It checks the tools, shows the current `statusLine` and the entry it will write to `~/.claude/settings.json`, and asks before writing. Rerun it after updating shhtack: a plugin installed from a git marketplace runs from a directory named for its version, so the path changes ([plugin loading reference](https://code.claude.com/docs/en/plugins/loading.md#find-plugins-on-disk)).
 
 To change the badge, set `SHHTACK_STATUSLINE_LABEL` and `SHHTACK_STATUSLINE_COLOR` (an SGR background code, such as `48;5;25`) in the environment Claude Code starts in.
+
+### Agent view and hover cards
+
+`hooks/statusline.tsx` draws the status line in place of Claude Code's plain copy of the script's output. It does two things the script can't.
+
+- **It follows the view.** When you open a subagent's or a teammate's transcript from the tasks list, the line describes that agent. Switch back to main and the script's line returns. The script's input has no field for the view ([statusline docs](https://code.claude.com/docs/en/statusline)), but the mod's band hook gets it as `e.props.view.agentId` and redraws the line. While an agent is in view, the line refreshes every 5 seconds.
+- **Hover cards.** Hover any part of the line (the badge, model, folder, context bar, a legend entry, a limit) and a card above the prompt says what it means. Cards need a terminal that reports the mouse, such as Claude Code's fullscreen renderer.
+
+The agent line keeps the main line's layout:
+
+```
+ general-purpose  Haiku 5.5 high  slow counter │ ▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ 2% 24k $0.004 │ 5h 52% ↻4h02m 7d 41% ↻4d09h
+■ in 668  ■ cached 45k  ■ written 24k  ■ out 576
+```
+
+- **First line.** A blue badge with the agent's name (its type if it has none), its model, its effort level and its task description. The effort is the one its last request carried, else the one set for it; where a model or limit lowered the set one, both show, as `high→medium`. Then its context bar, with the percentage of its model's window and the token count the tasks list shows. Then its own cost and the account's 5-hour and 7-day limits, copied from the main line.
+- **Second line.** The agent's own tokens: uncached input, cache reads, cache writes and output.
+
+Claude Code gives a plugin these numbers for each agent, in `$.agent.list()`. It gives no per-category split of an agent's context, so the bar has one colour. The token count is the latest request's input plus the agent's output, so the percentage is approximate. A teammate in a terminal pane of its own has no model, window, usage or cost: the line leaves those out and doesn't show the main session's.
+
+Without a `statusLine` command, the mod draws nothing.
 
 ## Tests
 
