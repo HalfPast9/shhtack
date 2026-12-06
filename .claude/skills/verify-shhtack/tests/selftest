@@ -143,6 +143,14 @@ baseline_spellings_accepted() {
   SHHTACK_VERIFY_BASELINE=$stub/./ shook prompt_nudges --side cand "$cases/hello" > /dev/null \
     && SHHTACK_VERIFY_BASELINE=$tmp/stub-link shook prompt_nudges --side cand "$cases/hello" > /dev/null
 }
+parallel_calls_are_separate_chats() {
+  local k out=$tmp/parallel
+  mkdir -p "$out"
+  for k in 0 1 2 3 4 5 6 7 8 9; do shook prompt_nudges "$cases/hello" "$cases/hello" > "$out/$k" 2>&1 & done
+  wait
+  [ "$(cat "$out"/* | wc -l)" = 40 ] && [ "$(cat "$out"/* | grep -c " seen=1 ")" = 20 ] \
+    && [ "$(cat "$out"/* | grep -c " seen=2 ")" = 20 ] && [ "$(cat "$out"/* | grep -o 'chat=[^ ]*' | sort -u | wc -l)" = 10 ]
+}
 every_helper_refuses_another_baseline() {
   local helper err
   for helper in doctor oracle live cleanup hook; do
@@ -177,6 +185,7 @@ check "doctor checks the run's baseline, not the default one" doctor_reports_the
 check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats
 check "each --corpus call is its own chat" corpus_calls_are_separate_chats
 check "the run's baseline spelled with ./ or through a symlink is accepted" baseline_spellings_accepted
+check "10 hook calls at once are 10 chats with their own data dirs" parallel_calls_are_separate_chats
 check "every helper refuses a baseline other than the run's" every_helper_refuses_another_baseline
 check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
 [ "$fails" = 0 ]
