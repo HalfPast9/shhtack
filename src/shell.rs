@@ -8,12 +8,11 @@ use std::iter::Peekable;
 use std::str::Chars;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use brush_parser::ast;
-use regex::Regex;
 
 use crate::runners::{self, Runs};
 use brush_parser::word::{Parameter, ParameterExpr, WordPiece, WordPieceWithSource};
@@ -344,7 +343,11 @@ impl Walk {
         Ok(Arc::make_mut(&mut state.vars))
     }
 
-    fn set_cwds(&mut self, state: &mut State, cwds: Cwds) -> Result<(), String> {
+    /// Past MAX_CWDS directories the shell is somewhere unknown (Shri, 2026-12-06).
+    fn set_cwds(&mut self, state: &mut State, mut cwds: Cwds) -> Result<(), String> {
+        if cwds.len() > MAX_CWDS {
+            cwds = Cwds::from([Some(UNKNOWN_DIR.to_string())]);
+        }
         self.charge(cwds_bytes(&cwds))?;
         state.cwds = Arc::new(cwds);
         Ok(())
@@ -420,11 +423,7 @@ impl Walk {
                 }
             }
         }
-        let state = self.either(succeeded, &failed)?;
-        if state.cwds.len() > MAX_CWDS {
-            return Err(self.past("it changes directory too many ways to follow".into()));
-        }
-        Ok(state)
+        self.either(succeeded, &failed)
     }
 
     /// Each command of `a | b` runs in a subshell, except the last with `lastpipe` on.
@@ -1125,8 +1124,6 @@ fn cd(words: &[Word], state: &State, makes_repositories: bool) -> Option<Cwds> {
     // `pushd -2` rotates the stack, so a leading -N is not an option.
     let mut i = 0;
     let mut no_move = false;
-    // `-P` resolves symbolic links as it goes; by default (`-L`) `..` drops the component before it.
-    let mut physical = false;
     while let Some(w) = args.get(i).filter(|w| w.lone_var.is_none() && w.text.len() > 1 && w.text.starts_with('-')) {
         i += 1;
         if w.text == "--" {
@@ -1136,13 +1133,6 @@ fn cd(words: &[Word], state: &State, makes_repositories: bool) -> Option<Cwds> {
             return unknown();
         }
         no_move |= w.text.contains('n');
-        for c in w.text.chars() {
-            match c {
-                'P' => physical = true,
-                'L' => physical = false,
-                _ => {}
-            }
-        }
     }
     let operands = &args[i..];
     let target = match (name.text.as_str(), operands) {
@@ -1191,12 +1181,15 @@ fn cd(words: &[Word], state: &State, makes_repositories: bool) -> Option<Cwds> {
         let tried = std::iter::once(here(cwd)).chain(cdpath.iter().map(|entry| if entry.is_empty() { here(cwd) } else { here(&join(cwd, entry)) }));
         let mut found = false;
         for dir in tried {
-            // A directory named other than by an absolute path can't be checked: it may be there.
-            if !dir.starts_with('/') || std::path::Path::new(&dir).is_dir() {
-                moved.insert(Some(if physical { dir } else { fold(&dir) }));
-                found = true;
-            } else if makes_repositories {
-                moved.insert(Some(UNKNOWN_DIR.to_string()));
+            match directories(&dir) {
+                Some(both) => {
+                    moved.extend(both.into_iter().map(Some));
+                    found = true;
+                }
+                None if makes_repositories => {
+                    moved.insert(Some(UNKNOWN_DIR.to_string()));
+                }
+                None => {}
             }
         }
         // A cd that finds no directory fails, and the shell stays where it was.
@@ -1205,6 +1198,18 @@ fn cd(words: &[Word], state: &State, makes_repositories: bool) -> Option<Cwds> {
         }
     }
     Some(moved)
+}
+
+/// The directories `dir` may be once a `cd` or `git -C` moves there, or None when it's missing now: as
+/// bash's logical cd folds it and as the system resolves its links (`cd -P`, `set -P`, git's chdir). A
+/// directory named other than by an absolute path can't be checked: it may be there, as named.
+pub fn directories(dir: &str) -> Option<Vec<String>> {
+    if !dir.starts_with('/') {
+        return Some(vec![dir.to_string()]);
+    }
+    let physical = std::fs::canonicalize(dir).ok()?;
+    let physical = physical.to_str().map_or_else(|| UNKNOWN_DIR.to_string(), str::to_string);
+    Some(BTreeSet::from([fold(dir), physical]).into_iter().collect())
 }
 
 /// bash's logical path: `.` and empty components dropped, `..` folded into the component before it.
@@ -1220,18 +1225,12 @@ fn fold(path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
-/// Whether `script` may make a repository whose branch only bash would know: `git clone`, `git
-/// worktree add`, `git init`, `git submodule add`, `gh repo clone|fork|create`.
+/// Whether `script` may make a repository whose branch only bash would know: it names `clone`, `init`,
+/// `worktree`, `submodule`, `fork` or `create` (git's and gh's) anywhere as a word, quoting ignored.
 pub fn makes_repositories(script: &str) -> bool {
-    static R: OnceLock<Regex> = OnceLock::new();
-    // Building the pattern costs more than most commands take to read: only for a command that may match.
-    if !["clone", "worktree", "init", "submodule", "fork", "create"].iter().any(|word| script.contains(word)) {
-        return false;
-    }
-    let r = R.get_or_init(|| {
-        Regex::new(r"\bgit(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+(?:clone|worktree|init|submodule)\b|\bgh\s+repo\s+(?:clone|fork|create)\b").expect("valid regex")
-    });
-    r.is_match(script)
+    script
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "clone" | "init" | "worktree" | "submodule" | "fork" | "create"))
 }
 
 /// `os.path.join(a, b)`.

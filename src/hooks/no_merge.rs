@@ -174,6 +174,7 @@ fn need(cwd: &Option<String>) -> &str {
 }
 
 /// Where git looks for the repository: the directory it runs in, and `--git-dir`/`GIT_DIR` when given.
+#[derive(Clone, PartialEq)]
 struct Repo {
     cwd: Option<String>,
     git_dir: Option<String>,
@@ -397,23 +398,23 @@ fn git_at(
     visit: &mut GitVisit,
 ) -> bool {
     let git_dir = git_env.iter().rev().find(|(name, _)| name == "GIT_DIR").map(|(_, dir)| dir.clone());
-    let mut repo = Repo { cwd: cwd.clone(), git_dir };
+    let mut repos = vec![Repo { cwd: cwd.clone(), git_dir }];
     let mut settings: Vec<String> = Vec::new();
     let mut i = git + 1;
     while let Some(word) = words.get(i) {
         let next = words.get(i + 1);
         match word.as_str() {
             "-C" => {
-                repo.cwd = Some(match next {
-                    Some(dir) if !runners::unresolved(dir) && !need(&repo.cwd).starts_with(shell::UNKNOWN_DIR) || dir.starts_with('/') => {
-                        let dir = join(need(&repo.cwd), &expanduser(dir));
-                        match changes.repositories && dir.starts_with('/') && !std::path::Path::new(&dir).is_dir() {
-                            true => shell::UNKNOWN_DIR.to_string(),
-                            false => dir,
-                        }
+                let mut moved: Vec<Repo> = Vec::new();
+                for repo in repos.iter().flat_map(|repo| change_dir(repo, next, changes.repositories)) {
+                    if !moved.contains(&repo) {
+                        moved.push(repo);
                     }
-                    _ => shell::UNKNOWN_DIR.to_string(),
-                });
+                }
+                if moved.len() > 64 {
+                    moved = vec![Repo { cwd: Some(shell::UNKNOWN_DIR.to_string()), git_dir: moved[0].git_dir.clone() }];
+                }
+                repos = moved;
                 i += 2;
             }
             "-c" => {
@@ -421,7 +422,7 @@ fn git_at(
                 i += 2;
             }
             "--git-dir" => {
-                repo.git_dir = next.cloned();
+                repos.iter_mut().for_each(|repo| repo.git_dir = next.cloned());
                 i += 2;
             }
             "--config-env" => {
@@ -430,7 +431,7 @@ fn git_at(
             }
             "--work-tree" | "--namespace" | "--super-prefix" | "--list-cmds" => i += 2,
             w if w.starts_with("--git-dir=") => {
-                repo.git_dir = Some(w["--git-dir=".len()..].to_string());
+                repos.iter_mut().for_each(|repo| repo.git_dir = Some(w["--git-dir=".len()..].to_string()));
                 i += 1;
             }
             w if w.starts_with("--config-env=") => {
@@ -441,10 +442,45 @@ fn git_at(
             _ => break,
         }
     }
-    let Some(command) = words.get(i) else { return false };
+    if i >= words.len() {
+        return false;
+    }
+    let at = GitCommand { words, git, i, cwd, settings: &settings, git_env };
+    repos.iter().any(|repo| git_command_at(repo, &at, changes, depth, visit))
+}
+
+/// Where `git -C dir` runs from `repo`: as for a cd ([`shell::directories`]), both directories an existing
+/// one may be; a missing one leaves git where it was, and also somewhere unknown when the command may make
+/// it a repository.
+fn change_dir(repo: &Repo, dir: Option<&String>, makes_repositories: bool) -> Vec<Repo> {
+    let at = |cwd: String| Repo { cwd: Some(cwd), git_dir: repo.git_dir.clone() };
+    let cwd = need(&repo.cwd);
+    let Some(dir) = dir.filter(|dir| !runners::unresolved(dir) && (!cwd.starts_with(shell::UNKNOWN_DIR) || dir.starts_with('/'))) else {
+        return vec![at(shell::UNKNOWN_DIR.to_string())];
+    };
+    match shell::directories(&join(cwd, &expanduser(dir))) {
+        Some(dirs) => dirs.into_iter().map(at).collect(),
+        None if makes_repositories => vec![repo.clone(), at(shell::UNKNOWN_DIR.to_string())],
+        None => vec![repo.clone()],
+    }
+}
+
+/// A git command line read up to its command: `words[git]` is git and `words[i]` the command.
+struct GitCommand<'a> {
+    words: &'a [String],
+    git: usize,
+    i: usize,
+    cwd: &'a Option<String>,
+    settings: &'a [String],
+    git_env: &'a [(String, String)],
+}
+
+fn git_command_at(repo: &Repo, at: &GitCommand, changes: &Changes, depth: usize, visit: &mut GitVisit) -> bool {
+    let GitCommand { words, git, i, cwd, settings, git_env } = *at;
+    let command = &words[i];
     let own = GIT_COMMANDS.contains(&command.as_str()) || command == "push";
     if own {
-        return visit(&repo, &settings, &words[i..]);
+        return visit(repo, settings, &words[i..]);
     }
     if depth > 8 {
         return false;
@@ -455,7 +491,7 @@ fn git_at(
     let given = settings.iter().rev().filter_map(|s| s.split_once('=')).find_map(|(k, v)| (k.strip_prefix("alias.")? == command).then(|| v.to_string()));
     let alias = match given {
         Some(value) => Some(value),
-        None => match git_output(&repo, &["config", "--get", &format!("alias.{command}")]) {
+        None => match git_output(repo, &["config", "--get", &format!("alias.{command}")]) {
             Ok(value) => value,
             Err(Silent) => return true,
         },
@@ -1177,7 +1213,8 @@ mod tests {
         for command in [
             "\"$c\" git push origin main".to_string(),
             "\"$c\" -x git push origin main".to_string(),
-            format!("\"$BASH\" -c 'git push origin feat/x{cds}'"),
+            // Past 64 directories the shell is somewhere unknown, so a plain push from there denies.
+            format!("\"$BASH\" -c ':{cds}; git push'"),
         ] {
             check(&fx, &command, "feat/x", None, DENY);
         }
