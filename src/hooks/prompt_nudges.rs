@@ -424,18 +424,22 @@ fn resolve(path: &Path) -> PathBuf {
 fn repo_key(cwd: &Path) -> String {
     let path = resolve(cwd);
     let root = path.ancestors().find(|c| c.join(".git").exists()).unwrap_or(&path);
-    main_worktree(root).as_deref().unwrap_or(root).to_string_lossy().into_owned()
+    shared_repo_key(root).as_deref().unwrap_or(root).to_string_lossy().into_owned()
 }
 
-/// The main checkout of a linked worktree. Its `.git` is a file naming its git dir, whose
-/// `commondir` names the main repo's git dir. None for a main checkout or a submodule.
-fn main_worktree(root: &Path) -> Option<PathBuf> {
+/// The key every checkout of a repo shares, for a checkout whose `.git` is a file naming its git dir.
+/// That git dir is the repo's own (a separate-git-dir or submodule checkout) or a linked worktree's,
+/// whose `commondir` names the repo's. The key is the repo's git dir, or the checkout holding it as `.git`.
+fn shared_repo_key(root: &Path) -> Option<PathBuf> {
     let link = fs::read_to_string(root.join(".git")).ok()?;
     let gitdir = root.join(link.strip_prefix("gitdir:")?.trim());
-    let common = resolve(&gitdir.join(fs::read_to_string(gitdir.join("commondir")).ok()?.trim()));
+    let common = match fs::read_to_string(gitdir.join("commondir")) {
+        Ok(commondir) => resolve(&gitdir.join(commondir.trim())),
+        Err(_) => resolve(&gitdir),
+    };
     match common.file_name() {
         Some(name) if name == ".git" => common.parent().map(Path::to_path_buf),
-        _ => Some(common), // a bare repo
+        _ => Some(common),
     }
 }
 
