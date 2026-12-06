@@ -191,3 +191,12 @@
 {"want": "deny", "from": "new", "cmd": "cd \"a&&b\" && cargo test"}
 {"want": "deny", "from": "new", "cmd": "f() { cargo test; }; f"}
 {"want": "allow", "from": "new", "cmd": "git commit -m \"fix: (a) and {b}\" -m 'it'\"'\"'s'"}
+{"want": "allow", "from": "r3", "cmd": "git commit -m \"test: run pytest via python -m pytest in CI\""}
+{"want": "allow", "from": "r3", "cmd": "gh pr create --title \"ci: pytest\" --body \"Verified with python -m pytest -q (42 passed).\""}
+{"want": "allow", "from": "r3", "cmd": "gh pr comment 19 --body \"Ran uv run pytest and cargo test; both green.\""}
+{"want": "allow", "from": "r3", "cmd": "git commit --amend -m \"python -m pytest now runs in CI\""}
+{"want": "allow", "from": "r3", "cmd": "git commit -m 'uv run' -m 'pytest'"}
+{"want": "deny", "from": "r3", "cmd": "uv run --with 'pytest' python3 -m pytest -q"}
+{"want": "deny", "from": "r3", "cmd": "poetry run pytest -q"}
+{"want": "deny", "from": "r3", "cmd": "pdm run python -m pytest"}
+{"want": "deny", "from": "r3", "cmd": "/usr/bin/python3.12 -m pytest"}

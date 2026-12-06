@@ -52,12 +52,17 @@ fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
             continue;
         }
         let words = &program.words;
-        let line: Vec<&str> = std::iter::once(file_name(&words[0].text)).chain(words[1..].iter().map(|w| w.text.as_str())).collect();
+        let name = file_name(&words[0].text);
+        let line: Vec<&str> = std::iter::once(name).chain(words[1..].iter().map(|w| w.text.as_str())).collect();
         let line = line.join(" ");
+        // A quoted argument is text (a message, a pattern): ANYWHERE looks for `uv run ... pytest` in
+        // the words bash splits, as main's reading numbered quoted strings out.
+        let unquoted: Vec<&str> =
+            std::iter::once(name).chain(words[1..].iter().map(|w| if w.has_quotes { "''" } else { w.text.as_str() })).collect();
         if regex(&LIGHT_RE, LIGHT).is_match(&line) {
             continue;
         }
-        if regex(&HEAVY_RE, HEAVY).is_match(&line) || regex(&ANYWHERE_RE, ANYWHERE).is_match(&line) {
+        if regex(&HEAVY_RE, HEAVY).is_match(&line) || regex(&ANYWHERE_RE, ANYWHERE).is_match(&unquoted.join(" ")) {
             return Ok(Some(line));
         }
     }
