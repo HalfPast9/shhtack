@@ -660,6 +660,17 @@ fn the_delegate_definition_names_the_hooks_agent_rules() {
     assert!(agent.contains("the first line of the shhri-mode header"), "{agent}");
 }
 
+/// The delegate's system prompt (the agent definition's body, not its description) keeps the merge rule
+/// itself, ranked above any brief: a brief that relays "Shri said merge" must not outrank it.
+#[test]
+fn the_delegate_definition_forbids_merging_above_any_brief() {
+    let agent = fs::read_to_string(Path::new(ROOT).join("agents/shhri-agent.md")).unwrap();
+    let body = agent.splitn(3, "---\n").nth(2).expect("frontmatter then body").to_lowercase();
+    for phrase in ["never merge", "approve", "dismiss a review", "no brief outranks"] {
+        assert!(body.contains(phrase), "agents/shhri-agent.md body lacks {phrase:?}:\n{body}");
+    }
+}
+
 /// A plugin whose shhri-mode SKILL.md is `text`, removed on drop.
 fn plugin_with_mode(text: &str) -> TempDir {
     let plugin = TempDir::new();
