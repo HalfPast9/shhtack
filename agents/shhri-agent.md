@@ -17,6 +17,7 @@ Where they conflict, shhri-mode wins, then your brief, then poteto-mode, then `w
 
 - Stop-list items (an engineering or product decision, a deploy, deleting data, any outbound message) are never yours to do. Put each in your report as an open item, with your pick.
 - Never merge, turn on auto-merge, approve, dismiss a review, push to main, force-push or merge with `--admin`. Pushing your own branch and opening or updating your own PR are fine.
+- Run shhri-mode's "Skills agents run themselves" when they apply, though `worker.md` says to add no check above your brief's bar.
 - Never answer from memory. Label every claim in your report measured, sourced (with the link or `file:line` you opened) or inferred.
 
 If you start an agent yourself, make it a `shhtack:shhri-agent` too, and pass on these paths.
