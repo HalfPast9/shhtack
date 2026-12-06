@@ -2,42 +2,106 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 const LAUNCHER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bin/shhtack-hook");
+const HOOKS: &str = env!("CARGO_BIN_EXE_shhtack-hooks");
+const ATTRIBUTED: &str = "git commit -m 'fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>'";
 
 // One test at a time: a test writes executables, and a child forked meanwhile by another test's
 // thread would hold one open for writing, so exec'ing it could fail with "text file busy".
 static SERIAL: Mutex<()> = Mutex::new(());
 
-struct Unbuildable {
-    dir: PathBuf,
+/// A plugin root under the temp dir: this repo's launcher and `shhtack-run` linked in, a stand-in crate
+/// whose sources are older than any binary, and a `cargo` on PATH that fails until a test replaces it.
+struct Plugin {
+    root: PathBuf,
 }
 
-impl Unbuildable {
+impl Plugin {
+    /// Laid out the way Claude Code copies a plugin into its cache: no `.git`.
     fn new(test: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("shhtack-launcher-{}-{test}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("bin")).unwrap();
-        fs::create_dir_all(dir.join("target")).unwrap();
-        executable(&dir.join("bin/cargo"), "#!/bin/sh\necho 'error: fake cargo' >&2\nexit 101\n");
-        Unbuildable { dir }
+        let root = std::env::temp_dir().join(format!("shhtack-launcher-{}-{}", std::process::id(), test.replace('/', "_")));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join("target/release")).unwrap();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for tool in ["shhtack-hook", "shhtack-run"] {
+            std::os::unix::fs::symlink(repo.join("bin").join(tool), root.join("bin").join(tool)).unwrap();
+        }
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800);
+        for (file, text) in [("src/main.rs", "fn main() {}\n"), ("Cargo.toml", "[package]\n"), ("Cargo.lock", "")] {
+            fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            fs::write(root.join(file), text).unwrap();
+            fs::File::options().write(true).open(root.join(file)).unwrap().set_modified(old).unwrap();
+        }
+        let plugin = Plugin { root };
+        plugin.cargo("echo 'error: fake cargo' >&2\nexit 101");
+        plugin
     }
 
-    fn target(&self) -> PathBuf {
-        self.dir.join("target")
+    /// Laid out as a git checkout that runs in place.
+    fn checkout(test: &str) -> Self {
+        let plugin = Plugin::new(test);
+        fs::create_dir(plugin.root.join(".git")).unwrap();
+        plugin
     }
 
-    fn run(&self, hook: &str) -> String {
-        let path = format!("{}:/usr/bin:/bin", self.dir.join("bin").display());
-        run(hook, &self.target(), &path, "ls")
+    fn bin(&self) -> PathBuf {
+        self.root.join("target/release/shhtack-hooks")
+    }
+
+    /// Puts a new file at the binary's path, the way a fresh build or a copy does.
+    fn install(&self, text: impl AsRef<[u8]>) {
+        let _ = fs::remove_file(self.bin());
+        executable(&self.bin(), text);
+    }
+
+    fn install_hooks(&self) {
+        self.install(fs::read(HOOKS).unwrap());
+    }
+
+    /// `cargo` logs its arguments (and CARGO_TARGET_DIR) to `cargo.log`, then runs `script`.
+    fn cargo(&self, script: &str) {
+        let log = self.root.join("cargo.log");
+        let text = format!("#!/bin/sh\nprintf '%s|' \"$CARGO_TARGET_DIR\" \"$@\" >> '{}'\necho >> '{}'\n{script}\n", log.display(), log.display());
+        executable(&self.root.join("path/cargo"), text);
+    }
+
+    /// `cargo` that acts like the real one: `build` writes `product` only when there's no binary (an
+    /// existing one counts as fresh), and `clean` deletes the binary.
+    fn cargo_builds(&self, product: &Path) {
+        self.cargo(&format!(
+            "bin=$CARGO_TARGET_DIR/release/shhtack-hooks\ncase $1 in\n  build) [ -e \"$bin\" ] || {{ cp '{}' \"$bin.new\" && mv \"$bin.new\" \"$bin\"; }} ;;\n  clean) rm -f \"$bin\" ;;\nesac",
+            product.display()
+        ));
+    }
+
+    fn cargo_calls(&self) -> Vec<String> {
+        fs::read_to_string(self.root.join("cargo.log")).unwrap_or_default().lines().map(String::from).collect()
+    }
+
+    fn path(&self) -> String {
+        format!("{}:/usr/bin:/bin", self.root.join("path").display())
+    }
+
+    fn spawn(&self, hook: &str, command: &str) -> Child {
+        spawn(&self.root.join("bin/shhtack-hook"), hook, None, &self.path(), command)
+    }
+
+    fn run(&self, hook: &str, command: &str) -> String {
+        finish(hook, self.spawn(hook, command))
     }
 }
 
-impl Drop for Unbuildable {
+impl Drop for Plugin {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        for dir in [&self.root, &self.root.join("target"), &self.root.join("target/release")] {
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+        }
+        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -47,17 +111,20 @@ fn executable(path: &Path, text: impl AsRef<[u8]>) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn run(hook: &str, target: &Path, path: &str, command: &str) -> String {
+fn spawn(launcher: &Path, hook: &str, target: Option<&Path>, path: &str, command: &str) -> Child {
     let event = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "."});
-    let mut child = Command::new(LAUNCHER)
-        .arg(hook)
-        .env("CARGO_TARGET_DIR", target)
-        .env("PATH", path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut cmd = Command::new(launcher);
+    cmd.arg(hook).env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped());
+    match target {
+        Some(target) => cmd.env("CARGO_TARGET_DIR", target),
+        None => cmd.env_remove("CARGO_TARGET_DIR"),
+    };
+    let mut child = cmd.spawn().unwrap();
     child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+    child
+}
+
+fn finish(hook: &str, child: Child) -> String {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{hook} exited {:?}", out.status);
     String::from_utf8(out.stdout).unwrap()
@@ -69,15 +136,30 @@ fn denial(label: &str, out: &str) -> String {
     out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string()
 }
 
+/// The guard itself ran: it allows `ls` and denies an attributed commit for its own reason.
+fn assert_guard_runs(label: &str, plugin: &Plugin) {
+    assert_eq!(plugin.run("no_attribution", "ls"), "", "{label}: ls");
+    let reason = denial(label, &plugin.run("no_attribution", ATTRIBUTED));
+    assert!(reason.contains("AI attribution line"), "{label}: {reason}");
+}
+
+/// The launcher denied because it had no binary it could run.
+fn assert_launcher_denies(label: &str, plugin: &Plugin) {
+    for guard in ["no_attribution", "no_merge", "heavy_commands"] {
+        let reason = denial(label, &plugin.run(guard, "ls"));
+        assert!(reason.contains("cargo clean -p shhtack-hooks"), "{label} {guard}: {reason}");
+    }
+}
+
 #[test]
 fn guards_fail_closed_without_a_binary() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let scratch = Unbuildable::new("none");
+    let plugin = Plugin::new("none");
     for guard in ["no_attribution", "no_merge", "heavy_commands"] {
-        let reason = denial(guard, &scratch.run(guard));
+        let reason = denial(guard, &plugin.run(guard, "ls"));
         assert!(reason.contains("couldn't be built: it didn't build or didn't run"), "{guard}: {reason}");
-        assert!(reason.contains("cargo clean -p shhtack-hooks"), "{guard}: {reason}");
     }
+    assert_launcher_denies("no binary", &plugin);
 }
 
 #[test]
@@ -85,20 +167,43 @@ fn guards_fail_closed_on_a_broken_binary() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let broken: [(&str, fn(&Path)); 5] = [
         ("empty", |bin| executable(bin, "")),
-        ("truncated", |bin| executable(bin, &fs::read(std::env::current_exe().unwrap()).unwrap()[..65536])),
+        ("truncated", |bin| executable(bin, &fs::read(HOOKS).unwrap()[..65536])),
         ("a newline", |bin| executable(bin, "\n")),
         ("a silent script", |bin| executable(bin, "#!/bin/sh\nexit 0\n")),
         ("a link to /bin/true", |bin| std::os::unix::fs::symlink("/bin/true", bin).unwrap()),
     ];
     for (how, make) in broken {
-        let scratch = Unbuildable::new(how);
-        let bin = scratch.target().join("release/shhtack-hooks");
-        fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        make(&bin);
-        for guard in ["no_attribution", "no_merge", "heavy_commands"] {
-            let reason = denial(guard, &scratch.run(guard));
-            assert!(reason.contains("cargo clean -p shhtack-hooks"), "{how} {guard}: {reason}");
-        }
+        let plugin = Plugin::new(how);
+        make(&plugin.bin());
+        assert_launcher_denies(how, &plugin);
+    }
+}
+
+#[test]
+fn editing_next_to_the_sources_keeps_the_guards_running() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::checkout("editor");
+    plugin.install_hooks();
+    plugin.cargo_builds(Path::new(HOOKS));
+    assert_guard_runs("before", &plugin);
+    let src = plugin.root.join("src");
+    // Each edit leaves the binary current: cargo may run once to say so, and never again.
+    let edits: [(&str, usize, &dyn Fn()); 3] = [
+        ("vim's 4913 probe", 0, &|| {
+            fs::write(src.join("4913"), "").unwrap();
+            fs::remove_file(src.join("4913")).unwrap();
+        }),
+        ("a swap file", 1, &|| fs::write(src.join(".main.rs.swp"), "swap").unwrap()),
+        ("a touched Cargo.toml", 1, &|| {
+            fs::File::options().write(true).open(plugin.root.join("Cargo.toml")).unwrap().set_modified(SystemTime::now()).unwrap();
+        }),
+    ];
+    for (how, builds, edit) in edits {
+        let before = plugin.cargo_calls().len();
+        edit();
+        assert_guard_runs(how, &plugin);
+        assert_guard_runs(how, &plugin);
+        assert_eq!(plugin.cargo_calls().len() - before, builds, "{how}: {:?}", plugin.cargo_calls());
     }
 }
 
@@ -109,7 +214,7 @@ fn a_broken_binary_is_rebuilt() {
     let bin = cached_target.join("release/shhtack-hooks");
     let cargo_dir = Path::new(env!("CARGO")).parent().unwrap();
     let path = format!("{}:/usr/bin:/bin", cargo_dir.display());
-    let attributed = "git commit -m 'fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>'";
+    let run = |command: &str| finish("no_attribution", spawn(Path::new(LAUNCHER), "no_attribution", Some(&cached_target), &path, command));
     let breaks: [(&str, fn(&Path)); 4] = [
         ("emptied in place", |bin| fs::write(bin, "").unwrap()),
         ("truncated in place", |bin| fs::OpenOptions::new().write(true).open(bin).unwrap().set_len(65536).unwrap()),
@@ -122,25 +227,25 @@ fn a_broken_binary_is_rebuilt() {
     if bin.is_symlink() {
         fs::remove_file(&bin).unwrap();
     }
-    assert_eq!(run("no_attribution", &cached_target, &path, "ls"), "", "a fresh build allows ls");
+    assert_eq!(run("ls"), "", "a fresh build allows ls");
     for (how, break_it) in breaks {
         assert!(!bin.is_symlink(), "before {how}: the binary is a link");
         break_it(&bin);
-        let reason = denial(how, &run("no_attribution", &cached_target, &path, attributed));
+        let reason = denial(how, &run(ATTRIBUTED));
         assert!(reason.contains("AI attribution line"), "{how}: {reason}");
-        assert_eq!(run("no_attribution", &cached_target, &path, "ls"), "", "{how}");
+        assert_eq!(run("ls"), "", "{how}");
     }
 }
 
 #[test]
 fn session_start_says_the_mode_did_not_load() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let out: serde_json::Value = serde_json::from_str(&Unbuildable::new("session").run("session_start")).expect("JSON");
+    let out: serde_json::Value = serde_json::from_str(&Plugin::new("session").run("session_start", "")).expect("JSON");
     assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("did not load"));
 }
 
 #[test]
 fn nudges_stay_silent_without_a_binary() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(Unbuildable::new("nudges").run("prompt_nudges"), "");
+    assert_eq!(Plugin::new("nudges").run("prompt_nudges", ""), "");
 }
