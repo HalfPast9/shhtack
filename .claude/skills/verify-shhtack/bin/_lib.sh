@@ -1,21 +1,22 @@
 set -eu
+unset CARGO_TARGET_DIR
 
 die() { printf 'verify-shhtack: %s\n' "$*" >&2; exit 1; }
 
 STATE_ROOT=${XDG_STATE_HOME:-$HOME/.local/state}/shhtack/verify
 
 baseline_root() {
-  if [ -n "${SHHTACK_VERIFY_BASELINE:-}" ]; then
-    printf '%s\n' "$SHHTACK_VERIFY_BASELINE"
-    return
+  root=${SHHTACK_VERIFY_BASELINE:-}
+  if [ -z "$root" ]; then
+    root=$(jq -r '.shhtack.installLocation // empty' "$HOME/.claude/plugins/known_marketplaces.json" 2>/dev/null || true)
+    [ -n "$root" ] && [ -x "$root/bin/shhtack-hook" ] || root=
   fi
-  root=$(jq -r '.shhtack.installLocation // empty' "$HOME/.claude/plugins/known_marketplaces.json" 2>/dev/null || true)
-  if [ -n "$root" ] && [ -x "$root/bin/shhtack-hook" ]; then
-    printf '%s\n' "$root"
-    return
+  if [ -z "$root" ]; then
+    common=$(git -C "$SKILL_DIR" rev-parse --path-format=absolute --git-common-dir) || die "not inside a shhtack checkout"
+    root=$(dirname "$common")
   fi
-  common=$(git -C "$SKILL_DIR" rev-parse --path-format=absolute --git-common-dir) || die "not inside a shhtack checkout"
-  dirname "$common"
+  git -C "$root" rev-parse --git-dir >/dev/null 2>&1 || die "baseline $root is not a git checkout; SHHTACK_VERIFY_BASELINE must be one"
+  printf '%s\n' "$root"
 }
 
 launcher_stale() {

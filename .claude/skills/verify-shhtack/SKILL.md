@@ -21,7 +21,7 @@ export SHHTACK_VERIFY_RUN=~/.local/state/shhtack/verify/<run-id>   # the line pr
 - `repo-main` (on `main`) and `repo-feature` (on `feat/x`), cloned from a local bare `origin.git`;
 - `fakes/`: fake `su sudo doas ssh scp gh cargo make docker npm …` that log their argv and cwd and do nothing, and a `git` that is real except `push`, which it logs with the branch.
 
-Ready means `bin/doctor` prints no FAIL. The baseline is the plugin Claude Code runs: the `shhtack` directory marketplace (`~/clonedrepos/shhtack`), or `SHHTACK_VERIFY_BASELINE`.
+Ready means `bin/doctor` prints no FAIL. The baseline is the plugin Claude Code runs: the `shhtack` directory marketplace (`~/clonedrepos/shhtack`), or `SHHTACK_VERIFY_BASELINE`, which must be a git checkout. The helpers ignore `CARGO_TARGET_DIR`, so each side runs its own binary.
 
 ## Doctor
 
