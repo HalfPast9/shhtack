@@ -23,7 +23,7 @@ const HEAVY: &str = r"^(?x)(
   | colcon\s+(build|test)\b
   | west\s+(build|twister)\b | twister(\s|$)
   | cmake\s+--build\b | make(\s|$) | ninja(\s|$)
-  | cargo\s+(build|test|run|bench|clippy)\b
+  | cargo\s+(\+\S+\s+)?(build|test|run|bench|clippy)\b
   | go\s+(build|test)\b
   | (python3?(\.\d+)?\s+-m\s+|uv\s+run\s+)?pytest(\s|$)
   | uv\s+(sync|pip\s+install)\b | pip3?\s+install\b
@@ -220,6 +220,13 @@ mod tests {
         assert_eq!(decision("W=$HOME/s/bin/shhtack-run; $W cargo test"), None);
         assert_eq!(decision("R=/x/bin/shhtack-run; for t in a b; do $R cargo test $t; done"), None);
         assert_eq!(decision("W=/x/bin/shhtack-run; time $W cargo test"), None);
+    }
+
+    #[test]
+    fn denies_cargo_with_a_toolchain() {
+        assert!(denied("cargo +nightly test"));
+        assert!(denied("cargo +1.88 build --release"));
+        assert_eq!(decision("cargo +nightly fmt"), None);
     }
 
     #[test]
