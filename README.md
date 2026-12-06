@@ -33,7 +33,7 @@ Each hook is a module in `src/hooks/`, run as `bin/shhtack-hook <hook>`.
 | `after_search` | PostToolUse (WebSearch) | Reminds the agent that a search result isn't a source: open the page before citing a link or a figure from it, and give no figure if no opened page has it. Ported from arc's agent setup, where the rule alone passed 2 of 5 eval runs and the rule plus this reminder 6 of 6 |
 | `heavy_commands` | PreToolUse (Bash) | Builds, tests, installs, sims and docker must run through `bin/shhtack-run`, which caps all agent work in one systemd slice (85% of RAM and CPU; a docker shim puts every container it starts in the slice too, even from inside a script) and waits for room before starting. Generalized from the hackathon's resources-first rule |
 
-Nudges are suggestions the agent mentions. Nothing runs a skill on its own. The correction log lives in the plugin data directory (`corrections.jsonl`), so the phrase lists can be tuned from real prompts.
+Nudges are suggestions the agent mentions. The agent never runs a nudged skill on its own. The pstack skills it does run unasked (architect, blast-radius, interrogate, show-me-your-work, no-comments) are listed in shhri-mode. The correction log lives in the plugin data directory (`corrections.jsonl`), so the phrase lists can be tuned from real prompts.
 
 ## Agents
 

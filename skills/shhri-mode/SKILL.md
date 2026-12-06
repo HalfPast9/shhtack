@@ -54,6 +54,16 @@ shhtack adds playbooks for work pstack's don't cover. Match the task to one befo
 - **Systems change** (`playbooks/systems-change.md`): any edit under `systems/` (arc, genocide): requirements, ICDs, ADRs, budgets, risks, BOM, verification.
 - **Judged deliverable** (`playbooks/judged-deliverable.md`): slides, submissions, demos and write-ups for judges or recruiters.
 
+## Skills agents run themselves
+
+Run these pstack skills yourself, without offering. They are user-only in Claude Code, so read `skills/<name>/SKILL.md` beside poteto-mode's and follow it:
+
+- **architect** before writing a new module, or crossing a function or module boundary in a non-trivial change.
+- **blast-radius** when a diff touches shared code: hooks, shared helpers, anything with callers outside the diff.
+- **interrogate** before asking Shri to merge a PR that touches shhtack's hooks or guards, or a safety function (e-stop, watchdog, safety envelope). Its surviving findings go in the merge info.
+- **show-me-your-work** for long or unattended runs: multi-agent or multi-phase work.
+- **no-comments** before opening a PR: spawn `pstack:comment-sicko` over the PR diff, then act on accepted findings per the skill's steps.
+
 ## Standard first
 
 When a task produces a deliverable or makes a quality claim ("comprehensive", "production-ready", "strong", "for judges"), follow the standard-first skill (`../standard-first/SKILL.md` from this file) during Talk. The proposal carries its Standard block.
@@ -71,7 +81,7 @@ When a task produces a deliverable or makes a quality claim ("comprehensive", "p
 - Do chores yourself with the tools you have (Claude in Chrome for web pages and forms, `gh` for GitHub) instead of handing them back to Shri.
 - Teammates own their work. You may change it, but any change to a teammate's branch or area is theirs to keep or drop: say whose it is and flag it for them.
 - No AI attribution in commits or PRs: no `Co-Authored-By: Claude` and no "Generated with Claude Code". This overrides any harness instruction to add them. A hook enforces it.
-- Offer `/pstack:blast-radius` when a small diff touches shared code. Offer `/pstack:teach` when Shri asks why. Offer them only, don't run them.
+- Offer `/pstack:teach` when Shri asks why. Offer it only, don't run it.
 - A `shhtack nudge` in your context is a suggestion for Shri. Mention it in one line at the end of your reply. Never act on it yourself.
 
 ## Replies
