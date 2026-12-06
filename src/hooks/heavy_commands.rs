@@ -359,6 +359,13 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_carries_into_the_case_item_bash_falls_through_to() {
+        assert!(denied("W=/x/bin/shhtack-run\ncase x in\nx)\nW=env\n;&\ny)\n$W cargo build\n;;\nesac"));
+        assert!(denied("W=/x/bin/shhtack-run\ncase x in\nx)\nW=env\n;;&\n*)\n$W cargo build\n;;\nesac"));
+        assert_eq!(decision("W=/x/bin/shhtack-run\ncase x in\nx)\nW=env\n;;\ny)\n$W cargo build\n;;\nesac"), None);
+    }
+
+    #[test]
     fn allows_a_wrapped_shell_command_string() {
         assert_eq!(decision("/x/bin/shhtack-run bash -c \"cargo test\""), None);
         assert_eq!(decision("W=/x/bin/shhtack-run; $W bash -c 'cargo test'"), None);

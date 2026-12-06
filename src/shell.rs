@@ -267,6 +267,13 @@ impl Walk {
         Ok(a)
     }
 
+    fn either_of(&mut self, a: Option<State>, b: State) -> Result<State, String> {
+        match a {
+            Some(a) => self.either(a, &b),
+            None => Ok(b),
+        }
+    }
+
     fn script(&mut self, script: &str, mut state: State) -> Result<State, String> {
         if self.nested > 0 {
             self.charge(script.len())?;
@@ -397,19 +404,34 @@ impl Walk {
                 }
                 self.repeat(&f.body.list, state)
             }
+            // `;&` runs the next item's body; `;;&` tests the next item's patterns after this body.
             C::CaseClause(c) => {
+                use ast::CaseItemPostAction as Then;
                 self.word(&c.value, &state)?;
-                let mut after = state.clone();
+                let (mut tested, mut fell_through, mut after) = (state.clone(), None::<State>, None::<State>);
                 for item in &c.cases {
                     for p in &item.patterns {
-                        self.word(p, &state)?;
+                        self.word(p, &tested)?;
                     }
-                    if let Some(cmd) = &item.cmd {
-                        let ran = self.list(cmd, state.clone())?;
-                        after = self.either(after, &ran)?;
+                    let entered = match fell_through.take() {
+                        Some(fell) => self.either(tested.clone(), &fell)?,
+                        None => tested.clone(),
+                    };
+                    let ran = match &item.cmd {
+                        Some(cmd) => self.list(cmd, entered)?,
+                        None => entered,
+                    };
+                    match item.post_action {
+                        Then::ExitCase => after = Some(self.either_of(after, ran)?),
+                        Then::UnconditionallyExecuteNextCaseItem => fell_through = Some(ran),
+                        Then::ContinueEvaluatingCases => tested = self.either(tested, &ran)?,
                     }
                 }
-                Ok(after)
+                let after = self.either_of(after, tested)?;
+                match fell_through {
+                    Some(fell) => self.either(after, &fell),
+                    None => Ok(after),
+                }
             }
             C::IfClause(i) => {
                 let mut tested = self.list(&i.condition, state)?;
