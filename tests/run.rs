@@ -274,6 +274,16 @@ fn an_admission_time_in_the_future_does_not_hold_the_next_one() {
 }
 
 #[test]
+fn a_recent_admission_time_with_leading_zeros_still_holds_the_gap() {
+    let Some(t) = Admission::setup("zeros") else { return };
+    t.procs(&format!("{}\n", std::process::id()));
+    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
+    t.admitted(&format!("000{}\n", now()));
+    let mut proc = t.start();
+    assert!(proc.still_waiting_after(Duration::from_secs(3)), "a recent admit.last with leading zeros let a job in inside the gap");
+}
+
+#[test]
 fn a_corrupt_all_zero_or_overlong_admission_time_admits_at_once_and_quietly() {
     for (name, line) in [("corrupt", "abc def\n"), ("allzero", "0000\n"), ("overlong", "99999999999999999999\n")] {
         let Some(t) = Admission::setup(name) else { return };
