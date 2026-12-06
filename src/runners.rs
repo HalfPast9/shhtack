@@ -33,6 +33,12 @@ enum Then {
     Parallel,
     /// `find ... -exec cmd {} +`.
     Find,
+    /// tmux's command list: commands split at `;`, each read by its entry in TMUX_COMMANDS.
+    Tmux,
+    /// GNU screen, which reads its options its own way: `screen [-opts] [cmd [args]]`, `screen -X stuff text`.
+    Screen,
+    /// `tmux send-keys`: the keys typed into a pane, which its shell reads as a command line.
+    Keys,
 }
 
 /// A program or builtin that runs something else, and how to read its options.
@@ -74,7 +80,8 @@ const PARALLEL_LONG: &[&str] = &[
 
 /// Sources: `--help` and the man pages of util-linux 2.39 (su, runuser, script, flock, ionice, taskset,
 /// setsid), procps watch, uutils coreutils (env, timeout, nice, stdbuf, nohup), GNU findutils xargs,
-/// sudo-rs 0.2.8, bash 5.2's builtins, and GNU parallel's man page.
+/// sudo-rs 0.2.8, bash 5.2's builtins, GNU parallel's man page, tmux 3.8's tmux.c (its own non-permuting
+/// getopt, per configure.ac) and GNU screen 4.9.1's screen.c.
 const RUNNERS: &[Runner] = &[
     Runner { names: &["nohup"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
     Runner { names: &["setsid"], short: "cfw", long: &["ctty", "fork", "wait"], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
@@ -234,6 +241,17 @@ const RUNNERS: &[Runner] = &[
         nothing: &[],
         then: Then::Nothing,
     },
+    Runner {
+        names: &["tmux"],
+        short: "2c:CDdf:hlL:NqS:T:uUvV",
+        long: &[],
+        permute: false,
+        operands: 0,
+        script: &["-c"],
+        nothing: &["-V"],
+        then: Then::Tmux,
+    },
+    Runner { names: &["screen"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Screen },
     Runner { names: &["parallel"], short: "a:d:E:I:j:P:L:n:N:s:C:S:J:", long: PARALLEL_LONG, permute: false, operands: 0, script: &[], nothing: &[], then: Then::Parallel },
     Runner { names: &["find"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Find },
     Runner { names: &["eval"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Eval },
@@ -413,6 +431,12 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
                 }
                 Runs::Script(lines.join("\n"))
             }
+            (Then::Tmux, None) => Runs::Script(tmux_script(operands)),
+            (Then::Screen, None) => match screen(args) {
+                Some(text) => Runs::Script(text),
+                None => Runs::Unknown,
+            },
+            (Then::Keys, None) => Runs::Unknown,
             (Then::Find, None) => {
                 let mut commands = Vec::new();
                 let mut rest = args;
@@ -428,6 +452,145 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
         runners.push(name.into());
         return (runners, runs);
     }
+}
+
+/// tmux 3.8's commands that run something, with their option strings (`.args` in cmd-*.c). A command is
+/// named in full, by its alias, or by a unique prefix (cmd.c's cmd_find).
+const TMUX_COMMANDS: &[Runner] = &[Runner {
+    names: &["send-keys", "send"],
+    short: "c:FHKlMN:Rt:X",
+    long: &[],
+    permute: false,
+    operands: 0,
+    script: &[],
+    nothing: &[],
+    then: Then::Keys,
+}];
+
+/// What a tmux command list runs, as a script: each command's lines.
+fn tmux_script(words: &[Word]) -> String {
+    let mut lines = Vec::new();
+    let mut command = Vec::new();
+    for word in words {
+        // A `;` word, or one ending in an unescaped `;`, ends a command.
+        match word.text.strip_suffix(';').filter(|head| !head.ends_with('\\')) {
+            Some(head) => {
+                if !head.is_empty() {
+                    command.push(Word { text: head.into(), ..word.clone() });
+                }
+                lines.extend(tmux_command(&command));
+                command.clear();
+            }
+            None => command.push(word.clone()),
+        }
+    }
+    lines.extend(tmux_command(&command));
+    lines.join("\n")
+}
+
+fn tmux_command(words: &[Word]) -> Option<String> {
+    let (name, args) = words.split_first()?;
+    let name = name.text.as_str();
+    let mut prefixed = TMUX_COMMANDS.iter().filter(|c| c.names[0].starts_with(name));
+    let command = match TMUX_COMMANDS.iter().find(|c| c.names.contains(&name)) {
+        Some(command) => command,
+        None => prefixed.next().filter(|_| prefixed.next().is_none())?,
+    };
+    let read = getopt(args, command);
+    let operands = operands_as_words(&read, args, 0);
+    let has = |option: &str| read.options.iter().any(|(o, _)| o == option);
+    match command.then {
+        // -X runs a copy-mode command: `copy-pipe [-CP] [command]` and `pipe [command]` give theirs to a shell.
+        Then::Keys if has("-X") => {
+            let (mode_command, rest) = operands.split_first()?;
+            mode_command.text.contains("pipe").then(|| rest.iter().find(|w| !w.text.starts_with('-')).map(|w| w.text.clone()))?
+        }
+        Then::Keys if has("-M") => None,
+        Then::Keys => Some(operands.iter().map(|key| typed(&key.text, has("-l"), has("-H"))).collect()),
+        _ => None,
+    }
+}
+
+/// tmux 3.8's key names (key-string.c) that type no text: read as the end of a line.
+const TMUX_KEYS: &[&str] = &[
+    "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "ic", "insert", "dc", "delete", "home", "end", "npage",
+    "pagedown", "pgdn", "ppage", "pageup", "pgup", "btab", "bspace", "escape", "up", "down", "left", "right", "kp0", "kp1", "kp2",
+    "kp3", "kp4", "kp5", "kp6", "kp7", "kp8", "kp9", "any", "none",
+];
+
+/// What one `send-keys` argument types (key-string.c's key_string_lookup_string): a key name, matched
+/// ignoring case, or `C-`, `M-`, `S-` and `^` before a key, types its character; anything else, or
+/// every argument with -l, its text. -H gives each key as a hex code.
+fn typed(key: &str, literal: bool, hex: bool) -> String {
+    let code = |text: &str| u32::from_str_radix(text, 16).ok().and_then(char::from_u32).map(|c| if c < ' ' { '\n' } else { c });
+    if hex {
+        return code(key).map(String::from).unwrap_or_default();
+    }
+    let lower = key.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let modified = (bytes.len() > 1 && bytes[0] == b'^') || (bytes.len() > 2 && bytes[1] == b'-' && b"cms".contains(&bytes[0]));
+    match lower.as_str() {
+        _ if literal => key.into(),
+        "enter" | "kpenter" | "c-m" | "^m" | "c-j" | "^j" => "\n".into(),
+        "space" => " ".into(),
+        "tab" | "c-i" | "^i" => "\t".into(),
+        _ if lower.starts_with("0x") => code(&lower[2..]).map_or_else(|| key.into(), String::from),
+        _ if modified || TMUX_KEYS.contains(&lower.as_str()) => "\n".into(),
+        _ => key.into(),
+    }
+}
+
+/// What GNU screen 4.9.1 runs (screen.c's own option loop): with -X, a command for a running session,
+/// of which `stuff` types its text into a window; without it, its command and arguments.
+fn screen(args: &[Word]) -> Option<String> {
+    let mut i = 0;
+    let mut command = false;
+    while let Some(text) = args.get(i).map(|w| w.text.as_str()).filter(|t| t.starts_with('-')) {
+        i += 1;
+        if text == "--" {
+            break;
+        }
+        let flags = &text[1..];
+        for (at, c) in flags.char_indices() {
+            let rest = &flags[at + 1..];
+            match c {
+                // A value in the same word or the next.
+                'p' | 'c' | 'e' => {
+                    i += usize::from(rest.is_empty());
+                    break;
+                }
+                // A value in the next word, and the letters after it read on.
+                'h' | 't' | 'T' | 's' | 'S' => i += 1,
+                // -Logfile file, -ls and -list [match], -wipe [match].
+                'L' if rest == "ogfile" => {
+                    i += 1;
+                    break;
+                }
+                'l' if rest.starts_with('s') || rest.starts_with('i') => return None,
+                'w' => return None,
+                'f' | 'l' => break,
+                'v' => return None,
+                'X' | 'Q' => command = true,
+                // A session to attach to or detach, when the next word isn't an option.
+                'r' | 'R' | 'x' => i += usize::from(args.get(i).is_some_and(|w| !w.text.starts_with('-'))),
+                'd' | 'D' => i += usize::from(args.len() == i + 1 && !args[i].text.starts_with('-')),
+                _ => {}
+            }
+        }
+    }
+    let rest = args.get(i..).unwrap_or_default();
+    if !command {
+        return None;
+    }
+    match rest.split_first() {
+        Some((name, text)) if name.text == "stuff" => Some(stuffed(&joined(text))),
+        _ => None,
+    }
+}
+
+/// The text `stuff` types: screen reads `^M`, `^J`, `\n`, `\r` and their octal codes as line ends.
+fn stuffed(text: &str) -> String {
+    ["^M", "^J", "\\n", "\\r", "\\015", "\\012"].iter().fold(text.to_string(), |text, end| text.replace(end, "\n"))
 }
 
 /// What xargs reads from a stdin the walk doesn't know: unresolved, as an expansion would be.

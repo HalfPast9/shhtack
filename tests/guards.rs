@@ -182,6 +182,15 @@ fn a_runner_chain_keeps_to_the_memory_budget() {
 }
 
 #[test]
+fn keys_typed_into_a_terminal_are_read_as_commands() {
+    for command in ["tmux send-keys -t x 'git push origin main' Enter", "screen -X stuff 'git push origin main^M'"] {
+        assert_eq!(decision("no_merge", command), "deny", "{command}");
+    }
+    assert_eq!(decision("heavy_commands", "tmux send-keys 'cargo build' C-m"), "deny");
+    assert_eq!(decision("no_merge", "tmux send-keys -t x 'git status' Enter"), "allow");
+}
+
+#[test]
 fn git_is_asked_once_per_directory_and_question() {
     // 60 directories the shell may be in, and 200 runs of an alias git looks up in each: 22 s.
     let cds: String = (0..60).map(|i| format!(": || cd /d{i}; ")).collect();
