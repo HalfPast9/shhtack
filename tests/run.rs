@@ -297,3 +297,40 @@ fn a_corrupt_all_zero_or_overlong_admission_time_admits_at_once_and_quietly() {
         assert!(stderr.is_empty(), "{name}: stderr: {stderr}");
     }
 }
+
+#[test]
+fn a_long_admission_time_is_read_at_once() {
+    let zeros = "0".repeat(50_000);
+    let nines = "9".repeat(1_000_000);
+    for (name, line) in [("zeros", format!("{zeros}{}\n", now() - 100)), ("nines", format!("{nines}\n"))] {
+        let Some(t) = Admission::setup(&format!("long-{name}")) else { return };
+        t.procs(&format!("{}\n", std::process::id()));
+        t.admitted(&line);
+        let status = t.start().exits_within(Duration::from_secs(3));
+        assert!(status.success(), "{name}: exited {status}");
+    }
+}
+
+#[test]
+fn callers_that_wait_on_a_slow_first_admission_still_keep_the_gap() {
+    let Some(t) = Admission::setup("slow-first") else { return };
+    t.procs(&format!("{}\n", std::process::id()));
+    t.admitted(&format!("{}{}\n", "0".repeat(20_000), now() - 100));
+    let mut procs: Vec<Started> = (0..3).map(|_| t.start()).collect();
+    let t0 = Instant::now();
+    let mut done: Vec<Option<Duration>> = vec![None; procs.len()];
+    while done.iter().any(Option::is_none) {
+        assert!(t0.elapsed() < Duration::from_secs(60), "still waiting after 60 s: {done:?}");
+        for (p, d) in procs.iter_mut().zip(done.iter_mut()) {
+            if d.is_none() && p.0.try_wait().unwrap().is_some() {
+                *d = Some(t0.elapsed());
+            }
+        }
+        sleep(Duration::from_millis(20));
+    }
+    let mut at: Vec<Duration> = done.into_iter().flatten().collect();
+    at.sort();
+    for pair in at.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_secs(1), "two admissions less than 1 s apart: {at:?}");
+    }
+}
