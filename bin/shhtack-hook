@@ -117,6 +117,7 @@ quote() {
   done
   quoted="'$quoted$rest'"
 }
+case $target in /*) ;; *) target=$PWD/$target ;; esac
 quote "$target"
 fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR=$quoted }cargo"
 quote "$root/Cargo.toml"
