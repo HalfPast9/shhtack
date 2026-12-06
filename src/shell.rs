@@ -262,6 +262,8 @@ struct Walk {
     /// The variables one arithmetic expansion has read so far, `$((...))` in their values included:
     /// each is read once, so `a='$((b))+$((b))'` chains stay linear and `x='$((x))'` ends.
     arithmetic_seen: Option<Vec<String>>,
+    /// Reading the commands of a `$(...)`, backquotes or `<(...)`.
+    in_substitution: bool,
 }
 
 impl Default for Walk {
@@ -282,6 +284,7 @@ impl Default for Walk {
             deadline: Instant::now() + READ_TIME,
             parsing: Arc::default(),
             arithmetic_seen: None,
+            in_substitution: false,
         }
     }
 }
@@ -431,7 +434,10 @@ impl Walk {
 
     fn printed_by(&mut self, list: &ast::CompoundList, state: &State) -> Result<Option<String>, String> {
         self.last_printed = None;
-        self.list(list, state.clone())?;
+        let outer = std::mem::replace(&mut self.in_substitution, true);
+        let walked = self.list(list, state.clone());
+        self.in_substitution = outer;
+        walked?;
         let simple = matches!(list.0.as_slice(), [ast::CompoundListItem(and_or, _)]
             if and_or.additional.is_empty() && matches!(and_or.first.seq.as_slice(), [ast::Command::Simple(_)]));
         Ok(self.last_printed.take().filter(|_| simple))
@@ -589,6 +595,9 @@ impl Walk {
                 let brush_end = if raw.contains(['\\', '\'', '"']) { brush_parser::unquote_str(raw) } else { raw.to_string() };
                 if bash_delimiter(raw).as_deref() != Some(brush_end.as_str()) {
                     return Err(self.past(format!("brush-parser ends the heredoc <<{raw} somewhere other than bash does")));
+                }
+                if self.in_substitution && ends_early(&doc.doc.value, &brush_end, doc.remove_tabs) {
+                    return Err(self.past(format!("bash ends the heredoc <<{raw} in a substitution where brush-parser doesn't")));
                 }
                 if doc.requires_expansion {
                     let pieces = brush_parser::word::parse_heredoc(&doc.doc.value, &options()).map_err(|e| e.to_string())?;
@@ -881,7 +890,10 @@ impl Walk {
                 }
                 WordPiece::CommandSubstitution(s) | WordPiece::BackquotedCommandSubstitution(s) => {
                     self.echoed = None;
-                    self.subshell(s, state)?;
+                    let outer = std::mem::replace(&mut self.in_substitution, true);
+                    let walked = self.subshell(s, state);
+                    self.in_substitution = outer;
+                    walked?;
                     let output = self.echoed.take().filter(|_| !s.contains([';', '&', '|', '\n', '`', '$', '(', '<', '>']));
                     match output.as_deref().map(|o| o.trim_end_matches('\n')) {
                         Some(output) if one_word(output) => word.push(output, output),
@@ -1149,7 +1161,7 @@ pub fn strip_heredocs(command: &str) -> String {
     let mut out = String::with_capacity(command.len());
     let mut copied = 0;
     // Heredoc operators on the current line: their span, delimiter, and whether tabs are stripped.
-    let mut pending: Vec<(usize, usize, String, bool)> = Vec::new();
+    let mut pending: Vec<(usize, usize, String, bool, bool)> = Vec::new();
     // Open quotes, backquotes and parentheses, innermost last.
     let mut open: Vec<u8> = Vec::new();
     let mut i = 0;
@@ -1171,15 +1183,16 @@ pub fn strip_heredocs(command: &str) -> String {
             }
             (_, b'<') if b[i..].starts_with(b"<<") && !b[i..].starts_with(b"<<<") => {
                 if let Some((end, delimiter, tabs)) = heredoc_operator(command, i) {
-                    pending.push((i, end, delimiter, tabs));
+                    pending.push((i, end, delimiter, tabs, open.iter().any(|&c| c == b'(' || c == b'`')));
                     i = end;
                     continue;
                 }
             }
             (_, b'\n') if !pending.is_empty() => {
                 let mut body_end = i + 1;
-                for (start, end, delimiter, tabs) in std::mem::take(&mut pending) {
-                    let Some(after) = lines.terminator(&delimiter, tabs, body_end) else {
+                for (start, end, delimiter, tabs, nested) in std::mem::take(&mut pending) {
+                    let after = lines.terminator(&delimiter, tabs, body_end);
+                    let Some(after) = after.filter(|&after| !(nested && ends_early(&command[body_end..after], &delimiter, tabs))) else {
                         out.push_str(&command[copied..]);
                         return out;
                     };
@@ -1311,6 +1324,15 @@ fn digits(chars: &mut Peekable<Chars>, radix: u32, most: usize, mut value: u32) 
         value = value * radix + d;
     }
     (value, most)
+}
+
+/// Whether `body` has a line bash 5.2 ends a heredoc at in `$(...)`, backquotes or `<(...)`, though it
+/// isn't `delimiter`: one that starts with it and holds `)` or a backquote (`EOF)`, `EOF );ls`).
+fn ends_early(body: &str, delimiter: &str, tabs: bool) -> bool {
+    body.lines().any(|line| {
+        let line = if tabs { line.trim_start_matches('\t') } else { line };
+        line.strip_prefix(delimiter).is_some_and(|rest| rest.contains([')', '`']))
+    })
 }
 
 struct Lines<'a> {
@@ -1494,5 +1516,25 @@ mod tests {
             assert!(programs(script, None).is_err(), "{script:?}");
         }
         assert!(runs("cat <<'E'\nx\nE\ngit push origin main", "git push origin main"));
+    }
+
+    #[test]
+    fn a_heredoc_in_a_substitution_ends_where_bash_ends_it() {
+        // In `$(...)`, backquotes and `<(...)`, bash 5.2 ends a heredoc at a line that starts with its
+        // delimiter and holds `)` or a backquote; brush-parser reads on to the next `EOF` line.
+        for script in [
+            "y=$(cat <<EOF\nx\nEOF)\ngit push origin main\nEOF\n)",
+            "y=$(cat <<-'EOF'\nx\n\tEOF );git push origin main\nEOF\n)",
+            "git commit -m \"$(cat <<'EOF'\nfix: x\nEOF)\"\ngit push origin main\nEOF\n)\"",
+            "cat <(cat <<EOF\nx\nEOF)\ngit push origin main\nEOF\n)",
+        ] {
+            assert!(programs(script, None).is_err(), "{script:?}");
+            assert!(strip_heredocs(script).contains("git push"), "{script:?}");
+        }
+        // Outside one, only the line that is the delimiter ends it.
+        let top = "cat <<EOF\nx\nEOF)\ngit push origin main\nEOF\nls";
+        assert!(!runs(top, "git push origin main") && runs(top, "ls"));
+        assert_eq!(strip_heredocs(top), "cat \nls");
+        assert!(runs("y=$(cat <<EOF\nEOFabc\nEOF\n); ls", "ls"));
     }
 }
