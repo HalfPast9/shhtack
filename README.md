@@ -41,6 +41,18 @@ The phrase lists in `src/hooks/prompt_nudges.rs` were tuned by replaying Shri's 
 
 `shhtack:shhri-agent` (`agents/shhri-agent.md`) is the delegate shhri-mode spawns wherever poteto-mode says `poteto-agent`. It reads shhri-mode (the SubagentStart hook puts it in context), then pstack's poteto-mode and `worker.md`, so it keeps pstack's playbooks and principles but stops on Shri's stop list and never merges.
 
+## Skill button
+
+When a user-only pstack skill fits, the agent ends its reply with one line:
+
+```
+Skill: /pstack:<name> — <why>
+```
+
+`hooks/skill-button.tsx` turns that line into a row above the prompt, `💡 /pstack:<name> — <why>`, with a **Run** button and a **Dismiss** button. Run runs the command as if you had typed it. The row goes away when you press either button or send your next prompt, and each new reply replaces it. Only the main conversation's replies count, not subagents'. The line must be the reply's last line, unindented and outside any code fence, so a Skill line quoted from a file or tool output shows nothing. The command must be pstack's own and the only command of that name: a line naming a skill pstack doesn't ship, or one a project or user command of the same name shadows, shows nothing.
+
+This part is TypeScript, not Rust or bash: Claude Code loads a mod only as a TypeScript or JavaScript hooks module (the plugin-authoring skill that ships with Claude Code says a hooks module is a `.ts`, `.tsx` or `.js` file). `hooks/mods.json` lists it under `modules`, and `plugin.json` names that file under `hooks`, so Claude Code loads it beside `hooks/hooks.json`. The command guards stay in their own file and don't depend on mod support. Its `$.state` contract is `types/index.d.ts`, and `tsconfig.json` is the one Claude Code writes for a mod, so `tsc -p .` type-checks it once a session has loaded the plugin from this folder.
+
 ## Status line
 
 `statusline/statusline.sh` is a two-line Claude Code status line:
@@ -65,6 +77,7 @@ To change the badge, set `SHHTACK_STATUSLINE_LABEL` and `SHHTACK_STATUSLINE_COLO
 
 ```
 bin/shhtack-run cargo test
+bin/shhtack-run claude plugin test .
 ```
 
 ## License

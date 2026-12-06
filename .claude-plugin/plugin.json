@@ -14,5 +14,7 @@
     "workflow",
     "hooks"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "hooks": "./hooks/mods.json"
 }
