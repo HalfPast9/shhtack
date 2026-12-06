@@ -1,6 +1,7 @@
 //! Shell reading for the guards: the simple commands bash would run for a command line (read with
 //! brush-parser, a bash-compatible parser), heredoc bodies dropped from the text, and Python's shlex.split.
 
+use std::collections::HashMap;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -331,11 +332,14 @@ fn default_or_alternative(e: &ParameterExpr) -> Option<&str> {
 /// ends the body. The body is stdin data (a commit message, a PR description), not commands. A heredoc
 /// with no terminator is left alone.
 pub fn strip_heredocs(command: &str) -> String {
-    let bytes = command.as_bytes();
+    if !command.contains("<<") {
+        return command.to_string();
+    }
+    let lines = Lines::new(command);
     let mut out = String::with_capacity(command.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if let Some(end) = heredoc_end(command, i) {
+    while i < command.len() {
+        if let Some(end) = heredoc_end(command, i, &lines) {
             i = end;
             continue;
         }
@@ -350,8 +354,44 @@ fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// Where each line starts, and where each word that starts a line (after indentation) is: a heredoc's
+/// terminator is found by lookup, not by rescanning the rest of the command for every `<<`.
+struct Lines<'a> {
+    newlines: Vec<usize>,
+    leading_words: HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> Lines<'a> {
+    fn new(command: &'a str) -> Self {
+        let newlines: Vec<usize> = command.match_indices('\n').map(|(i, _)| i).collect();
+        let mut leading_words: HashMap<&str, Vec<usize>> = HashMap::new();
+        for start in std::iter::once(0).chain(newlines.iter().map(|n| n + 1)) {
+            let line = &command[start..command[start..].find('\n').map_or(command.len(), |n| start + n)];
+            let trimmed = line.trim_start();
+            let word_len = trimmed.bytes().take_while(|&b| is_word(b)).count();
+            if word_len > 0 {
+                let at = start + (line.len() - trimmed.len());
+                leading_words.entry(&trimmed[..word_len]).or_default().push(at);
+            }
+        }
+        Lines { newlines, leading_words }
+    }
+
+    /// The start of the line after the one holding byte `i`.
+    fn next_line(&self, i: usize) -> Option<usize> {
+        let n = self.newlines.partition_point(|&n| n < i);
+        self.newlines.get(n).map(|n| n + 1)
+    }
+
+    /// The first line from byte `from` on that starts with `word`, as the byte index just past it.
+    fn terminator(&self, word: &str, from: usize) -> Option<usize> {
+        let starts = self.leading_words.get(word)?;
+        starts.get(starts.partition_point(|&at| at < from)).map(|at| at + word.len())
+    }
+}
+
 /// If a heredoc starts at byte `start`, the byte index just past its terminator word.
-fn heredoc_end(command: &str, start: usize) -> Option<usize> {
+fn heredoc_end(command: &str, start: usize, lines: &Lines) -> Option<usize> {
     let b = command.as_bytes();
     if !command[start..].starts_with("<<") || command[start + 2..].starts_with('<') {
         return None;
@@ -385,21 +425,7 @@ fn heredoc_end(command: &str, start: usize) -> Option<usize> {
         i += 1;
     }
     // The body starts on the next line; the terminator is the first later line that is WORD.
-    let mut line_start = command[i..].find('\n')? + i + 1;
-    loop {
-        let line_end = command[line_start..].find('\n').map_or(command.len(), |n| line_start + n);
-        let line = &command[line_start..line_end];
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix(word) {
-            if !rest.bytes().next().is_some_and(is_word) {
-                return Some(line_start + (line.len() - trimmed.len()) + word.len());
-            }
-        }
-        if line_end >= command.len() {
-            return None;
-        }
-        line_start = line_end + 1;
-    }
+    lines.terminator(word, lines.next_line(i)?)
 }
 
 /// Python's `shlex.split(text, posix=True)`; None where it raises ValueError (an open quote, or a

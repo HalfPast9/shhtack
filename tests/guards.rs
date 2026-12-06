@@ -44,3 +44,12 @@ fn a_nul_byte_is_denied() {
     assert_eq!(decision("heavy_commands", "make\0 all"), "deny");
     assert_eq!(decision("no_merge", "git\0 push origin main"), "deny");
 }
+
+#[test]
+fn many_heredocs_answer_in_time() {
+    // Each unterminated `<<A` used to rescan the rest of the command: quadratic, past the hook timeout
+    // at a couple of megabytes.
+    let start = std::time::Instant::now();
+    assert_eq!(decision("no_merge", &"cat <<A\n".repeat(40_000)), "allow");
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
+}
