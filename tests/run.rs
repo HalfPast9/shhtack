@@ -234,13 +234,15 @@ fn waits_10_s_after_the_last_job_even_with_headroom() {
     t.procs(&format!("{}\n", std::process::id()));
     let at = now();
     t.admitted(&format!("{at}\n"));
-    t.clock(at + 9);
-    let mut proc = t.start();
-    assert!(proc.says_it_waits(), "admitted 9 s after the last job");
+    // A claim stamped `at` may have been made at at.999, so a clock reading of at + 10 can be only
+    // 9.001 s later: the wrapper must hold out until at + 11.
     t.clock(at + 10);
+    let mut proc = t.start();
+    assert!(proc.says_it_waits(), "admitted when the real gap could be under 10 s");
+    t.clock(at + 11);
     let status = proc.exits_within(LOADED);
     assert!(status.success(), "exited {status}");
-    assert_eq!(t.last_admission(), at + 10);
+    assert_eq!(t.last_admission(), at + 11);
 }
 
 #[test]
@@ -338,10 +340,10 @@ fn two_waiters_are_admitted_10_s_apart_when_room_frees_up() {
         sleep(Duration::from_millis(50));
     };
     assert!(second.still_waiting_after(Duration::from_secs(3)), "admitted the second waiter right after the first");
-    t.clock(at + 10);
+    t.clock(at + 11);
     let status = second.exits_within(LOADED);
     assert!(status.success(), "exited {status}");
-    assert_eq!(t.last_admission(), at + 10);
+    assert_eq!(t.last_admission(), at + 11);
 }
 
 #[test]
