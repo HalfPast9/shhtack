@@ -661,7 +661,7 @@ fn the_delegate_definition_names_the_hooks_agent_rules() {
 }
 
 /// Claude Code shows a long hook context only as a preview of its first 2,000 characters, cut at a line
-/// end, so the read-first line, the stop list and the whole merge-rule line must fit in it. Paths are
+/// end, so the read-first line and the whole stop-list and merge-rule paragraphs must fit in it. Paths are
 /// modeled at their real installed lengths (pstack's 66, shhtack's 59) plus 10 characters of margin.
 #[test]
 fn the_stop_list_and_merge_rule_fit_the_preview() {
@@ -682,9 +682,10 @@ fn the_stop_list_and_merge_rule_fit_the_preview() {
         assert!(first.contains("in full") && first.contains("/skills/shhri-mode/SKILL.md"), "{hook}: {first}");
         let preview: String = text.chars().take(PREVIEW).collect();
         let shown = &preview[..preview.rfind('\n').unwrap_or(0)];
-        assert!(shown.contains("**Stop list.**"), "{hook}: {shown}");
-        let merge = text.find("**Agents never merge on their own.**").expect("merge rule");
-        let merge_line_end = merge + text[merge..].find('\n').unwrap();
-        assert!(merge_line_end <= shown.len(), "{hook}: merge rule ends at byte {merge_line_end}, preview cut at {}", shown.len());
+        for start in ["\n**Stop list.**", "\n**Agents never merge on their own.**"] {
+            let at = text.find(start).unwrap_or_else(|| panic!("{hook}: no paragraph starts with {start:?}"));
+            let end = text[at + 1..].find("\n\n").map_or(text.len(), |e| at + 1 + e);
+            assert!(end <= shown.len(), "{hook}: {start:?} ends at byte {end}, preview cut at {}", shown.len());
+        }
     }
 }

@@ -51,7 +51,7 @@ The session-start context gives absolute paths: this file and shhtack's agent ru
 **Keep going** is everything after go.
 - Do all reversible work without asking, until the done check passes or a stop-list item comes up.
 - Don't stop to wait on a build or to hand work back. Work on the next unblocked step meanwhile.
-- Fix side issues in their own commits.
+- Fix side issues in their own commits. A delegate reports them instead, per the agent rules.
 
 "new task", or a new open question, returns to Talk.
 
