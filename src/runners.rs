@@ -52,7 +52,8 @@ pub enum Runs {
 
 /// `words`, run in a shell whose known variables are `vars`: the runners peeled off it (their file names,
 /// outermost first) and what it runs.
-pub fn peel(words: &[Word], vars: &BTreeMap<String, String>) -> (Vec<String>, Runs) {
+/// `stdin` is the text fed to it, when that's known.
+pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>) -> (Vec<String>, Runs) {
     let mut runners = Vec::new();
     let mut words = words;
     loop {
@@ -90,10 +91,21 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>) -> (Vec<String>, Ru
             let args: Vec<&str> = words[1..].iter().map(|w| w.text.as_str()).collect();
             return (runners, Runs::Eval(args.join(" ")));
         }
-        if SHELLS.contains(&name) {
-            if let Some(script) = shell_command_string(&words[1..]) {
+        if matches!(name, "source" | ".") {
+            if let Some(text) = words.get(1).and_then(|w| w.file_text.clone()) {
                 runners.push(name.to_string());
-                return (runners, Runs::Script(script.text.clone()));
+                return (runners, Runs::Eval(text));
+            }
+        }
+        if SHELLS.contains(&name) {
+            let script = match shell_script(&words[1..]) {
+                ShellScript::Command(word) => Some(word.text.clone()),
+                ShellScript::File(word) => word.file_text.clone(),
+                ShellScript::Stdin => stdin.map(str::to_string),
+            };
+            if let Some(script) = script {
+                runners.push(name.to_string());
+                return (runners, Runs::Script(script));
             }
         }
         return (runners, Runs::Program(words.to_vec()));
@@ -133,18 +145,47 @@ fn is_assignment(text: &str) -> bool {
     text.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
-fn shell_command_string(args: &[Word]) -> Option<&Word> {
-    let mut has_c = false;
+/// Where a shell reads its script from.
+enum ShellScript<'a> {
+    /// `bash -c 'make'`
+    Command(&'a Word),
+    /// `bash script.sh`, `bash <(echo make)`
+    File(&'a Word),
+    /// `bash`, `bash -s`
+    Stdin,
+}
+
+fn shell_script(args: &[Word]) -> ShellScript<'_> {
+    let (mut has_c, mut has_s) = (false, false);
     let mut i = 0;
     while let Some(text) = args.get(i).map(|w| w.text.as_str()) {
-        if text.starts_with("--") {
+        if text == "--" {
+            i += 1;
+            break;
+        } else if text.starts_with("--") {
             i += if text == "--rcfile" || text == "--init-file" { 2 } else { 1 };
         } else if text.len() > 1 && (text.starts_with('-') || text.starts_with('+')) {
             has_c |= text.contains('c');
+            has_s |= text.contains('s');
             i += if text.ends_with(['o', 'O']) { 2 } else { 1 };
         } else {
             break;
         }
     }
-    args.get(i).filter(|_| has_c)
+    match args.get(i) {
+        Some(word) if has_c => ShellScript::Command(word),
+        Some(word) if !has_s => ShellScript::File(word),
+        _ => ShellScript::Stdin,
+    }
+}
+
+/// What a program prints, when that's fixed text: `echo make`, `printf 'cargo test\n'`, `cat <<EOF`.
+pub fn printed(words: &[Word], stdin: Option<&str>) -> Option<String> {
+    let args = || words[1..].iter().map(|w| w.text.as_str());
+    match file_name(&words[0].text) {
+        "echo" => Some(args().filter(|a| !matches!(*a, "-n" | "-e" | "-E" | "-ne" | "-en")).collect::<Vec<_>>().join(" ")),
+        "printf" => Some(args().collect::<Vec<_>>().join(" ").replace("\\n", "\n")),
+        "cat" if words.len() == 1 => stdin.map(str::to_string),
+        _ => None,
+    }
 }
