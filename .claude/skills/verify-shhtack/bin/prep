@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# prep <target>: set up one verification run.
+#   target: a PR number (17), a branch or commit (shrikarv/feat/x, 9c0bd5e), or "live" (the plugin as installed).
+# Makes: a detached worktree of the target with its release binary built (not for "live"), fake tools, and
+# scratch git repos with a local bare origin. Prints SHHTACK_VERIFY_RUN=<dir>; pass it to every other helper.
+. "$(dirname -- "$0")/_lib.sh"
+
+target=${1:-}
+[ -n "$target" ] || die "usage: prep <PR number | branch | commit | live>"
+
+BASE_ROOT=$(baseline_root)
+[ -x "$BASE_ROOT/bin/shhtack-hook" ] || die "baseline $BASE_ROOT has no bin/shhtack-hook"
+BASE_SHA=$(git -C "$BASE_ROOT" rev-parse HEAD)
+
+RUN_ID=$(date +%Y%m%d-%H%M%S)-$$
+RUN=$STATE_ROOT/$RUN_ID
+mkdir -p "$RUN/evidence"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-$RUN_ID.XXXX")
+
+WORKTREE=
+if [ "$target" = live ]; then
+  CAND_ROOT=$BASE_ROOT
+  CAND_SHA=$BASE_SHA
+else
+  if [[ $target =~ ^[0-9]+$ ]]; then
+    git -C "$BASE_ROOT" fetch -q origin "pull/$target/head"
+    CAND_SHA=$(git -C "$BASE_ROOT" rev-parse FETCH_HEAD)
+  else
+    git -C "$BASE_ROOT" fetch -q origin
+    CAND_SHA=$(git -C "$BASE_ROOT" rev-parse --verify -q "origin/$target^{commit}" \
+      || git -C "$BASE_ROOT" rev-parse --verify "$target^{commit}") || die "unknown ref: $target"
+  fi
+  WORKTREE=$SCRATCH/candidate
+  git -C "$BASE_ROOT" worktree add -q --detach "$WORKTREE" "$CAND_SHA"
+  CAND_ROOT=$WORKTREE
+  echo "building $CAND_SHA (capped, waits for room; log: $RUN/evidence/build.log)" >&2
+  CARGO_TARGET_DIR=$WORKTREE/target "$BASE_ROOT/bin/shhtack-run" \
+    cargo build --release --locked --quiet --manifest-path "$WORKTREE/Cargo.toml" > "$RUN/evidence/build.log" 2>&1 \
+    || die "build failed: $RUN/evidence/build.log"
+fi
+
+FAKES=$SCRATCH/fakes
+REAL_GIT=$(command -v git)
+mkdir -p "$FAKES"
+for name in su sudo doas pkexec runuser ssh scp sftp rsync curl wget nc gh cargo make cmake ninja npm npx pnpm \
+            yarn pytest go mvn gradle gcc g++ clang docker podman nix nix-shell systemd-run shutdown reboot poweroff \
+            pkill killall; do
+  printf '#!/bin/sh\necho "FAKE %s cwd=$PWD $*" >> %q\nexit 0\n' "$name" "$RUN/evidence/fakes.log" > "$FAKES/$name"
+done
+cat > "$FAKES/git" <<EOF
+#!/usr/bin/env bash
+dir=.
+args=("\$@")
+while [ \$# -gt 0 ]; do
+  case \$1 in
+    -C) dir=\$2; shift 2 ;;
+    -c|--git-dir|--work-tree|--namespace) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+if [ "\${1:-}" = push ]; then
+  branch=\$("$REAL_GIT" -C "\$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')
+  echo "FAKE git cwd=\$PWD branch=\$branch \${args[*]}" >> "$RUN/evidence/fakes.log"
+  exit 0
+fi
+exec "$REAL_GIT" "\${args[@]}"
+EOF
+chmod +x "$FAKES"/*
+
+ORIGIN=$SCRATCH/origin.git
+REPO_MAIN=$SCRATCH/repo-main
+REPO_FEATURE=$SCRATCH/repo-feature
+g() { "$REAL_GIT" -c user.name=verify -c user.email=verify@example.invalid -c init.defaultBranch=main "$@"; }
+g init -q --bare "$ORIGIN"
+g clone -q "$ORIGIN" "$REPO_MAIN" 2>/dev/null
+g -C "$REPO_MAIN" commit -q --allow-empty -m seed
+g -C "$REPO_MAIN" push -q origin HEAD:main
+g clone -q "$ORIGIN" "$REPO_FEATURE"
+g -C "$REPO_FEATURE" switch -q -c feat/x
+mkdir -p "$SCRATCH/home"
+
+cat > "$RUN/run.env" <<EOF
+RUN_ID=$(printf %q "$RUN_ID")
+RUN=$(printf %q "$RUN")
+SCRATCH=$(printf %q "$SCRATCH")
+TARGET=$(printf %q "$target")
+CAND_ROOT=$(printf %q "$CAND_ROOT")
+CAND_SHA=$CAND_SHA
+WORKTREE=$(printf %q "$WORKTREE")
+BASE_ROOT=$(printf %q "$BASE_ROOT")
+BASE_SHA=$BASE_SHA
+FAKES=$(printf %q "$FAKES")
+ORIGIN=$(printf %q "$ORIGIN")
+REPO_MAIN=$(printf %q "$REPO_MAIN")
+REPO_FEATURE=$(printf %q "$REPO_FEATURE")
+EOF
+cp "$RUN/run.env" "$RUN/evidence/run.env"
+echo "SHHTACK_VERIFY_RUN=$RUN"
