@@ -952,6 +952,13 @@ mod tests {
             "gh api graphql -f query='mutation { mergeBranch(input:{repositoryId:\"x\", base:\"main\", head:\"y\"}) { clientMutationId } }'",
             "gh api graphql -f query='mutation { updateRef(input:{refId:\"x\", oid:\"y\"}) { clientMutationId } }'",
             "gh api graphql -f query='mutation { createCommitOnBranch(input:{branch:{id:\"x\"}}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { createRef(input:{repositoryId:\"x\",name:\"refs/heads/main\",oid:\"abc\"}) { clientMutationId } }'",
+            "gh api -X PATCH repos/o/r/git/refs/heads%2Fmain -f sha=abc",
+            "curl -s -T m.json https://api.github.com/repos/o/r/pulls/1/merge",
+            "xh PUT https://api.github.com/repos/o/r/pulls/1/merge",
+            // A review whose body is a file may approve.
+            "curl -X POST https://api.github.com/repos/o/r/pulls/1/reviews --data-binary @a.json",
+            "gh api repos/o/r/pulls/1/reviews --input a.json",
         ] {
             check(&fx, command, "feat/x", None, DENY);
         }
@@ -964,6 +971,9 @@ mod tests {
             "gh api -X PUT repos/o/r/contents/docs/x.md -f message=x -f content=eA== -f branch=feat/x",
             "curl -s https://api.github.com/repos/o/r/pulls/19",
             "gh api graphql -f query='query { repository(owner:\"o\", name:\"r\") { pullRequest(number:1) { title } } }'",
+            // GET .../merge asks whether it was merged.
+            "curl -s https://example.com/pulls/1/merge",
+            "gh api graphql -f query='mutation { createRef(input:{repositoryId:\"x\",name:\"refs/heads/feat/y\",oid:\"abc\"}) { clientMutationId } }'",
         ] {
             check(&fx, command, "feat/x", None, None);
         }
@@ -1129,6 +1139,9 @@ mod tests {
     #[test]
     fn a_program_the_walk_cannot_name_runs_what_its_arguments_say() {
         let fx = Fixture::new();
+        for i in 0..70 {
+            std::fs::create_dir(fx.repo.0.join(format!("d{i}"))).expect("create subdirectory");
+        }
         let cds: String = (0..70).map(|i| format!("; : || cd d{i}")).collect();
         for command in [
             "\"$c\" git push origin main".to_string(),
@@ -1365,6 +1378,13 @@ mod tests {
             "git switch -c feat/y main; git push -u origin feat/y",
             "git checkout main && git pull && git checkout feat/x && git push origin feat/x",
             "git checkout -- main.rs && git push",
+            // A tree-ish with paths, `-p` or a pathspec file updates files, not HEAD (git-checkout(1)).
+            "git checkout main -- f && git push",
+            "git checkout origin/main -- f && git push",
+            "git checkout main f && git push",
+            "git checkout origin/main -- f; git push -u origin HEAD",
+            "git checkout -p main && git push",
+            "git checkout main --pathspec-from-file=l && git push",
             "git config user.email a@b && git push",
             "git config --get push.default; git push",
             "git config push.autoSetupRemote true && git push",
@@ -1387,6 +1407,38 @@ mod tests {
         let fx = Fixture::new();
         check(&fx, "cd no-such-dir 2>/dev/null; git push", "main", None, DENY);
         check(&fx, "cd no-such-dir 2>/dev/null; git push", "feat/x", None, None);
+        check(&fx, "cd docs && git push", "feat/x", None, None);
+    }
+
+    #[test]
+    fn cds_into_subdirectories_and_back_up_stay_followable() {
+        // An agent looping over packages. bash's cd folds `..` into the directory before it.
+        let fx = Fixture::new();
+        let names = ["api", "web", "cli", "docs", "lib", "sdk", "ops", "etc"];
+        for name in names {
+            std::fs::create_dir(fx.repo.0.join(name)).expect("create subdirectory");
+        }
+        let walk: String = names.iter().map(|d| format!("cd {d} && ls && cd ..\n")).collect();
+        check(&fx, &format!("{walk}git push"), "feat/x", None, None);
+        check(&fx, &format!("{walk}git push"), "main", None, DENY);
+        let made: String = names.iter().map(|d| format!("mkdir -p out/{d} && cd out/{d} && touch x && cd ../..\n")).collect();
+        check(&fx, &format!("{made}git push"), "feat/x", None, None);
+    }
+
+    #[test]
+    fn a_repository_the_command_makes_is_on_a_branch_known_only_when_it_runs() {
+        let fx = Fixture::new();
+        for command in [
+            "git clone -q -b main /src/origin.git c && cd c && git push",
+            "git worktree add -q ../wt main && cd ../wt && git push",
+            "git clone -q /src/origin.git c && git -C c push",
+            "mkdir n && cd n && git init -q && git push -u origin HEAD",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        for command in ["git clone -q /src/origin.git c && cd c && git push origin feat/x", "mkdir -p out && cd out && git push"] {
+            check(&fx, command, "feat/x", None, None);
+        }
     }
 
     #[test]

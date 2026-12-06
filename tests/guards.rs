@@ -218,6 +218,9 @@ fn a_heredoc_in_a_substitution_cannot_hide_what_runs_after_it() {
     assert_eq!(decision("heavy_commands", &hidden("cargo build")), "deny");
     assert_eq!(decision("no_merge", "git commit -m \"$(cat <<'EOF'\nfix: x\nEOF)\"\ngit push origin main\nEOF\n)\""), "deny");
     assert_eq!(decision("heavy_commands", "git commit -m \"$(cat <<'EOF'\nfix: x\n\nRan cargo build.\nEOF\n)\""), "allow");
+    let body = "gh pr create --title t --body \"$(cat <<'EOF'\n## What changed\nEOF handling in `reader.rs` returns None.\nEOF\n)\"";
+    assert_eq!(decision("no_merge", body), "allow");
+    assert_eq!(decision("heavy_commands", body), "allow");
 }
 
 #[test]

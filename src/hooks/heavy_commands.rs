@@ -211,6 +211,47 @@ mod tests {
     }
 
     #[test]
+    fn options_before_the_subcommand_keep_it_heavy() {
+        for command in ["pnpm -C web build", "pnpm --dir web install", "pnpm --dir=web test", "yarn --cwd web build", "go -C sub build ./..."] {
+            assert!(denied(command), "{command}");
+        }
+        assert_eq!(decision("pnpm -C web ls"), None);
+        assert_eq!(decision("go -C sub vet ./..."), None);
+    }
+
+    #[test]
+    fn help_and_version_count_only_as_the_programs_own() {
+        // GNU make's -v prints its version; a container's --help still runs the container.
+        assert_eq!(decision("make -v"), None);
+        assert_eq!(decision("docker run --help"), None);
+        assert!(denied("docker run img --help"));
+        assert!(denied("docker run --rm -v a:/w img make --help"));
+    }
+
+    #[test]
+    fn terminal_multiplexers_run_what_their_commands_open() {
+        // tmux's cmd_find (cmd.c): an alias, else a unique prefix of a name. `display` is
+        // display-message's alias; `disp` is ambiguous and runs nothing.
+        for command in ["tmux display 'make finished'", "tmux display -d 3000 'make done, check pane 2'", "tmux disp 'make'"] {
+            assert_eq!(decision(command), None, "{command}");
+        }
+        for command in ["tmux popup 'make -j8'", "tmux display-po 'make -j8'", "tmux neww 'cargo test'"] {
+            assert!(denied(command), "{command}");
+        }
+        // screen's `screen` and `exec` commands open a window running their arguments.
+        for command in [
+            "screen -S build -X screen cargo test",
+            "screen -S build -X screen -t tests make -j8",
+            "screen -S build -X screen 3 cargo test",
+            "screen -S build -X exec cargo build",
+            "screen -S build -X exec .!. cargo build",
+        ] {
+            assert!(denied(command), "{command}");
+        }
+        assert_eq!(decision("screen -S build -X title tests"), None);
+    }
+
+    #[test]
     fn denies_heavy_work_after_a_variable_that_is_not_the_wrapper() {
         assert!(denied("$W cargo test"));
         assert!(denied("W=/x/bin/foo; $W cargo test"));

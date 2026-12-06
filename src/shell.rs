@@ -1604,6 +1604,24 @@ mod tests {
         assert!(runs("y=$(cat <<EOF\nEOFabc\nEOF\n); ls", "ls"));
     }
 
+    #[test]
+    fn a_heredoc_ends_early_only_in_the_parentheses_bash_ends_it_in() {
+        // bash 5.2.37 `-n` warns "delimited by end-of-file" where it ends one early: the innermost
+        // `$(`, `<(` or `>(`, never backquotes, and only at a `)`. A backquote in a backquoted body
+        // ends the backquotes themselves, which brush-parser reads alike.
+        for (script, body) in [
+            ("gh pr create --body \"$(cat <<'EOF'\nEOF handling in `reader.rs` returns None.\nEOF\n)\"", "handling"),
+            ("msg=`cat <<'EOF'\nEOF handling in (x)\nEOF\n`; git commit -m \"$msg\"", "handling"),
+            ("x=$(y=`cat <<'EOF'\nEOF a)\nls\nEOF\n`)", "EOF a)"),
+        ] {
+            assert!(programs(script, None).is_ok(), "{script:?}");
+            assert!(!strip_heredocs(script).contains(body), "{script:?}");
+        }
+        let nested = "x=`y=$(cat <<'EOF'\nEOF a)\ngit push origin main\nEOF\n)`";
+        assert!(programs(nested, None).is_err());
+        assert!(strip_heredocs(nested).contains("git push"));
+    }
+
     fn cwds_of(script: &str, program: &str) -> Vec<Option<String>> {
         let programs = programs(script, Some("/r".into())).unwrap_or_else(|e| panic!("{script:?}: {}", e.why));
         let found = programs.iter().find(|p| p.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") == program);
