@@ -89,6 +89,9 @@ fi
 fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR='$target' }cargo"
 how="--release --manifest-path '$root/Cargo.toml'"
 why="the hook binary couldn't be built: $cause. Shri has to rebuild it in a terminal, because the guards block every agent's Bash command until it runs: $fix clean -p shhtack-hooks $how && $fix build $how"
+why=$(printf '%s' "$why" | awk '
+  BEGIN { for (i = 1; i < 32; i++) esc[sprintf("%c", i)] = sprintf("\\u%04x", i); esc["\""] = "\\\""; esc["\\"] = "\\\\" }
+  { if (NR > 1) printf "\\n"; for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); printf "%s", (c in esc) ? esc[c] : c } }')
 case "$name" in
   no_attribution|no_merge|heavy_commands)
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"shhtack: %s"}}\n' "$why"
