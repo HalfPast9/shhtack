@@ -506,6 +506,23 @@ fn a_command_line_file_that_cant_be_written_still_updates_the_chat() {
 }
 
 #[test]
+fn a_failed_write_leaves_no_temp_file() {
+    let t = Nudges::new();
+    let fnv1a = |text: &str| text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let commands = t.tmp.0.join("commands");
+    fs::create_dir_all(commands.join(format!("{:016x}.json", fnv1a("a")))).unwrap();
+    for now in [1_000, 2_000, 3_000] {
+        t.prompt_at("/x a", "a", now);
+    }
+    fs::remove_file(t.tmp.0.join("sessions.json")).unwrap();
+    fs::create_dir(t.tmp.0.join("sessions.json")).unwrap();
+    t.prompt_at("fix the build", "a", 4_000);
+    let temps = |dir: &Path| fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().ends_with(".tmp")).count();
+    assert_eq!(temps(&commands), 0);
+    assert_eq!(temps(&t.tmp.0), 0);
+}
+
+#[test]
 fn a_new_chats_first_command_stays_fast_with_many_stored_chats() {
     let t = Nudges::new();
     let chats = 5_000;
