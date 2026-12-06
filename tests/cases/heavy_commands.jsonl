@@ -1,0 +1,288 @@
+{"want": "deny", "from": "pr12", "cmd": "cargo test"}
+{"want": "deny", "from": "pr12", "cmd": "time cargo test"}
+{"want": "deny", "from": "pr12", "cmd": "$W cargo test"}
+{"want": "deny", "from": "pr12", "cmd": "W=/x/bin/foo; $W cargo test"}
+{"want": "deny", "from": "pr12", "cmd": "W=/x/bin/foo; \"$W\" cargo test"}
+{"want": "deny", "from": "pr12", "cmd": "W=/x/bin/foo; ${W} cargo test"}
+{"want": "deny", "from": "pr12", "cmd": "for t in a b; do cargo test $t; done"}
+{"want": "deny", "from": "pr12", "cmd": "if true; then cargo test; fi"}
+{"want": "deny", "from": "pr12", "cmd": "if false; then :; else cargo test; fi"}
+{"want": "deny", "from": "pr12", "cmd": "while true; do npx nx test ros; done"}
+{"want": "deny", "from": "pr12", "cmd": "cd a && { cargo test; }"}
+{"want": "deny", "from": "pr12", "cmd": "! cargo test"}
+{"want": "deny", "from": "pr12", "cmd": "(cargo test)"}
+{"want": "deny", "from": "pr12", "cmd": "bash -c \"cargo test\""}
+{"want": "deny", "from": "pr12", "cmd": "sh -c 'cd a && make -j8'"}
+{"want": "deny", "from": "pr12", "cmd": "zsh -lc \"npx nx test ros\""}
+{"want": "deny", "from": "pr12", "cmd": "echo x | xargs cargo test"}
+{"want": "deny", "from": "pr12", "cmd": "ls | xargs -n1 -P 4 cargo test"}
+{"want": "deny", "from": "pr12", "cmd": "ls | xargs -I{} sh -c 'cargo test {}'"}
+{"want": "allow", "from": "pr12", "cmd": "W=/x/bin/shhtack-run; $W cargo test"}
+{"want": "allow", "from": "pr12", "cmd": "W=/x/bin/shhtack-run; \"$W\" cargo test"}
+{"want": "allow", "from": "pr12", "cmd": "W=/x/bin/shhtack-run; ${W} cargo test"}
+{"want": "allow", "from": "pr12", "cmd": "W=/x/bin/shhtack-run; \"${W}\" cargo test"}
+{"want": "allow", "from": "pr12", "cmd": "export W=/x/bin/shhtack-run; $W cargo test"}
+{"want": "allow", "from": "pr12", "cmd": "W=$HOME/clonedrepos/shhtack/bin/shhtack-run; $W cargo test"}
+{"want": "allow", "from": "pr12", "cmd": "R=/x/bin/shhtack-run; for t in a b; do $R cargo test $t; done"}
+{"want": "allow", "from": "pr12", "cmd": "W=/x/bin/shhtack-run; time $W cargo test"}
+{"want": "allow", "from": "pr12", "cmd": "/x/bin/shhtack-run bash -c \"cargo test\""}
+{"want": "allow", "from": "pr12", "cmd": "W=/x/bin/shhtack-run; $W bash -c 'cargo test'"}
+{"want": "allow", "from": "pr12", "cmd": "W=/x/bin/shhtack-run; bash -c \"$W cargo test\""}
+{"want": "allow", "from": "pr12", "cmd": "bash -c \"git status\""}
+{"want": "allow", "from": "pr12", "cmd": "cargo --version"}
+{"want": "allow", "from": "pr12", "cmd": "git commit -m \"run cargo test\""}
+{"want": "allow", "from": "pr12", "cmd": "echo \"do cargo test\""}
+{"want": "allow", "from": "pr12", "cmd": "git commit -m \"bash -c 'cargo test'\""}
+{"want": "allow", "from": "pr12", "cmd": "git commit -F - <<'EOF'\nthen cargo test\nEOF"}
+{"want": "allow", "from": "pr12", "cmd": "gh pr create --title x --body \"for t in a; do cargo test; done\""}
+{"want": "allow", "from": "pr12", "cmd": "for f in *.rs; do echo $f; done"}
+{"want": "allow", "from": "pr12", "cmd": "if [ -f Cargo.toml ]; then echo yes; else echo no; fi"}
+{"want": "allow", "from": "pr12", "cmd": "while read l; do printf '%s\\n' \"$l\"; done < f"}
+{"want": "allow", "from": "pr12", "cmd": "git ls-files | xargs grep -n make"}
+{"want": "allow", "from": "pr12", "cmd": "bash -c 'echo cargo test'"}
+{"want": "allow", "from": "pr12", "cmd": "ssh host \"cargo test\""}
+{"want": "allow", "from": "pr12", "cmd": "$EDITOR Cargo.toml"}
+{"want": "allow", "from": "pr12", "cmd": "{ echo a; echo b; } > f"}
+{"want": "allow", "from": "pr12", "cmd": "gh pr create --title \"fix\" --body \"$(cat <<'EOF'\nif x; then cargo test; fi\nEOF\n)\""}
+{"want": "allow", "from": "pr12", "cmd": "! grep -q x f"}
+{"want": "deny", "from": "pr12", "cmd": "if cargo test; then echo ok; fi"}
+{"want": "deny", "from": "pr12", "cmd": "W=/x/bin/foo; bash -c \"$W cargo test\""}
+{"want": "deny", "from": "pr15", "cmd": "x=$(cargo test 2>&1)"}
+{"want": "deny", "from": "pr15", "cmd": "echo \"$(make)\""}
+{"want": "deny", "from": "pr15", "cmd": "out=`npx nx test ros`"}
+{"want": "deny", "from": "pr15", "cmd": "echo $(cd a && make -j8)"}
+{"want": "deny", "from": "pr15", "cmd": "echo \"result: `cargo build`\""}
+{"want": "deny", "from": "pr15", "cmd": "x=$(echo $(cargo test))"}
+{"want": "deny", "from": "pr15", "cmd": "cat <<EOF\n$(cargo test)\nEOF"}
+{"want": "deny", "from": "pr15", "cmd": "W=/x/bin/shhtack-run; $W echo \"$(cargo test)\""}
+{"want": "allow", "from": "pr15", "cmd": "x=$(/x/bin/shhtack-run cargo test 2>&1)"}
+{"want": "allow", "from": "pr15", "cmd": "W=/x/bin/shhtack-run; x=$($W cargo test 2>&1)"}
+{"want": "allow", "from": "pr15", "cmd": "echo '$(cargo test)'"}
+{"want": "allow", "from": "pr15", "cmd": "echo 'run `make` first'"}
+{"want": "allow", "from": "pr15", "cmd": "git commit -m \"fix \\`make\\` target\""}
+{"want": "allow", "from": "pr15", "cmd": "cat <<'EOF'\n$(cargo test)\nEOF"}
+{"want": "allow", "from": "pr15", "cmd": "cat <<\"EOF\"\n`make`\nEOF"}
+{"want": "allow", "from": "pr15", "cmd": "gh pr create --title t --body \"$(cat <<'EOF'\n## Verification\nRan `cargo test` and $(make) and it's fine (really).\nEOF\n)\""}
+{"want": "allow", "from": "pr15", "cmd": "git commit -m \"$(cat <<'EOF'\nheavy: make the build pass\n\nRun `make -j8` then cargo test.\nEOF\n)\""}
+{"want": "allow", "from": "pr15", "cmd": "echo \"$(date)\""}
+{"want": "allow", "from": "pr15", "cmd": "x=$(git rev-parse HEAD)"}
+{"want": "allow", "from": "pr15", "cmd": "n=$(( 1 + 2 ))"}
+{"want": "allow", "from": "pr15", "cmd": "echo \"$(git log --oneline -1)\" && echo `whoami`"}
+{"want": "deny", "from": "pr15", "cmd": "sudo cargo test"}
+{"want": "deny", "from": "pr15", "cmd": "sudo -u bob -E make -j8"}
+{"want": "deny", "from": "pr15", "cmd": "nohup cargo build &"}
+{"want": "deny", "from": "pr15", "cmd": "exec cargo test"}
+{"want": "deny", "from": "pr15", "cmd": "command cargo test"}
+{"want": "deny", "from": "pr15", "cmd": "env cargo test"}
+{"want": "deny", "from": "pr15", "cmd": "env -i PATH=/usr/bin cargo test"}
+{"want": "deny", "from": "pr15", "cmd": "env -u FOO make"}
+{"want": "deny", "from": "pr15", "cmd": "stdbuf -oL cargo test"}
+{"want": "deny", "from": "pr15", "cmd": "ionice -c3 make -j8"}
+{"want": "deny", "from": "pr15", "cmd": "ionice -c 2 -n 7 make"}
+{"want": "deny", "from": "pr15", "cmd": "setsid cargo test"}
+{"want": "deny", "from": "pr15", "cmd": "sudo nohup nice -n 5 make"}
+{"want": "deny", "from": "pr15", "cmd": "sudo bash -c 'cargo test'"}
+{"want": "allow", "from": "pr15", "cmd": "sudo apt list --installed"}
+{"want": "allow", "from": "pr15", "cmd": "command -v cargo"}
+{"want": "allow", "from": "pr15", "cmd": "command -v make"}
+{"want": "allow", "from": "pr15", "cmd": "env | grep PATH"}
+{"want": "allow", "from": "pr15", "cmd": "nohup ./server &"}
+{"want": "allow", "from": "pr15", "cmd": "sudo /x/bin/shhtack-run make install"}
+{"want": "allow", "from": "pr15", "cmd": "exec > log 2>&1"}
+{"want": "deny", "from": "pr15", "cmd": "\"/usr/bin/make\" -j8"}
+{"want": "deny", "from": "pr15", "cmd": "\"cargo\" test"}
+{"want": "deny", "from": "pr15", "cmd": "'make'"}
+{"want": "deny", "from": "pr15", "cmd": "sudo \"/usr/bin/make\" install"}
+{"want": "allow", "from": "pr15", "cmd": "\"$HOME/bin/x\" cargo test"}
+{"want": "allow", "from": "pr15", "cmd": "\"$HOME/clonedrepos/shhtack/bin/shhtack-run\" cargo test"}
+{"want": "allow", "from": "pr15", "cmd": "\"/x/bin/shhtack-run\" make"}
+{"want": "allow", "from": "pr15", "cmd": "\"$HOME/bin/tool\" --flag"}
+{"want": "deny", "from": "pr15", "cmd": "sleep 1 & cargo test"}
+{"want": "deny", "from": "pr15", "cmd": "/usr/bin/make -j8"}
+{"want": "deny", "from": "pr15", "cmd": "~/.cargo/bin/cargo test"}
+{"want": "deny", "from": "pr15", "cmd": "timeout -s KILL 60 cargo test"}
+{"want": "deny", "from": "pr15", "cmd": "cat <<EOF > f && cargo test\nx\nEOF"}
+{"want": "allow", "from": "pr15", "cmd": "cat <<EOF > f && echo ok\ncargo test\nEOF"}
+{"want": "allow", "from": "pr15", "cmd": "cat <<\\EOF\n$(cargo test)\nEOF"}
+{"want": "allow", "from": "pr15", "cmd": "./make.sh"}
+{"want": "allow", "from": "pr15", "cmd": "cargo --version 2>&1 | tee log"}
+{"want": "allow", "from": "probe", "cmd": "git log --format='%H %s' | head"}
+{"want": "allow", "from": "probe", "cmd": "find . -name '*.rs' -exec grep -l make {} \\;"}
+{"want": "allow", "from": "probe", "cmd": "ls -la && echo \"done: $(ls | wc -l) files\""}
+{"want": "allow", "from": "probe", "cmd": "for f in $(git ls-files '*.rs'); do wc -l $f; done"}
+{"want": "allow", "from": "probe", "cmd": "echo \"it's $(date +%s)\""}
+{"want": "allow", "from": "probe", "cmd": "cd \"$(git rev-parse --show-toplevel)\" && cargo fmt"}
+{"want": "allow", "from": "probe", "cmd": "jq -r '.x | \"\\(.a)\"' f"}
+{"want": "allow", "from": "probe", "cmd": "env FOO=1 ./server"}
+{"want": "allow", "from": "probe", "cmd": "sudo systemctl status foo"}
+{"want": "allow", "from": "probe", "cmd": "command -V make"}
+{"want": "allow", "from": "probe", "cmd": "exec 3>&1"}
+{"want": "allow", "from": "probe", "cmd": "echo $((1+2))"}
+{"want": "allow", "from": "probe", "cmd": "git commit -m \"$(printf 'a\\nb')\""}
+{"want": "allow", "from": "probe", "cmd": "x=\"$(cat file)\"; echo \"$x\""}
+{"want": "allow", "from": "probe", "cmd": "sudo -v"}
+{"want": "allow", "from": "probe", "cmd": "nohup python3 server.py > log 2>&1 &"}
+{"want": "allow", "from": "probe", "cmd": "docker ps && docker logs x"}
+{"want": "allow", "from": "probe", "cmd": "cat <<EOF > config.toml\n[build]\njobs = 4\nmake = true\nEOF"}
+{"want": "allow", "from": "probe", "cmd": "gh pr create --body \"$(cat <<EOF\nmentions make and cargo test plainly\nEOF\n)\""}
+{"want": "allow", "from": "probe", "cmd": "echo \"${x:-default}\" \"`date`\""}
+{"want": "allow", "from": "probe", "cmd": "printf \"%s\\n\" \"$(< file)\""}
+{"want": "allow", "from": "probe", "cmd": "echo hi # it's $(make)"}
+{"want": "allow", "from": "probe", "cmd": "\"$EDITOR\" file"}
+{"want": "allow", "from": "probe", "cmd": "\"./scripts/test.sh\" --fast"}
+{"want": "allow", "from": "probe", "cmd": "git diff \"$(git merge-base HEAD origin/main)\"..HEAD"}
+{"want": "deny", "from": "probe", "cmd": "/usr/bin/env cargo test"}
+{"want": "deny", "from": "probe", "cmd": "sudo -E env PATH=$PATH cargo test"}
+{"want": "deny", "from": "probe", "cmd": "cargo test 2>&1 | tail -20"}
+{"want": "allow", "from": "probe", "cmd": "/x/bin/shhtack-run cargo test 2>&1 | tail -20"}
+{"want": "allow", "from": "probe", "cmd": "gh pr view 12 --json state,mergeCommit"}
+{"want": "allow", "from": "interrogate", "cmd": "cd /repo\n# Run `cargo test` through the wrapper\n/x/bin/shhtack-run cargo test"}
+{"want": "allow", "from": "interrogate", "cmd": "ls # see `make` docs"}
+{"want": "allow", "from": "interrogate", "cmd": "# out=$(cargo test)\nls"}
+{"want": "allow", "from": "interrogate", "cmd": "# it's fine\necho 'see `make`'"}
+{"want": "allow", "from": "interrogate", "cmd": "# Let's grep for the old name\ngrep -rn 'run `make`' docs/"}
+{"want": "allow", "from": "interrogate", "cmd": "gh pr create --title \"t\" --body \"$(cat <<'EOF'\n## Summary\nEOF handling fixed\nRan `cargo test`.\nEOF\n)\""}
+{"want": "allow", "from": "interrogate", "cmd": "./scripts/make-release"}
+{"want": "allow", "from": "interrogate", "cmd": "bin/make-docs --out x"}
+{"want": "allow", "from": "interrogate", "cmd": "./scripts/tsc-watch"}
+{"want": "deny", "from": "interrogate", "cmd": "sudo --user ros make"}
+{"want": "deny", "from": "interrogate", "cmd": "env --chdir ros colcon build"}
+{"want": "deny", "from": "interrogate", "cmd": "timeout --signal KILL 60 make"}
+{"want": "deny", "from": "interrogate", "cmd": "stdbuf --output L cargo test"}
+{"want": "deny", "from": "interrogate", "cmd": "\\cargo test"}
+{"want": "deny", "from": "interrogate", "cmd": "\"/usr/bin/sudo\" /usr/bin/make install"}
+{"want": "deny", "from": "interrogate", "cmd": "\"sudo\" \"make\""}
+{"want": "deny", "from": "interrogate", "cmd": "command -- cargo test"}
+{"want": "deny", "from": "interrogate", "cmd": "nohup -- cargo build &"}
+{"want": "allow", "from": "interrogate", "cmd": "cat <<E\"OF\"\n$(make)\nEOF"}
+{"want": "deny", "from": "interrogate", "cmd": "a'7\"x\""}
+{"want": "allow", "from": "interrogate", "cmd": "\"sh -c '9'\""}
+{"want": "deny", "from": "interrogate", "cmd": "diff <(cargo test 2>&1) expected.txt"}
+{"want": "allow", "from": "interrogate", "cmd": "git commit \\\n  -m \\\n  \"make hook fail closed\""}
+{"want": "allow", "from": "interrogate", "cmd": "gh pr create --title x --body \\\n\"make the tests pass\""}
+{"want": "allow", "from": "interrogate", "cmd": "grep -rn \\\n  \"make\" src/"}
+{"want": "allow", "from": "interrogate", "cmd": "ls -la \\\n  /usr/bin/make"}
+{"want": "allow", "from": "interrogate", "cmd": "files=(\n  \"make\"\n  \"cargo\"\n)"}
+{"want": "allow", "from": "interrogate", "cmd": "$PROBE 'cargo test'"}
+{"want": "allow", "from": "interrogate", "cmd": "$GREP \"make\" Makefile"}
+{"want": "allow", "from": "interrogate", "cmd": "\"$PROBE\" \"npm install\""}
+{"want": "allow", "from": "interrogate", "cmd": "./node_modules/.bin/tsc-alias -p x"}
+{"want": "allow", "from": "interrogate", "cmd": "cat <<'EOF'\nx\n EOF\n$(make)\nEOF"}
+{"want": "allow", "from": "interrogate", "cmd": "git commit -F - <<'END-MSG'\nRan `cargo test` and it passed\nEND-MSG"}
+{"want": "allow", "from": "interrogate", "cmd": "cat <<'A' > a; cat <<'B' > b\none\nA\nRan `cargo test`\nB"}
+{"want": "allow", "from": "interrogate", "cmd": "cat <<'EOF'\nRan `cargo test`"}
+{"want": "allow", "from": "interrogate", "cmd": "echo $((make+1))"}
+{"want": "deny", "from": "interrogate", "cmd": "'99999999999999999999999999\"x\""}
+{"want": "deny", "from": "interrogate", "cmd": "sudo -R /x make"}
+{"want": "deny", "from": "interrogate", "cmd": "env --unset FOO make"}
+{"want": "deny", "from": "interrogate", "cmd": "echo `echo \\`make\\``"}
+{"want": "deny", "from": "interrogate", "cmd": "cargo \"test\""}
+{"want": "allow", "from": "interrogate", "cmd": "git status  # run `cargo test` here"}
+{"want": "allow", "from": "interrogate", "cmd": "# fix lint & make the build green\ngit status"}
+{"want": "allow", "from": "interrogate", "cmd": "cat > notes.md <<'EOF-NOTES'\nRun `make` first.\nEOF-NOTES"}
+{"want": "allow", "from": "interrogate", "cmd": "# don't push yet\ngit add -A && gh pr comment 15 --body 'Ran `cargo test` locally'"}
+{"want": "deny", "from": "interrogate", "cmd": "sudo -E /usr/bin/env /usr/bin/make"}
+{"want": "allow", "from": "interrogate", "cmd": "git commit -m \"$(cat <<'EOF'\nfix(hooks): tidy\n\nRan `cargo test`.\nEOF\n)\""}
+{"want": "allow", "from": "interrogate", "cmd": "gh pr create \\\n  --title \"fix(x): y\" \\\n  --body \"$(cat <<'EOF'\nRan `make` and $(cargo test).\nEOF\n)\""}
+{"want": "allow", "from": "interrogate", "cmd": "git commit \\\n  -m \"make the guard stricter\""}
+{"want": "deny", "from": "new", "cmd": "echo $(( $(cargo test) + 1 ))"}
+{"want": "deny", "from": "new", "cmd": "cat <<EOF\n$(cargo test)"}
+{"want": "allow", "from": "new", "cmd": "cd \"a&&b\" && ls"}
+{"want": "deny", "from": "new", "cmd": "cd \"a&&b\" && cargo test"}
+{"want": "deny", "from": "new", "cmd": "f() { cargo test; }; f"}
+{"want": "allow", "from": "new", "cmd": "git commit -m \"fix: (a) and {b}\" -m 'it'\"'\"'s'"}
+{"want": "allow", "from": "r3", "cmd": "git commit -m \"test: run pytest via python -m pytest in CI\""}
+{"want": "allow", "from": "r3", "cmd": "gh pr create --title \"ci: pytest\" --body \"Verified with python -m pytest -q (42 passed).\""}
+{"want": "allow", "from": "r3", "cmd": "gh pr comment 19 --body \"Ran uv run pytest and cargo test; both green.\""}
+{"want": "allow", "from": "r3", "cmd": "git commit --amend -m \"python -m pytest now runs in CI\""}
+{"want": "allow", "from": "r3", "cmd": "git commit -m 'uv run' -m 'pytest'"}
+{"want": "deny", "from": "r3", "cmd": "uv run --with 'pytest' python3 -m pytest -q"}
+{"want": "deny", "from": "r3", "cmd": "poetry run pytest -q"}
+{"want": "deny", "from": "r3", "cmd": "pdm run python -m pytest"}
+{"want": "deny", "from": "r3", "cmd": "/usr/bin/python3.12 -m pytest"}
+{"want": "deny", "from": "r3", "cmd": "docker run --rm rust:1.89 bash -c \"cargo --version && cargo build --release\""}
+{"want": "deny", "from": "r3", "cmd": "docker run --rm img sh -c \"make all; make -h\""}
+{"want": "deny", "from": "r3", "cmd": "docker compose run --rm app sh -c \"node --version && npm test\""}
+{"want": "deny", "from": "r3", "cmd": "make test ARGS=\"--x --help\""}
+{"want": "deny", "from": "r3", "cmd": "pytest -k \"a or --version\""}
+{"want": "deny", "from": "r3", "cmd": "cargo run --release -- --help"}
+{"want": "allow", "from": "r3", "cmd": "cargo --version && rustc --version"}
+{"want": "allow", "from": "r3", "cmd": "cargo build --help"}
+{"want": "allow", "from": "r3", "cmd": "npx nx test ros --help"}
+{"want": "allow", "from": "r3", "cmd": "docker compose --version"}
+{"want": "allow", "from": "r3", "cmd": "make --version"}
+{"want": "deny", "from": "r3", "cmd": "tmux send-keys \"cargo build\" Enter"}
+{"want": "deny", "from": "r3", "cmd": "tmux send-keys -t build:0 'make -j8' C-m"}
+{"want": "deny", "from": "r3", "cmd": "tmux send -t x cargo Space build Enter"}
+{"want": "deny", "from": "r3", "cmd": "tmux new -d -s x \\; send-keys -t x 'cargo test' Enter"}
+{"want": "deny", "from": "r3", "cmd": "tmux -L sock send-keys -l 'cargo build'"}
+{"want": "deny", "from": "r3", "cmd": "tmux send-keys -H 6d 61 6b 65 0a"}
+{"want": "deny", "from": "r3", "cmd": "tmux send-keys -X copy-pipe-and-cancel 'make all'"}
+{"want": "deny", "from": "r3", "cmd": "screen -S work -X stuff 'cargo build^M'"}
+{"want": "deny", "from": "r3", "cmd": "screen -dr work -X stuff \"make -j8\\n\""}
+{"want": "allow", "from": "r3", "cmd": "tmux send-keys -t x 'git status' Enter"}
+{"want": "allow", "from": "r3", "cmd": "tmux send-keys -t x C-c"}
+{"want": "allow", "from": "r3", "cmd": "tmux ls && screen -ls"}
+{"want": "allow", "from": "r3", "cmd": "screen -S work -X stuff 'ls^M'"}
+{"want": "deny", "from": "r3", "cmd": "s=build; cargo $s"}
+{"want": "deny", "from": "r3", "cmd": "t=test; make $t"}
+{"want": "deny", "from": "r3", "cmd": "c=car; ${c}go build"}
+{"want": "allow", "from": "r3", "cmd": "s=fmt; cargo $s"}
+{"want": "allow", "from": "r3", "cmd": "v=--version; cargo $v"}
+{"want": "deny", "from": "r3", "cmd": "chrt -o 0 make -j8"}
+{"want": "deny", "from": "r3", "cmd": "chrt --rr 10 cargo build"}
+{"want": "deny", "from": "r3", "cmd": "strace -f -o /tmp/t -e trace=execve cargo build"}
+{"want": "deny", "from": "r3", "cmd": "prlimit --as=4000000000 cargo build"}
+{"want": "deny", "from": "r3", "cmd": "prlimit -v4000000000 --nofile=1024 make"}
+{"want": "deny", "from": "r3", "cmd": "systemd-run --user --scope -p MemoryMax=4G cargo build"}
+{"want": "deny", "from": "r3", "cmd": "unbuffer -p make -j8"}
+{"want": "deny", "from": "r3", "cmd": "nsenter -t 1 -m -u cargo build"}
+{"want": "deny", "from": "r3", "cmd": "unshare -r --fork --wd /src make"}
+{"want": "deny", "from": "r3", "cmd": "bwrap --ro-bind / / --dev /dev --bind /tmp /tmp --setenv A b cargo build"}
+{"want": "deny", "from": "r3", "cmd": "valgrind --tool=memcheck -q make"}
+{"want": "deny", "from": "r3", "cmd": "gdb -batch -ex run --args make -j8"}
+{"want": "deny", "from": "r3", "cmd": "perf record -g -o /tmp/p.data -- cargo build"}
+{"want": "deny", "from": "r3", "cmd": "perf stat -e cycles -r 3 make"}
+{"want": "deny", "from": "r3", "cmd": "perf trace -s cargo test"}
+{"want": "deny", "from": "r3", "cmd": "xvfb-run -a -s '-screen 0 1x1x24' pytest"}
+{"want": "deny", "from": "r3", "cmd": "screen -dmS build cargo build"}
+{"want": "deny", "from": "r3", "cmd": "screen -d -m -L make -j8"}
+{"want": "deny", "from": "r3", "cmd": "tmux new-session -d -s b 'cargo build'"}
+{"want": "deny", "from": "r3", "cmd": "tmux new -d cargo build"}
+{"want": "deny", "from": "r3", "cmd": "tmux neww -n x 'make -j8'"}
+{"want": "deny", "from": "r3", "cmd": "tmux splitw -h -t x 'cargo test'"}
+{"want": "deny", "from": "r3", "cmd": "tmux run-shell -b 'make'"}
+{"want": "deny", "from": "r3", "cmd": "tmux respawnp -k -t x bash -c 'cargo build'"}
+{"want": "deny", "from": "r3", "cmd": "cargo --locked build"}
+{"want": "deny", "from": "r3", "cmd": "cargo -Z unstable-options build"}
+{"want": "deny", "from": "r3", "cmd": "cargo -Zx --color always test"}
+{"want": "deny", "from": "r3", "cmd": "cargo -C sub --config 'a=1' run"}
+{"want": "deny", "from": "r3", "cmd": "docker -D build ."}
+{"want": "deny", "from": "r3", "cmd": "docker --context x compose -f a.yml -p p up -d"}
+{"want": "deny", "from": "r3", "cmd": "docker-compose --project-name x up"}
+{"want": "deny", "from": "r3", "cmd": "docker -H unix:///x.sock buildx build ."}
+{"want": "deny", "from": "r3", "cmd": "npm --prefix x test"}
+{"want": "deny", "from": "r3", "cmd": "npm -w pkg run build"}
+{"want": "deny", "from": "r3", "cmd": "npm --silent -g install x"}
+{"want": "allow", "from": "r3", "cmd": "chrt -m"}
+{"want": "allow", "from": "r3", "cmd": "chrt -p 0 1234"}
+{"want": "allow", "from": "r3", "cmd": "strace -c -f ls"}
+{"want": "allow", "from": "r3", "cmd": "prlimit --pid 1 --nofile"}
+{"want": "allow", "from": "r3", "cmd": "systemd-run --user --scope ls"}
+{"want": "allow", "from": "r3", "cmd": "unbuffer ls -l"}
+{"want": "allow", "from": "r3", "cmd": "nsenter -t 1 -n ip addr"}
+{"want": "allow", "from": "r3", "cmd": "unshare -r id"}
+{"want": "allow", "from": "r3", "cmd": "bwrap --ro-bind / / --bind /tmp make ls"}
+{"want": "allow", "from": "r3", "cmd": "valgrind --leak-check=full ./a.out"}
+{"want": "allow", "from": "r3", "cmd": "gdb -p 1234"}
+{"want": "allow", "from": "r3", "cmd": "gdb -batch -ex run --args ./a.out -v"}
+{"want": "allow", "from": "r3", "cmd": "perf stat -e cycles ls"}
+{"want": "allow", "from": "r3", "cmd": "perf record -o make -- ./a.out"}
+{"want": "allow", "from": "r3", "cmd": "xvfb-run -a ./gui-check"}
+{"want": "allow", "from": "r3", "cmd": "screen -dmS s htop"}
+{"want": "allow", "from": "r3", "cmd": "tmux new -d -s x"}
+{"want": "allow", "from": "r3", "cmd": "tmux new-window htop"}
+{"want": "allow", "from": "r3", "cmd": "tmux run-shell -C 'new-window'"}
+{"want": "allow", "from": "r3", "cmd": "cargo --locked fmt"}
+{"want": "allow", "from": "r3", "cmd": "docker -D ps"}
+{"want": "allow", "from": "r3", "cmd": "npm --prefix x ls"}
