@@ -260,6 +260,25 @@ fn a_binary_repaired_in_place_runs() {
 }
 
 #[test]
+fn a_binary_that_answers_runs_without_timeout() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::cached("no timeout");
+    plugin.install_hooks();
+    let tools = plugin.root.join("tools");
+    fs::create_dir(&tools).unwrap();
+    for entry in fs::read_dir("/usr/bin").unwrap() {
+        let name = entry.unwrap().file_name();
+        if name != "timeout" {
+            std::os::unix::fs::symlink(Path::new("/usr/bin").join(&name), tools.join(&name)).unwrap();
+        }
+    }
+    let path = format!("{}:{}", plugin.root.join("path").display(), tools.display());
+    for call in ["first call", "second call"] {
+        assert_eq!(finish(call, spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", None, &path, "ls")), "", "{call}");
+    }
+}
+
+#[test]
 fn a_hanging_binary_is_denied_and_frees_the_lock() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::cached("hang");
