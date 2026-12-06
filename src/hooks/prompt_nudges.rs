@@ -469,14 +469,15 @@ pub fn run(event: &Value) -> Option<Value> {
     let repeated_command = match command {
         Some((name, args)) if fills_first_words => {
             let fires = if matches!(name, "loop" | "proactive") { loop_firings(args) } else { Vec::new() };
-            let fires = fires.iter().filter(|line| slash_command(line).is_some_and(|(_, line_args)| !line_args.trim().is_empty()));
+            // The prompt goes last, so a fired line equal to it needs no hash of its own.
+            let fires = fires.iter().filter(|line| *line != prompt && slash_command(line).is_some_and(|(_, line_args)| !line_args.trim().is_empty()));
             let (mut seen, first_lines) = match load_json(&command_lines_path(&base, &session_id)) {
                 Some(Json::Arr(seen)) => (seen, false),
                 _ => (Vec::new(), true),
             };
-            let repeated = seen.contains(&fnv1a_hex(prompt));
-            for line in fires.map(String::as_str).chain([prompt]) {
-                let key = fnv1a_hex(line);
+            let prompt_key = fnv1a_hex(prompt);
+            let repeated = seen.contains(&prompt_key);
+            for key in fires.map(|line| fnv1a_hex(line)).chain([prompt_key]) {
                 seen.retain(|k| *k != key);
                 seen.push(key);
             }
