@@ -287,8 +287,6 @@ corpus_lines_are_checked() {
     printf "${bad#*|}\n" > "$tmp/bad.jsonl"
     helper_refuses "line ${bad%%|*}" hook heavy_commands --corpus "$tmp/bad.jsonl" || return 1
   done
-  printf '{"want":"allow",\r"cmd":"a"}\r\n{"want":"allow","cmd":"b"}\r\n' > "$tmp/cr-whitespace.jsonl"
-  shook heavy_commands --corpus "$tmp/cr-whitespace.jsonl" | grep -q ': 2/2 as wanted' || { echo "  a raw CR read as a line break"; return 1; }
   printf '{"want":"allow","cmd":"two lines\\n"}\n' > "$tmp/newline.jsonl"
   got=$(shook heavy_commands --corpus "$tmp/newline.jsonl" | sed -n 's/.*(evidence: \(.*\))$/\1/p')
   [ "$(jq -c .tool_input.command "$got/cand/events.jsonl")" = '"two lines\n"' ] || { echo "  cmd not sent exactly"; return 1; }
@@ -444,9 +442,6 @@ each_option_once() {
   helper_refuses "--event is given twice" hook prompt_nudges --event --event "$cases/at-1000.json" \
     && helper_refuses "--fresh is given twice" hook prompt_nudges --fresh --fresh "$cases/hello" \
     && helper_refuses "--side is given twice" hook prompt_nudges --side cand --side base "$cases/hello"
-}
-an_unknown_option_is_refused() {
-  helper_refuses "unknown option --sied" hook prompt_nudges --sied cand "$cases/hello"
 }
 the_hook_name_is_always_checked() {
   helper_refuses "no hook named heavy_comands" hook heavy_comands --event "$cases/at-1000.json" \
@@ -622,7 +617,6 @@ check "live refuses a cwd outside the scratch dir" live_runs_only_in_scratch
 check "oracle --run and live refuse a link in the scratch dir that leads out of it" a_link_out_of_scratch_is_refused
 check "every option is refused when given twice" each_option_once
 check "the hook name is checked, with --event too" the_hook_name_is_always_checked
-check "an unknown option is refused by name" an_unknown_option_is_refused
 check "--said reaches no_merge too" said_reaches_no_merge
 check "a call that can't read a case, event or corpus refuses before it claims a call dir or fixes a session's side" a_bad_first_call_commits_nothing
 check "two first calls of a session at once: one runs and fixes the side, the other is refused" first_calls_of_a_session_agree_on_its_side

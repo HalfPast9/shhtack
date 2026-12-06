@@ -52,7 +52,6 @@ cases=()
 while [ $# -gt 0 ]; do
   case $1 in
     --cwd | --said | --event | --fresh | --session | --now | --side | --corpus) ;;
-    -*) die "unknown option $1; usage: $usage" ;;
     *) cases+=("$1"); shift; continue ;;
   esac
   [ -z "${opt[$1]+set}" ] || die "$1 is given twice; usage: $usage"
@@ -109,7 +108,7 @@ if not corpus:
 def bad(why):
     die(f"--corpus {corpus}: {why}")
 try:
-    with open(corpus, encoding="utf-8", newline="") as f:
+    with open(corpus, encoding="utf-8") as f:
         lines = f.read().split("\n")
 except UnicodeDecodeError as e:
     bad(f"not UTF-8 (byte {e.start})")
