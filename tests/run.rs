@@ -129,8 +129,12 @@ impl Admission {
     }
 
     fn command(&self) -> Command {
+        self.command_running(&["true"])
+    }
+
+    fn command_running(&self, job: &[&str]) -> Command {
         let mut cmd = Command::new(RUN);
-        cmd.arg("true")
+        cmd.args(job)
             .env("SHHTACK_CGROUP_ROOT", self.root.join("cg"))
             .env("XDG_STATE_HOME", self.root.join("state"))
             .stderr(Stdio::piped());
@@ -145,7 +149,11 @@ impl Admission {
     }
 
     fn start(&self) -> Started {
-        let mut child = self.command().spawn().unwrap();
+        self.start_running(&["true"])
+    }
+
+    fn start_running(&self, job: &[&str]) -> Started {
+        let mut child = self.command_running(job).spawn().unwrap();
         let stderr = BufReader::new(child.stderr.take().unwrap());
         let (tx, lines) = mpsc::channel();
         thread::spawn(move || {
@@ -354,12 +362,14 @@ fn waits_for_a_job_admitted_but_not_in_the_slice_yet() {
     // hadn't reached the slice when the second checked. The admitted pid closes that window.
     let Some(t) = Admission::setup("admitted") else { return };
     t.procs("");
-    t.admitted(&format!("{} {}\n", now(), std::process::id()));
-    let mut proc = t.start();
-    assert!(
-        proc.still_waiting_after(Duration::from_secs(3)),
-        "admitted inside the gap while the last admitted job was alive"
-    );
+    t.admitted("0\n");
+    let _first = t.start_running(&["sleep", "60"]);
+    let t0 = Instant::now();
+    while t.last_admission() == 0 {
+        assert!(t0.elapsed() < LOADED, "the first job was never admitted");
+        sleep(Duration::from_millis(50));
+    }
+    assert!(t.start().says_it_waits(), "admitted inside the gap while the last admitted job was alive");
 }
 
 #[test]
