@@ -25,7 +25,24 @@ pub struct Word {
     /// What reading the file it names gives, when that's known: `<(echo make)` names a file holding
     /// `make`.
     pub file_text: Option<String>,
+    /// `$(cmd)`, `"$(cmd)"`: the command it substitutes, trimmed.
+    pub substitution: Option<String>,
 }
+
+impl Word {
+    /// The word as a path: `$(git rev-parse --show-toplevel)` is the top of the repository it's run
+    /// in, on the same branch, so it reads as `.`.
+    pub fn path(self) -> String {
+        match self.substitution.as_deref() {
+            Some(command) if command.split_whitespace().eq(["git", "rev-parse", "--show-toplevel"]) => ".".to_string(),
+            _ => self.text,
+        }
+    }
+}
+
+/// A directory the walk can't know (`cd -` with no earlier cd, `cd "$dir"` from outside, `popd`). No
+/// real path holds a NUL.
+pub const UNKNOWN_DIR: &str = "\0an unknown directory";
 
 /// A command substitution's text in a word: its output is unknown, and its source isn't the word.
 const SUBSTITUTION_OUTPUT: &str = "$(…)";
@@ -561,19 +578,11 @@ impl Walk {
             Some("export" | "declare" | "typeset" | "local" | "readonly") => assigned,
             _ => Vec::new(),
         };
-        match words.first().filter(|w| w.lone_var.is_none()).map(|w| w.text.as_str()) {
-            Some("cd") if words.len() <= 2 => {
-                let target = words.get(1).map_or("~", |w| w.text.as_str());
-                if target != "-" && !target.contains(['$', '`']) {
-                    let target = expanduser(target);
-                    let moved = after.cwds.iter().map(|cwd| cwd.as_ref().map(|cwd| join(cwd, &target))).collect();
-                    self.set_cwds(&mut after, moved)?;
-                    for action in self.traps.clone() {
-                        self.nested_script(&action, &after)?;
-                    }
-                }
+        if let Some(moved) = cd(&words, &after) {
+            self.set_cwds(&mut after, moved)?;
+            for action in self.traps.clone() {
+                self.nested_script(&action, &after)?;
             }
-            _ => {}
         }
         let unknown = set_unknowably(&words);
         if !assigned.is_empty() {
@@ -749,6 +758,13 @@ impl Walk {
             },
             _ => &[],
         };
+        word.substitution = match inner {
+            [p] => match &p.piece {
+                WordPiece::CommandSubstitution(s) | WordPiece::BackquotedCommandSubstitution(s) => Some(s.trim().to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
         word.lone_var = match inner {
             [p] => match &p.piece {
                 WordPiece::ParameterExpansion(ParameterExpr::Parameter { parameter: Parameter::Named(n), indirect: false }) => Some(n.clone()),
@@ -863,6 +879,75 @@ fn quoted(text: &str) -> String {
 }
 
 /// `os.path.join(a, b)`.
+/// Where `cd`, `pushd` or `popd` (also after `builtin` or `command`) moves the shell from `state`'s
+/// directories, or None when it doesn't move it. A target the walk can't resolve, `cd -`, `popd` and a
+/// `pushd` that rotates the stack move it to [`UNKNOWN_DIR`]; `$(git rev-parse --show-toplevel)` is the
+/// top of the repository it's in, on the same branch, so it's read as staying. With `CDPATH` set in
+/// the command, a relative target may be under any of its entries.
+fn cd(words: &[Word], state: &State) -> Option<Cwds> {
+    let start = words.iter().position(|w| w.lone_var.is_some() || !matches!(w.text.as_str(), "builtin" | "command"))?;
+    let (name, args) = (words.get(start)?, &words[start + 1..]);
+    if name.lone_var.is_some() || !matches!(name.text.as_str(), "cd" | "pushd" | "popd") {
+        return None;
+    }
+    let unknown = || Some(Cwds::from([Some(UNKNOWN_DIR.to_string())]));
+    // Options (`-P`, `-Le`, `-n`) up to `--` or the first operand; `pushd -2` rotates the stack.
+    let mut i = 0;
+    let mut no_move = false;
+    while let Some(w) = args.get(i).filter(|w| w.lone_var.is_none() && w.text.len() > 1 && w.text.starts_with('-')) {
+        i += 1;
+        if w.text == "--" {
+            break;
+        }
+        if w.text[1..].bytes().all(|b| b.is_ascii_digit()) {
+            return unknown();
+        }
+        no_move |= w.text.contains('n');
+    }
+    let operands = &args[i..];
+    let target = match (name.text.as_str(), operands) {
+        // `popd -n` and `pushd -n DIR` change the stack, not the directory.
+        ("popd" | "pushd", _) if no_move => return None,
+        ("popd", _) | ("pushd", [] | [_, _, ..]) => return unknown(),
+        ("pushd", [w]) if w.text.starts_with('+') => return unknown(),
+        (_, [_, _, ..]) => return None, // "too many arguments"
+        (_, []) => "~".to_string(),
+        (_, [w]) => {
+            if w.clone().path() == "." {
+                return None;
+            }
+            if w.text == "-" || runners::unresolved(&w.text) || w.text.contains(SUBSTITUTION_OUTPUT) {
+                return unknown();
+            }
+            w.text.clone()
+        }
+    };
+    let target = expanduser(&target);
+    let relative = !target.starts_with('/') && !target.starts_with("./") && !target.starts_with("../") && target != "." && target != "..";
+    let cdpath: Vec<String> = match state.vars.get("CDPATH") {
+        Some(path) if relative && runners::unresolved(path) => return unknown(),
+        Some(path) if relative => path.split(':').map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    let mut moved = Cwds::new();
+    for cwd in state.cwds.iter() {
+        let Some(cwd) = cwd else {
+            moved.insert(None);
+            continue;
+        };
+        let here = |dir: &str| match () {
+            _ if target.starts_with('/') => target.clone(),
+            _ if dir.starts_with(UNKNOWN_DIR) => UNKNOWN_DIR.to_string(),
+            _ => join(dir, &target),
+        };
+        moved.insert(Some(here(cwd)));
+        for entry in &cdpath {
+            moved.insert(Some(if entry.is_empty() { here(cwd) } else { here(&join(cwd, entry)) }));
+        }
+    }
+    Some(moved)
+}
+
 pub fn join(a: &str, b: &str) -> String {
     if b.starts_with('/') || a.is_empty() {
         b.to_string()
