@@ -307,7 +307,10 @@ pub fn run(event: &Value) -> Option<Value> {
         f.write_all(format!("{}\n", entry.dumps()).as_bytes()).expect("append corrections.jsonl");
     }
 
-    session.set("last", Json::Leaf(now));
+    // A slash command can't carry a nudge, so a gap it ends carries over to the next typed prompt.
+    if typed.is_some() {
+        session.set("last", Json::Leaf(now));
+    }
     let prompts = py::add_one(session.key("prompts"));
     session.set("prompts", prompts);
     match existing {
