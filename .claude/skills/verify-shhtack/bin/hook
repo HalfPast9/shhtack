@@ -56,6 +56,7 @@ if [ -n "$now" ]; then
   [[ $now =~ ^(0|[1-9][0-9]{0,11})(\.[0-9]+)?$ ]] || die "--now takes Unix seconds, without a leading zero: $now"
 fi
 [ -z "$said" ] || [ "$raw" = 0 ] || die "--said with --event: put the transcript_path in the event"
+[ -z "$said" ] || case $hook in no_merge | prompt_nudges) ;; *) die "--said applies only to no_merge and prompt_nudges, the hooks that read the transcript" ;; esac
 [ "$raw" = 1 ] || case $hook in
   no_merge | heavy_commands | no_attribution | prompt_nudges | session_start | subagent_start | after_search) ;;
   *) die "no hook named $hook; usage: $usage" ;;
