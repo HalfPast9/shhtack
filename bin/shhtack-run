@@ -18,9 +18,8 @@ CGROUP_ROOT="${SHHTACK_CGROUP_ROOT:-/sys/fs/cgroup}"   # overridable for tests
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/shhtack"
 mkdir -p "$STATE"
 
-# Claude Code's Bash tool sends a command's stdout and stderr to one file, .../tasks/<id>.output, and
-# the agent pays tokens for all of it. There, run this script again into a pipe, keep every line in a
-# log, and show libexec/trim.awk's short view. SHHTACK_FULL_OUTPUT=1 shows everything.
+# Claude Code's Bash tool writes a command's stdout and stderr to one file, .../tasks/<id>.output, and the
+# agent pays tokens for every line of it. SHHTACK_FULL_OUTPUT=1 opts out.
 out=$(readlink /proc/$$/fd/1 2>/dev/null)
 if [ -n "${CLAUDECODE:-}" ] && [ "${SHHTACK_FULL_OUTPUT:-0}" != 1 ] && [[ $out == */tasks/*.output ]] \
    && [ "$(readlink /proc/$$/fd/2 2>/dev/null)" = "$out" ]; then
@@ -29,7 +28,7 @@ if [ -n "${CLAUDECODE:-}" ] && [ "${SHHTACK_FULL_OUTPUT:-0}" != 1 ] && [[ $out =
   log="$STATE/logs/$(date +%Y%m%d-%H%M%S)-$$.log"
   awk=(awk)
   awk -W version 2>&1 | grep -q '^mawk' && awk+=(-W interactive)   # else mawk reads its input in blocks
-  "$0" "$@" 2>&1 | tee "$log" | "${awk[@]}" -v LOG="$log" -f "$(dirname "$(readlink -f "$0")")/../libexec/trim.awk"
+  "$0" "$@" 2>&1 | tee "$log" | "${awk[@]}" -v LOG_PATH="$log" -f "$(dirname "$(readlink -f "$0")")/../libexec/trim.awk"
   exit "${PIPESTATUS[0]}"
 fi
 

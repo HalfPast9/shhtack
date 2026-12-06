@@ -1,6 +1,3 @@
-//! shhtack-run's output: long output written to Claude Code's own capture file reaches the agent
-//! trimmed, with every error, the last lines and the path of a log that holds all of it.
-
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -9,8 +6,6 @@ use std::time::{Duration, Instant};
 
 const RUN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bin/shhtack-run");
 
-/// 1000 numbered lines on stdout, a compile error in the middle and a failed test near the end
-/// on stderr, then exit 3.
 const LONG: &str = r#"
 for i in $(seq 1 1000); do
   echo "line $i"
@@ -41,7 +36,6 @@ impl Run {
         c
     }
 
-    /// Stdout and stderr both go to `name`, the way Claude Code's Bash tool captures a command.
     fn to_file(&self, mut c: Command, name: &str) -> (i32, String) {
         let path = self.dir.join(name);
         let f = File::create(&path).unwrap();
@@ -110,13 +104,16 @@ fn full_output_when_asked() {
 }
 
 #[test]
-fn full_output_when_stdout_is_not_claude_codes() {
-    let t = Run::new("other");
-    // A file the agent chose (`> build.log 2>&1`).
+fn full_output_when_redirected_to_a_file_of_its_own() {
+    let t = Run::new("file");
     let (code, shown) = t.to_file(t.command(LONG), "build.log");
     assert_eq!(code, 3);
     assert_eq!(shown.lines().count(), 1003);
-    // A pipe into another program.
+}
+
+#[test]
+fn full_output_when_piped() {
+    let t = Run::new("pipe");
     let out = t.command(LONG).stderr(Stdio::null()).output().unwrap();
     assert_eq!(out.status.code(), Some(3));
     assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 1000);

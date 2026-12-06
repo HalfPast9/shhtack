@@ -1,8 +1,4 @@
-# shhtack-run's short view of a command's output, read line by line from stdin: the first HEAD lines
-# as they come, each error line and the first WARNS warning lines with BEFORE lines before and AFTER
-# after, then the last TAIL lines. Output of HEAD + TAIL lines or fewer passes unchanged. A line
-# leaves the TAIL window, shown or cut, as soon as TAIL newer lines have arrived, so the view streams.
-# LOG is the file holding every line.
+# shhtack-run's short view of a long output; see "Long command output" in README.md.
 BEGIN { HEAD = 30; TAIL = 100; BEFORE = 2; AFTER = 6; WARNS = 20 }
 
 function flush_cut() {
@@ -10,12 +6,12 @@ function flush_cut() {
   cut = 0
 }
 
-function leave(i) {
+function show_or_cut(i) {
   if (i in keep) {
     flush_cut()
     print line[i]
   } else {
-    if (!cuts) print "[shhtack-run] long output: showing errors, warnings and the last " TAIL " lines; full output: " LOG
+    if (!cuts) print "[shhtack-run] long output: showing errors, warnings and the last " TAIL " lines; full output: " LOG_PATH
     cut++; cuts++
   }
   delete line[i]; delete keep[i]
@@ -32,12 +28,12 @@ function leave(i) {
     keep_to = n + AFTER
   }
   if (n <= keep_to) keep[n] = 1
-  if (n - TAIL > HEAD) leave(n - TAIL)
+  if (n - TAIL > HEAD) show_or_cut(n - TAIL)
   fflush()
 }
 
 END {
   flush_cut()
   for (i = (n - TAIL > HEAD ? n - TAIL + 1 : HEAD + 1); i <= n; i++) print line[i]
-  if (cuts) print "[shhtack-run] showed " n - cuts " of " n " lines; full output: " LOG " (SHHTACK_FULL_OUTPUT=1 shows all of it)"
+  if (cuts) print "[shhtack-run] showed " n - cuts " of " n " lines; full output: " LOG_PATH " (SHHTACK_FULL_OUTPUT=1 shows all of it)"
 }
