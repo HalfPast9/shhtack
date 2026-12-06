@@ -308,10 +308,27 @@ fn a_command_with_arguments_is_the_chats_first_words() {
     }
 }
 
+const PASTE_ONLY_COMMAND: &str = "/pstack:poteto-mode <pasted_content id=\"1\">\nbuild the gimbal tracker per this spec\n\
+                                  </pasted_content id=\"1\">";
+const QUOTE_ONLY_COMMAND: &str = "/pstack:interrogate\n> the planner drops frames";
+
+#[test]
+fn a_command_whose_only_argument_is_a_paste_or_quote_is_the_chats_first_words() {
+    for opener in [PASTE_ONLY_COMMAND, QUOTE_ONLY_COMMAND] {
+        let t = Nudges::new();
+        t.prompt_at(opener, "a", 1_000);
+        assert_eq!(t.prompt_at("dont touch that, where were we", "a", 1_600), "", "{opener}");
+        assert!(fs::read_to_string(t.log()).is_ok_and(|log| log.contains("\"class\": \"acted before go\"")), "{opener}");
+    }
+}
+
 #[test]
 fn a_command_with_arguments_resets_the_away_clock() {
     let t = Nudges::new();
-    for (n, cmd) in ["/loop 5m check the build", "/pstack:poteto-mode build the gimbal tracker"].iter().enumerate() {
+    for (n, cmd) in ["/loop 5m check the build", "/pstack:poteto-mode build the gimbal tracker", PASTE_ONLY_COMMAND, QUOTE_ONLY_COMMAND]
+        .iter()
+        .enumerate()
+    {
         let chat = format!("c{n}");
         t.prompt_at("fix the build", &chat, 1_000_000);
         assert_eq!(t.prompt_at(cmd, &chat, 1_000_000 + 3 * 3600 + 50 * 60), "", "{cmd}");
