@@ -5,14 +5,14 @@
 #   (session_start), the agent type (subagent_start) or the search query (after_search).
 # Options:
 #   --cwd main|feature|DIR   the event's cwd and where the hook runs (default: feature, the repo on feat/x)
-#   --said TEXT              no_merge: the user's latest message, written to a scratch transcript
-#   --event                  the case files are whole event JSON, sent as is
+#   --said TEXT              no_merge, prompt_nudges: the user's latest message, written to a scratch transcript
+#   --event                  the case files are whole event JSON, sent as is (so no --said or --now)
 #   --session NAME           continue chat NAME: its session_id and data dirs carry over between calls
 #   --fresh                  every case is a new chat (default: the call's cases are one new chat)
 #   --now SECONDS            prompt_nudges: the event's clock, in Unix seconds
-#   --side cand|base|both    default both
-#   --corpus FILE            a .jsonl of {"want": "allow"|"deny", "cmd": ...} lines (e.g. tests/cases/*.jsonl):
-#                            runs the candidate only and prints each case whose decision differs from want
+#   --side cand|base|both    default both, or cand with --corpus
+#   --corpus FILE            a .jsonl of {"want": "allow"|"deny", "cmd": ...} lines (e.g. tests/cases/*.jsonl), in place
+#                            of case files: prints each case and side whose decision differs from want, then a count
 # Output: one line per case and side, "<case> <side> <DECISION> <secs>s <maxrss>kB rc=<n> <reason>", with
 # "<< differs" after a candidate line whose decision class differs from the baseline's. Every event, output and
 # stderr is kept under $SHHTACK_VERIFY_RUN/evidence/hook/call-<n>/, a dir each call claims for itself.
@@ -23,7 +23,7 @@ usage="hook <hook> [options] <case-file>..."
 hook=${1:-}
 [ -n "$hook" ] || die "usage: $usage"
 shift
-cwd=feature said= raw=0 fresh=0 side=both corpus= session= now=
+cwd=feature said= raw=0 fresh=0 side= corpus= session= now=
 cases=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -34,10 +34,15 @@ while [ $# -gt 0 ]; do
     --session) optarg "$@"; session=$2; shift 2 ;;
     --now) optarg "$@"; now=$2; shift 2 ;;
     --side) optarg "$@"; side=$2; shift 2 ;;
-    --corpus) optarg "$@"; corpus=$2; side=cand; shift 2 ;;
+    --corpus) optarg "$@"; corpus=$2; shift 2 ;;
     *) cases+=("$1"); shift ;;
   esac
 done
+if [ -n "$corpus" ]; then
+  [ ${#cases[@]} -eq 0 ] || die "--corpus takes its cases from $corpus, so it can't run case files too"
+  : "${side:=cand}"
+fi
+: "${side:=both}"
 case $side in cand | base | both) ;; *) die "--side takes cand, base or both: $side" ;; esac
 cwd=$(resolve_cwd "$cwd")
 [ -z "$session" ] || [ "$fresh" = 0 ] || die "--fresh makes every case a new chat, so it can't continue --session $session"
@@ -47,6 +52,7 @@ if [ -n "$now" ]; then
   [ "$raw" = 0 ] || die "--now with --event: put \"now\" in the event"
   [[ $now =~ ^(0|[1-9][0-9]{0,11})(\.[0-9]+)?$ ]] || die "--now takes Unix seconds, without a leading zero: $now"
 fi
+[ -z "$said" ] || [ "$raw" = 0 ] || die "--said with --event: put the transcript_path in the event"
 
 for root in "$CAND_ROOT" "$BASE_ROOT"; do
   launcher_stale "$root" && die "$root/bin/shhtack-hook would build its binary before running the hook; run doctor"
@@ -166,27 +172,20 @@ if [ -n "$session" ]; then
   [ "$(cat "$data/sides")" = "$side" ] \
     || die "--session $session runs --side $(cat "$data/sides"), so another --side would let its sides drift apart: keep that --side, or start a new session"
 fi
+wants=()
 if [ -n "$corpus" ]; then
-  i=0 bad=0
+  mkdir "$call/corpus"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    i=$((i + 1))
-    want=$(jq -r .want <<<"$line")
-    jq -j .cmd <<<"$line" > "$call/$i.case"
-    event_for "$call/$i.case" "$chat" > "$call/$i.event"
-    got=$(run_side "$CAND_ROOT" "$i.cand" "$call/$i.event" "$call" "$data/cand" | cut -f1)
-    [ "$got" = DENY ] && got=deny || got=allow
-    if [ "$got" != "$want" ]; then
-      bad=$((bad + 1))
-      printf 'MISMATCH #%s want=%s got=%s %s\n' "$i" "$want" "$got" "$(jq -c .cmd <<<"$line" | cut -c1-120)"
-    fi
+    wants+=("$(jq -r .want <<<"$line")")
+    jq -j .cmd <<<"$line" > "$call/corpus/${#wants[@]}"
+    cases+=("$call/corpus/${#wants[@]}")
   done < "$corpus"
-  printf 'corpus %s: %s/%s as wanted (evidence: %s)\n' "$corpus" $((i - bad)) "$i" "$call"
-  exit 0
 fi
 
-[ ${#cases[@]} -gt 0 ] || die "no case files"
+[ ${#cases[@]} -gt 0 ] || die "no case files${corpus:+ in $corpus}"
 i=0
+declare -A bad=([cand]=0 [base]=0)
 for case in "${cases[@]}"; do
   [ -f "$case" ] || die "no such case file: $case"
   i=$((i + 1))
@@ -201,10 +200,28 @@ for case in "${cases[@]}"; do
   c= b=
   if [ "$side" != base ]; then c=$(run_side "$CAND_ROOT" cand "$dir/event.json" "$dir" "$data/cand"); fi
   if [ "$side" != cand ]; then b=$(run_side "$BASE_ROOT" base "$dir/event.json" "$dir" "$data/base"); fi
-  mark=
-  [ -n "$c" ] && [ -n "$b" ] && [ "${c%%	*}" != "${b%%	*}" ] && mark='  << differs'
   line=
-  [ -n "$c" ] && line+=$(printf '%s cand %s%s' "$(basename -- "$case")" "${c#*	}" "$mark")$'\n'
-  [ -n "$b" ] && line+=$(printf '%s base %s' "$(basename -- "$case")" "${b#*	}")$'\n'
+  if [ -n "$corpus" ]; then
+    want=${wants[i - 1]}
+    for s in cand base; do
+      if [ $s = cand ]; then got=${c%%	*}; else got=${b%%	*}; fi
+      [ -n "$got" ] || continue
+      [ "$got" = DENY ] && got=deny || got=allow
+      [ "$got" != "$want" ] || continue
+      bad[$s]=$((${bad[$s]} + 1))
+      line+="MISMATCH #$i $s want=$want got=$got $(jq -Rsc . < "$case" | cut -c1-120)"$'\n'
+    done
+  else
+    mark=
+    [ -n "$c" ] && [ -n "$b" ] && [ "${c%%	*}" != "${b%%	*}" ] && mark='  << differs'
+    [ -n "$c" ] && line+=$(printf '%s cand %s%s' "$(basename -- "$case")" "${c#*	}" "$mark")$'\n'
+    [ -n "$b" ] && line+=$(printf '%s base %s' "$(basename -- "$case")" "${b#*	}")$'\n'
+  fi
   printf '%s' "$line" | tee -a "$RUN/evidence/results.txt"
 done
+if [ -n "$corpus" ]; then
+  for s in cand base; do
+    [ "$side" = both ] || [ "$side" = $s ] || continue
+    printf 'corpus %s %s: %s/%s as wanted (evidence: %s)\n' "$corpus" $s $((i - ${bad[$s]})) "$i" "$call"
+  done | tee -a "$RUN/evidence/results.txt"
+fi

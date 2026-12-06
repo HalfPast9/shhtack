@@ -151,6 +151,8 @@ corpus_honours_side_and_fresh() {
   [ "$got" = "base seen=1 base seen=2" ] || { echo "  --side base first: $got"; return 1; }
   got=$(corpus_decided_by --corpus "$tmp/two.jsonl" --side both | sed 's/ chat=[^ ]*//g')
   [ "$got" = "base seen=1 base seen=2 cand seen=1 cand seen=2" ] || { echo "  --side both: $got"; return 1; }
+  got=$(shook heavy_commands --corpus "$tmp/two.jsonl" --side base | grep -oE '^MISMATCH #[0-9]+ [a-z]+|: [0-9/]+ as' | paste -sd' ')
+  [ "$got" = "MISMATCH #2 base : 1/2 as" ] || { echo "  --side base output: $got"; return 1; }
   got=$(shook heavy_commands --corpus "$tmp/two.jsonl" --side both | grep -oE '^MISMATCH #[0-9]+ [a-z]+|: [0-9/]+ as' | paste -sd' ')
   [ "$got" = "MISMATCH #2 cand MISMATCH #2 base : 1/2 as : 1/2 as" ] || { echo "  --side both output: $got"; return 1; }
   got=$(corpus_decided_by --corpus "$tmp/two.jsonl" --fresh)
