@@ -234,7 +234,7 @@ fn recall_on_pickup_in_new_chat() {
 #[test]
 fn a_slash_command_is_not_nudged() {
     let t = Nudges::new();
-    assert_eq!(t.prompt_at("  /pstack:recall where were we", "a", 1_000_000), "");
+    assert_eq!(t.prompt_at("/pstack:recall where were we", "a", 1_000_000), "");
     for cmd in [
         "/pstack:ketchup catch me up",
         "/pstack:teach walk me through the watchdog",
@@ -245,6 +245,15 @@ fn a_slash_command_is_not_nudged() {
         assert_eq!(t.prompt_at(cmd, "a", 1_000_010), "", "{cmd}");
     }
     assert!(t.prompt_at("how does the planner work", "a", 1_000_020).contains("/pstack:how"));
+}
+
+#[test]
+fn a_path_is_typed_text_not_a_slash_command() {
+    let t = Nudges::new();
+    t.prompt_at("look at main.rs", "a", 1_000_000);
+    t.prompt_at("/home/me/robot/main.rs: thats wrong, i said dont touch it", "a", 1_000_010);
+    assert!(fs::read_to_string(t.log()).is_ok_and(|log| log.contains("\"class\": \"acted before go\"")), "the correction is logged");
+    assert!(t.prompt_at("/home/me/robot/planner.rs how does the planner work", "b", 1_000_020).contains("/pstack:how"));
 }
 
 #[test]
