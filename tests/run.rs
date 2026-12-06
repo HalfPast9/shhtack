@@ -2,6 +2,7 @@
 //! the slice, and is 10 s only near the limits.
 
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
@@ -250,4 +251,86 @@ fn waits_out_the_gap_while_a_job_still_runs() {
         proc.still_waiting_after(Duration::from_secs(3)),
         "admitted inside the 10 s gap while the slice was busy"
     );
+}
+
+#[test]
+fn a_first_admission_prints_nothing_about_the_missing_admit_last() {
+    let Some(t) = Admission::setup("first") else { return };
+    t.procs("");
+    fs::remove_file(t.state.join("admit.last")).unwrap();
+    let out = t.command().output().unwrap();
+    assert!(out.status.success(), "exited {}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+}
+
+#[test]
+fn an_admission_time_in_the_future_does_not_hold_the_next_one() {
+    let Some(t) = Admission::setup("future") else { return };
+    t.procs(&format!("{}\n", std::process::id()));
+    t.admitted(&format!("{}\n", now() + 100));
+    let status = t.start().exits_within(Duration::from_secs(8));
+    assert!(status.success(), "exited {status}");
+}
+
+#[test]
+fn a_recent_admission_time_with_leading_zeros_still_holds_the_gap() {
+    let Some(t) = Admission::setup("zeros") else { return };
+    t.procs(&format!("{}\n", std::process::id()));
+    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
+    t.admitted(&format!("000{}\n", now()));
+    let mut proc = t.start();
+    assert!(proc.still_waiting_after(Duration::from_secs(3)), "a recent admit.last with leading zeros let a job in inside the gap");
+}
+
+#[test]
+fn a_corrupt_all_zero_or_overlong_admission_time_admits_at_once_and_quietly() {
+    for (name, line) in [("corrupt", "abc def\n"), ("allzero", "0000\n"), ("overlong", "99999999999999999999\n")] {
+        let Some(t) = Admission::setup(name) else { return };
+        t.procs(&format!("{}\n", std::process::id()));
+        t.admitted(line);
+        let mut proc = t.start();
+        let status = proc.exits_within(Duration::from_secs(3));
+        assert!(status.success(), "{name}: exited {status}");
+        let mut stderr = String::new();
+        proc.0.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+        assert!(stderr.is_empty(), "{name}: stderr: {stderr}");
+    }
+}
+
+#[test]
+fn a_long_admission_time_is_read_at_once() {
+    let zeros = "0".repeat(50_000);
+    let nines = "9".repeat(1_000_000);
+    for (name, line) in [("zeros", format!("{zeros}{}\n", now() - 100)), ("nines", format!("{nines}\n"))] {
+        let Some(t) = Admission::setup(&format!("long-{name}")) else { return };
+        t.procs(&format!("{}\n", std::process::id()));
+        t.admitted(&line);
+        let status = t.start().exits_within(Duration::from_secs(3));
+        assert!(status.success(), "{name}: exited {status}");
+    }
+}
+
+#[test]
+fn callers_that_wait_on_a_slow_first_admission_still_keep_the_gap() {
+    let Some(t) = Admission::setup("slow-first") else { return };
+    t.procs(&format!("{}\n", std::process::id()));
+    t.admitted(&format!("{}{}\n", "0".repeat(20_000), now() - 100));
+    let mut procs: Vec<Started> = (0..3).map(|_| t.start()).collect();
+    let t0 = Instant::now();
+    let mut done: Vec<Option<Duration>> = vec![None; procs.len()];
+    while done.iter().any(Option::is_none) {
+        assert!(t0.elapsed() < Duration::from_secs(60), "still waiting after 60 s: {done:?}");
+        for (p, d) in procs.iter_mut().zip(done.iter_mut()) {
+            if d.is_none() && p.0.try_wait().unwrap().is_some() {
+                *d = Some(t0.elapsed());
+            }
+        }
+        sleep(Duration::from_millis(20));
+    }
+    let mut at: Vec<Duration> = done.into_iter().flatten().collect();
+    at.sort();
+    for pair in at.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_secs(1), "two admissions less than 1 s apart: {at:?}");
+    }
 }

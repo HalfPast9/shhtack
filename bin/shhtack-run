@@ -43,6 +43,14 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
   exec 9>"$STATE/admit.lock"
   flock 9
   waited=0
+  admitted_at_or_zero() {
+    local at=$1 now=$2
+    case "$at" in ''|*[!0-9]*) echo 0; return ;; esac
+    # One pass of sed: stripping with ${at#0} in a loop takes time quadratic in the line's length, under the lock.
+    at=$(printf '%s\n' "$at" | sed 's/^0*//')
+    # bash's [ -le ] prints an error for a number past 64 bits, so compare the lengths first.
+    if [ "${#at}" -le "${#now}" ] && [ "${at:-0}" -le "$now" ]; then echo "${at:-0}"; else echo 0; fi
+  }
   while :; do
     cg=$(systemctl --user show "$SLICE" -p ControlGroup --value 2>/dev/null)
     slice_kb=$(awk '/^anon /{print int($2/1024)}' "$CGROUP_ROOT$cg/memory.stat" 2>/dev/null)
@@ -58,8 +66,8 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
     [ "$slice_kb" -lt $((total_kb * 40 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 30 / 100)) ] \
       && awk "BEGIN{exit !($load < $cores * 0.5)}" && gap=2
     last=0 lastpid=
-    read -r last lastpid < "$STATE/admit.last" 2>/dev/null
-    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    read -r last lastpid 2>/dev/null < "$STATE/admit.last"
+    last=$(admitted_at_or_zero "$last" "$(date +%s)")
     # The last admitted job may not be in the slice yet (systemd-run hasn't made its scope). Its pid is
     # alive from admission on: this process becomes the job (exec systemd-run --scope, exec nice).
     [ -n "$lastpid" ] && kill -0 "$lastpid" 2>/dev/null && busy=$((busy + 1))
