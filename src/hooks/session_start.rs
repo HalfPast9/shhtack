@@ -1,6 +1,6 @@
 //! SessionStart: put shhri-mode in context on startup, resume, clear and compact.
-//! SubagentStart: put it in every subagent's context too, so subagents follow Shri's stop list and
-//! merge rules instead of only pstack's worker.md.
+//! SubagentStart: put it in every subagent's context too, with the path of shhtack's agent rules, so
+//! subagents follow Shri's stop list and merge rules instead of pstack's poteto-mode and worker.md.
 //! Ported from the Python hook session_start.py, removed in 0.8.0.
 
 use serde_json::Value;
@@ -25,8 +25,10 @@ pub fn run_subagent(event: &Value) -> Option<Value> {
     let agent = event.get("agent_type").and_then(Value::as_str).unwrap_or("unknown");
     mode_context("SubagentStart", &format!(
         "shhri-mode is loaded (shhtack SubagentStart hook, agent type: {agent}). You are a subagent in Shri's \
-         session, and shhri-mode below binds you too. Where it conflicts with pstack's worker.md or \
-         poteto-mode, shhri-mode wins. Your brief is the go for its task only. Anything outside it is Talk. \
+         session, and shhri-mode below binds you too. Before any work, read shhtack's agent rules (the path \
+         below). With shhri-mode they replace pstack's poteto-mode and worker.md, which you don't read. Where \
+         they conflict, shhri-mode wins, then your brief, then the agent rules. Your brief is the go for its \
+         task only. Anything outside it is Talk. \
          When you reach a stop-list item, don't do it: put it in your report as an open item for the agent \
          that started you. Your report goes to that agent, not to Shri.\n"
     ))
@@ -36,13 +38,18 @@ pub fn run_subagent(event: &Value) -> Option<Value> {
 fn mode_context(event_name: &str, first_line: &str) -> Option<Value> {
     let root = plugin_root()?;
     let mode = root.join("skills").join("shhri-mode").join("SKILL.md");
-    let poteto = poteto_mode_path();
+    let pstack = pstack_skills();
+    let shown = |p: Option<PathBuf>| p.map_or_else(|| "not installed".to_string(), |p| p.display().to_string());
     let header = format!(
         "{first_line}\
-         pstack poteto-mode: {}\n\
+         pstack skills: {}\n\
+         pstack playbooks: {}\n\
+         shhtack agent rules: {}\n\
          shhtack-run (capped wrapper for heavy commands): {}\n\
          shhtack playbooks: {}\n",
-        poteto.as_deref().map_or_else(|| "not installed".to_string(), |p| p.display().to_string()),
+        shown(pstack.clone()),
+        shown(pstack.map(|s| s.join("poteto-mode").join("playbooks"))),
+        mode.with_file_name("agent-rules.md").display(),
         root.join("bin").join("shhtack-run").display(),
         mode.parent().expect("SKILL.md has a parent").join("playbooks").display(),
     );
@@ -72,7 +79,8 @@ pub(crate) fn plugin_root() -> Option<PathBuf> {
     dir.ancestors().find(|a| a.join(".claude-plugin").join("plugin.json").is_file()).map(Path::to_path_buf)
 }
 
-fn poteto_mode_path() -> Option<PathBuf> {
+/// pstack's `skills/` folder, from its install path, when it holds the playbooks shhri-mode routes to.
+fn pstack_skills() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).or_else(std::env::home_dir)?;
     let installed = home.join(".claude").join("plugins").join("installed_plugins.json");
     let raw = std::fs::read_to_string(installed).ok()?;
@@ -80,8 +88,8 @@ fn poteto_mode_path() -> Option<PathBuf> {
     let install = parsed.get("plugins")?.get("pstack@cursor-plugins")?.get(0)?.get("installPath")?.as_str()?;
     // Path(...) drops "." components and trailing slashes.
     let base: PathBuf = Path::new(install).components().filter(|c| *c != Component::CurDir).collect();
-    let path = base.join("skills").join("poteto-mode").join("SKILL.md");
-    path.is_file().then_some(path)
+    let skills = base.join("skills");
+    skills.join("poteto-mode").join("playbooks").is_dir().then_some(skills)
 }
 
 #[cfg(test)]

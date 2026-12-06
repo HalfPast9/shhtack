@@ -336,7 +336,9 @@ pub fn run(event: &Value) -> Option<Value> {
     write_json(&state_path, &Json::Obj(sessions));
 
     let Nudge { skill, context, why } = nudge?;
-    let ask = if SKILLS_AGENTS_RUN_THEMSELVES.contains(&skill) {
+    let ask = if skill == "interrogate" {
+        "shhri-mode has you run shhtack's review skill yourself in place of /pstack:interrogate: invoke shhtack:review with the Skill tool.".to_string()
+    } else if SKILLS_AGENTS_RUN_THEMSELVES.contains(&skill) {
         format!("shhri-mode has you run /pstack:{skill} yourself rather than offer it: read its SKILL.md and follow it.")
     } else {
         format!("End your reply with this line, unless it plainly doesn't fit: Skill: /pstack:{skill} \u{2014} {why}")

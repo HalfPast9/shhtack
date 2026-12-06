@@ -86,22 +86,23 @@ fn session_start_loads_mode_for_every_source() {
 }
 
 #[test]
-fn session_start_names_poteto_mode_from_installed_plugins() {
+fn session_start_names_pstack_skills_and_playbooks_from_installed_plugins() {
     let home = TempDir::new();
     let install = home.0.join("pstack");
-    fs::create_dir_all(install.join("skills/poteto-mode")).unwrap();
-    fs::write(install.join("skills/poteto-mode/SKILL.md"), "x").unwrap();
+    fs::create_dir_all(install.join("skills/poteto-mode/playbooks")).unwrap();
     fs::create_dir_all(home.0.join(".claude/plugins")).unwrap();
     let installed = json!({"plugins": {"pstack@cursor-plugins": [{"installPath": format!("{}/", install.display())}]}});
     fs::write(home.0.join(".claude/plugins/installed_plugins.json"), installed.to_string()).unwrap();
     let out = run_hook("session_start", &json!({}), &[("HOME", &home.0)]).unwrap();
-    let want = format!("pstack poteto-mode: {}/skills/poteto-mode/SKILL.md\n", install.display());
-    assert!(context(&out).contains(&want), "{}", context(&out));
-    assert!(context(&out).contains("source: startup"));
+    let text = context(&out);
+    assert!(text.contains(&format!("pstack skills: {}/skills\n", install.display())), "{text}");
+    assert!(text.contains(&format!("pstack playbooks: {}/skills/poteto-mode/playbooks\n", install.display())), "{text}");
+    assert!(!text.contains("pstack poteto-mode:"), "{text}");
+    assert!(text.contains("source: startup"));
 
-    fs::remove_file(install.join("skills/poteto-mode/SKILL.md")).unwrap();
+    fs::remove_dir_all(install.join("skills/poteto-mode/playbooks")).unwrap();
     let out = run_hook("session_start", &json!({}), &[("HOME", &home.0)]).unwrap();
-    assert!(context(&out).contains("pstack poteto-mode: not installed\n"));
+    assert!(context(&out).contains("pstack skills: not installed\npstack playbooks: not installed\n"));
 }
 
 #[test]
@@ -431,7 +432,7 @@ fn a_skill_agents_run_themselves_is_run_not_offered() {
     let t = Nudges::new();
     t.prompt("look at the merge guard");
     let nudge = t.prompt_at("tear this apart", "s1", 1_000_010);
-    assert!(nudge.contains("run /pstack:interrogate yourself"), "{nudge}");
+    assert!(nudge.contains("invoke shhtack:review with the Skill tool"), "{nudge}");
     assert!(!nudge.contains("Skill: "), "{nudge}");
 }
 
@@ -642,8 +643,20 @@ fn subagent_start_gives_subagents_the_mode() {
     let text = context(&out);
     assert!(text.contains("agent type: pstack:poteto-agent"), "{text}");
     assert!(text.contains("shhri-mode wins"), "{text}");
+    assert!(text.contains("which you don't read"), "{text}");
+    let rules = format!("{ROOT}/skills/shhri-mode/agent-rules.md");
+    assert!(text.contains(&format!("shhtack agent rules: {rules}\n")), "{text}");
+    assert!(Path::new(&rules).is_file());
     assert!(text.contains("**Stop list.**"), "{text}");
     assert!(text.contains("Agents never merge on their own"), "{text}");
     assert!(text.contains("bin/shhtack-run"), "{text}");
     assert!(!text.contains("disable-model-invocation"));
+}
+
+/// The agent definition finds its rules by the header label the hook writes, else by the file's path.
+#[test]
+fn the_delegate_definition_names_the_hooks_agent_rules() {
+    let agent = fs::read_to_string(Path::new(ROOT).join("agents/shhri-agent.md")).unwrap();
+    assert!(agent.contains("skills/shhri-mode/agent-rules.md"), "{agent}");
+    assert!(agent.contains("shhtack agent rules:"), "{agent}");
 }

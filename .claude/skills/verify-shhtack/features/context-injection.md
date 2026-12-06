@@ -1,12 +1,12 @@
 # Context injection
 
-Every session and every subagent starts with shhri-mode in context, so its rules hold without Shri typing anything and survive compaction. A subagent also gets a header saying shhri-mode wins over pstack's `worker.md` and that stop-list items go back to its parent.
+Every session and every subagent starts with shhri-mode in context, so its rules hold without Shri typing anything and survive compaction. A subagent also gets a header telling it to read shhtack's agent rules in place of pstack's poteto-mode and `worker.md`, and that stop-list items go back to its parent.
 
 ## Sub-features
 
 - `session` injects shhri-mode for every SessionStart source: startup, resume, clear, compact.
 - `subagent` injects shhri-mode with the subagent header, naming the agent type.
-- `paths` gives the absolute paths of poteto-mode, `shhtack-run` and the playbooks.
+- `paths` gives the absolute paths of pstack's skills and playbooks, shhtack's agent rules, `shhtack-run` and shhtack's playbooks.
 
 ## How to get to it (user POV)
 
