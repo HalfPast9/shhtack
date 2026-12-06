@@ -444,6 +444,27 @@ fn the_repair_command_runs_from_a_path_with_a_space_or_a_quote() {
 }
 
 #[test]
+fn the_repair_command_makes_a_relative_target_absolute() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::cached("relative target");
+    let cwd = plugin.root.join("cwd");
+    fs::create_dir(&cwd).unwrap();
+    let mut hook = Command::new(plugin.root.join("bin/shhtack-hook"));
+    hook.arg("no_merge").current_dir(&cwd).env("CARGO_TARGET_DIR", "rel target").env("PATH", plugin.path());
+    let child = hook.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let reason = denial("relative", &finish("no_merge", child));
+    let (_, repair) = reason.split_once(" until it runs: ").expect(&reason);
+    let _ = fs::remove_file(plugin.root.join("cargo.log"));
+    plugin.cargo("");
+    let status = Command::new("sh").arg("-c").arg(repair).current_dir(&plugin.root).env("PATH", plugin.path()).env_remove("CARGO_TARGET_DIR").status().unwrap();
+    assert!(status.success(), "{repair}");
+    let target = cwd.join("rel target").display().to_string();
+    for call in plugin.cargo_calls() {
+        assert!(call.starts_with(&format!("{target}|")), "{call}");
+    }
+}
+
+#[test]
 fn the_repair_command_keeps_hard_paths_without_sed() {
     use std::os::unix::ffi::OsStrExt;
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
