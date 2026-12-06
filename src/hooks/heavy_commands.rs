@@ -381,6 +381,24 @@ mod tests {
     }
 
     #[test]
+    fn reads_what_runs_an_argument_or_stdin_as_code() {
+        for command in [
+            "bash - <<< 'cargo build'",
+            "echo 'cargo build' | bash -",
+            "source /dev/stdin <<< 'cargo build'",
+            "trap 'cargo build' EXIT",
+            "W=/x/bin/shhtack-run; trap 'W=env' DEBUG; $W cargo build",
+            "W=/x/bin/shhtack-run; . /dev/stdin <<< 'W=env'; $W cargo build",
+            "su -lc 'cargo build' root",
+            "script -qfc'cargo build' /dev/null",
+            "mapfile -C 'make #' -c 1 <<< x",
+        ] {
+            assert!(denied(command), "{command}");
+        }
+        assert_eq!(decision("trap 'rm -f /tmp/x' EXIT"), None);
+    }
+
+    #[test]
     fn allows_a_wrapped_shell_command_string() {
         assert_eq!(decision("/x/bin/shhtack-run bash -c \"cargo test\""), None);
         assert_eq!(decision("W=/x/bin/shhtack-run; $W bash -c 'cargo test'"), None);
