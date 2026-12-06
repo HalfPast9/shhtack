@@ -6,8 +6,8 @@
 #
 # The build runs under the resource cap (bin/shhtack-run) and a lock, so hooks that fire together wait
 # for one build. The binary is trusted only after it answers --version, and only until it changes: a
-# marker beside it keeps the binary's mtime from then. If no binary answers, the guards deny (fail
-# closed) and the others say so.
+# marker beside it keeps the binary's mtime from then, and cargo never makes the binary a link. If no
+# binary answers, the guards deny (fail closed) and the others say so.
 #
 # A plugin installed from a marketplace copy never changes (an update is a new directory), so a checked
 # binary is current and the hot path is a few tests and an exec. A git checkout can be the live plugin (a
@@ -27,7 +27,7 @@ changed() {
 }
 
 stale() {
-  [ -x "$bin" ] && [ ! "$bin" -nt "$checked" ] || return 0
+  [ -x "$bin" ] && [ ! -L "$bin" ] && [ ! "$bin" -nt "$checked" ] || return 0
   changed
 }
 
