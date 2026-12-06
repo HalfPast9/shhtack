@@ -204,6 +204,22 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
     is_name.then_some((name, args))
 }
 
+/// The prompt a `/loop` with these arguments fires, parsed by the rules Claude Code 2.1.337's loop skill
+/// gives: a leading `^\d+[smhd]$` token, else a trailing `every <N><unit>` clause, else the whole input.
+fn loop_prompt(args: &str) -> &str {
+    static TRAILING_EVERY: OnceLock<Regex> = OnceLock::new();
+    let every = TRAILING_EVERY
+        .get_or_init(|| Regex::new(r"\s+every\s+\d+(?:[smhd]|\s+(?:second|minute|hour|day)s?)\s*\z").expect("valid regex"));
+    let args = args.trim();
+    let is_interval = |token: &str| {
+        token.strip_suffix(['s', 'm', 'h', 'd']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    match args.split_once(char::is_whitespace) {
+        Some((interval, rest)) if is_interval(interval) => rest.trim_start(),
+        _ => every.find(args).map_or(args, |clause| &args[..clause.start()]),
+    }
+}
+
 fn fnv1a_hex(prompt: &str) -> Json {
     let hash = prompt.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
     Json::Leaf(Value::String(format!("{hash:016x}")))
@@ -367,15 +383,21 @@ pub fn run(event: &Value) -> Option<Value> {
     }
 
     let repeated_command = match command {
-        Some(_) if fills_first_words => {
-            let key = fnv1a_hex(prompt);
+        Some((name, args)) if fills_first_words => {
+            let fires = Some(args)
+                .filter(|_| name == "loop")
+                .map(loop_prompt)
+                .filter(|inner| slash_command(inner).is_some_and(|(_, inner_args)| !inner_args.trim().is_empty()));
             let mut seen = match session.get("commands") {
                 Some(Json::Arr(seen)) => seen.clone(),
                 _ => Vec::new(),
             };
-            let repeated = seen.contains(&key);
-            seen.retain(|k| *k != key);
-            seen.push(key);
+            let repeated = seen.contains(&fnv1a_hex(prompt));
+            for line in fires.into_iter().chain([prompt]) {
+                let key = fnv1a_hex(line);
+                seen.retain(|k| *k != key);
+                seen.push(key);
+            }
             seen.drain(..seen.len().saturating_sub(COMMAND_LINES_KEPT));
             session.set("commands", Json::Arr(seen));
             repeated
