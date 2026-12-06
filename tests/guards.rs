@@ -58,3 +58,31 @@ fn deeply_nested_eval_is_denied() {
     let evals = "eval ".repeat(3000);
     assert_eq!(decision("heavy_commands", &format!("{evals}make")), "deny");
 }
+
+#[test]
+fn a_guard_short_of_memory_denies_or_never_starts() {
+    // Under a small address-space limit the supervisor couldn't start its threads: the panic exited 101
+    // with nothing on stdout, which Claude Code lets through. Lower still, the loader can't map libc
+    // (exit 127, or a segfault before main), which no code in the binary can answer.
+    if Command::new("prlimit").arg("--version").output().is_err() {
+        eprintln!("skipped: no prlimit");
+        return;
+    }
+    let event = json!({"tool_name": "Bash", "tool_input": {"command": "git push origin main"}, "cwd": "/"}).to_string();
+    for mib in 3..=48 {
+        let mut child = Command::new("prlimit")
+            .arg(format!("--as={}", mib << 20))
+            .args([BIN, "no_merge"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(event.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let ran_main = stderr.contains("panicked") || stderr.contains("memory allocation");
+        let denied = out.status.success() && stdout.contains("\"deny\"");
+        assert!(denied || (!out.status.success() && !ran_main), "{mib} MiB: {} {stdout:?} {stderr}", out.status);
+    }
+}
