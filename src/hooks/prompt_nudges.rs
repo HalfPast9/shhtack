@@ -3,6 +3,8 @@
 
 use regex::Regex;
 use serde_json::{Number, Value};
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
@@ -243,15 +245,19 @@ fn fnv1a_hex(prompt: &str) -> Json {
 
 /// A chat's recent command lines live in their own file, so an ordinary prompt never reads or rewrites them.
 fn command_lines_path(base: &Path, session_id: &str) -> PathBuf {
-    base.join("commands").join(format!("{}.json", fnv1a(session_id)))
+    base.join("commands").join(command_lines_name(session_id))
+}
+
+fn command_lines_name(session_id: &str) -> String {
+    format!("{}.json", fnv1a(session_id))
 }
 
 /// Drop the command-line files of chats that are no longer in the store.
 fn remove_expired_command_lines(base: &Path, sessions: &[(String, Json)]) {
-    let kept: Vec<PathBuf> = sessions.iter().map(|(sid, _)| command_lines_path(base, sid)).collect();
+    let kept: HashSet<OsString> = sessions.iter().map(|(sid, _)| command_lines_name(sid).into()).collect();
     let Ok(entries) = fs::read_dir(base.join("commands")) else { return };
-    for path in entries.filter_map(|e| Some(e.ok()?.path())).filter(|p| !kept.contains(p)) {
-        let _ = fs::remove_file(path);
+    for entry in entries.filter_map(Result::ok).filter(|e| !kept.contains(&e.file_name())) {
+        let _ = fs::remove_file(entry.path());
     }
 }
 
