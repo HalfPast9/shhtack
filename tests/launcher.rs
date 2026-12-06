@@ -98,6 +98,18 @@ impl Drop for Plugin {
     }
 }
 
+fn usr_bin_without(dir: &Path, tool: &str) -> PathBuf {
+    let tools = dir.join(format!("usr-bin-without-{tool}"));
+    fs::create_dir(&tools).unwrap();
+    for entry in fs::read_dir("/usr/bin").unwrap() {
+        let name = entry.unwrap().file_name();
+        if name != tool {
+            std::os::unix::fs::symlink(Path::new("/usr/bin").join(&name), tools.join(&name)).unwrap();
+        }
+    }
+    tools
+}
+
 fn sh_quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
@@ -296,14 +308,7 @@ fn a_binary_that_answers_runs_without_timeout() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::cached("no timeout");
     plugin.install_hooks();
-    let tools = plugin.root.join("tools");
-    fs::create_dir(&tools).unwrap();
-    for entry in fs::read_dir("/usr/bin").unwrap() {
-        let name = entry.unwrap().file_name();
-        if name != "timeout" {
-            std::os::unix::fs::symlink(Path::new("/usr/bin").join(&name), tools.join(&name)).unwrap();
-        }
-    }
+    let tools = usr_bin_without(&plugin.root, "timeout");
     let path = format!("{}:{}", plugin.root.join("path").display(), tools.display());
     for call in ["first call", "second call"] {
         assert_eq!(finish(call, spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", None, &path, "ls")), "", "{call}");
@@ -414,6 +419,31 @@ fn the_repair_command_runs_from_a_path_with_a_space_or_a_quote() {
             assert_eq!(plugin.cargo_calls().len(), 2, "{repair}");
             plugin.cargo("exit 101");
         }
+    }
+}
+
+#[test]
+fn the_repair_command_keeps_hard_paths_without_sed() {
+    use std::os::unix::ffi::OsStrExt;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::cached("hard paths");
+    let hook_path = format!("{}:{}", plugin.root.join("path").display(), usr_bin_without(&plugin.root, "sed").display());
+    let args = plugin.root.join("args");
+    let hard = ["o'brien", "a\nb", "trail\n", "trail\n\n", "back\\slash", "d$HOME", "b`id`", "-lead", " sp ", "q''q", "'", "x'\n$`\\\""];
+    for name in hard {
+        let target = plugin.root.join(name);
+        let child = spawn(&plugin.root.join("bin/shhtack-hook"), "no_merge", Some(&target), &hook_path, "ls");
+        let reason = denial(name, &finish("no_merge", child));
+        let (_, repair) = reason.split_once(" until it runs: ").expect(&reason);
+        plugin.cargo(&format!("printf '%s\\0' \"$CARGO_TARGET_DIR\" \"$@\" >> {}", sh_quote(&args)));
+        let _ = fs::remove_file(&args);
+        let status = Command::new("sh").arg("-c").arg(repair).env("PATH", plugin.path()).env_remove("CARGO_TARGET_DIR").status().unwrap();
+        assert!(status.success(), "{name:?}: {repair}");
+        let got = fs::read(&args).unwrap();
+        let fields: Vec<&[u8]> = got.split(|b| *b == 0).collect();
+        assert_eq!(fields[0], target.as_os_str().as_bytes(), "{name:?}: {repair}");
+        assert!(fields.contains(&plugin.root.join("Cargo.toml").as_os_str().as_bytes()), "{name:?}: {repair}");
+        plugin.cargo("exit 101");
     }
 }
 
