@@ -112,3 +112,35 @@ fn memory_grows_with_the_input_not_with_commands_times_variables() {
     let cds: String = (0..6).map(|i| format!("true || cd d{i}{}\n", "a".repeat(8000))).collect();
     assert_eq!(reasoned("no_merge", &format!("{cds}{}", "true\n".repeat(2000)), Some(256 << 20)).0, "allow");
 }
+
+/// What a hook prints for `raw` on stdin, and whether it exited 0.
+fn raw_output(hook: &str, raw: &[u8]) -> (bool, String) {
+    let mut child = Command::new(BIN).arg(hook).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(raw).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (out.status.success(), String::from_utf8(out.stdout).unwrap())
+}
+
+#[test]
+fn an_event_a_guard_cannot_read_is_denied() {
+    // serde_json refuses a lone surrogate, and the event read as null had no command: allowed.
+    let surrogate = br#"{"tool_name":"Bash","tool_input":{"command":"cargo build --release # \ud800"},"cwd":"/"}"#;
+    let events: [&[u8]; 5] = [
+        surrogate,
+        b"not json",
+        b"",
+        br#"{"tool_name":"Bash","tool_input":{},"cwd":"/"}"#,
+        br#"{"tool_name":"Bash","tool_input":{"command":5},"cwd":"/"}"#,
+    ];
+    for guard in ["no_attribution", "no_merge", "heavy_commands"] {
+        for event in events {
+            let (exited_0, stdout) = raw_output(guard, event);
+            let value: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{guard} {:?}: {stdout:?}", String::from_utf8_lossy(event)));
+            assert!(exited_0, "{guard}");
+            assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny", "{guard} {:?}", String::from_utf8_lossy(event));
+        }
+    }
+    for hook in ["prompt_nudges", "after_search"] {
+        assert_eq!(raw_output(hook, b"not json"), (true, String::new()), "{hook}");
+    }
+}

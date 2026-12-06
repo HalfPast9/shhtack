@@ -32,3 +32,11 @@ pub fn on_crash(name: &str, what: &str) -> Option<Value> {
         out::deny(&format!("shhtack: the {name} hook crashed ({what}), so this command is blocked until it's fixed. Report it; don't work around the guard."))
     })
 }
+
+/// What a hook prints for an event it can't read: guards deny (Claude Code runs them only on Bash
+/// commands), the others stay silent.
+pub fn on_unreadable_event(name: &str, what: &str) -> Option<Value> {
+    GUARDS.contains(&name).then(|| {
+        out::deny(&format!("shhtack: the {name} hook couldn't read the event ({what}), so this command is blocked. Report it; don't work around the guard."))
+    })
+}
