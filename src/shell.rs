@@ -1,37 +1,327 @@
-//! Just enough shell reading for the guards: split a command line into segments, and drop the text
-//! that is data rather than commands (heredoc bodies, quoted strings).
+//! Shell reading for the guards: the simple commands bash would run for a command line (read with
+//! brush-parser, a bash-compatible parser), heredoc bodies dropped from the text, and Python's shlex.split.
 
-use regex::Regex;
-use std::sync::OnceLock;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
-fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
-    cell.get_or_init(|| Regex::new(pattern).expect("valid regex"))
+use brush_parser::ast;
+use brush_parser::word::{Parameter, ParameterExpr, WordPiece, WordPieceWithSource};
+use brush_parser::{ParseError, ParserOptions, TokenizerError};
+
+/// One word of a simple command after quote removal. Expansions keep their source text (`$W`), except
+/// that a command substitution reads `$(…)`.
+#[derive(Debug, Default)]
+pub struct Word {
+    pub text: String,
+    /// The variable, when the whole word is one (`$W`, `${W}`, `"$W"`).
+    pub var: Option<String>,
+    /// Some part of the word was quoted.
+    pub quoted: bool,
 }
 
-/// Split on `&&`, `||`, `;`, `|` and newlines, the way the guards read a command: each piece is one
-/// simple command. Not a shell parser: quotes aren't respected, so number them first (`number_quotes`)
-/// when that matters.
-pub fn segments(command: &str) -> Vec<&str> {
-    static SEGMENT: OnceLock<Regex> = OnceLock::new();
-    re(&SEGMENT, r"&&|\|\||;|\||\n").split(command).collect()
+/// A simple command bash may run: its `NAME=value` assignments and its words.
+#[derive(Debug, Default)]
+pub struct SimpleCommand {
+    pub assignments: Vec<(String, Word)>,
+    pub words: Vec<Word>,
 }
 
-/// Replace the Nth quoted string ('...' or "..." with backslash escapes) with `'N'`, and return its
-/// text, unquoted the way the shell would, as the Nth item of the list.
-pub fn number_quotes(command: &str) -> (String, Vec<String>) {
-    static QUOTED: OnceLock<Regex> = OnceLock::new();
-    static ESCAPE: OnceLock<Regex> = OnceLock::new();
-    let mut texts = Vec::new();
-    let stripped = re(&QUOTED, r#"(?s)'[^']*'|"(?:[^"\\]|\\.)*""#).replace_all(command, |caps: &regex::Captures| {
-        let inner = &caps[0][1..caps[0].len() - 1];
-        texts.push(if caps[0].starts_with('"') {
-            re(&ESCAPE, r#"\\([\\"$`])"#).replace_all(inner, "$1").into_owned()
-        } else {
-            inner.to_string()
-        });
-        format!("'{}'", texts.len() - 1)
-    });
-    (stripped.into_owned(), texts)
+/// How long reading may take: brush-parser backtracks exponentially on some malformed input (30 unclosed
+/// `(` take seconds), and a guard that doesn't answer lets the command through.
+const READ_TIME: Duration = Duration::from_secs(2);
+/// Stack for each bracket or compound keyword. brush-parser recurses once per nesting level, so input
+/// nested past the default 8 MiB stack would overflow it and abort, letting the command through. A
+/// release build needs under 6 KiB a level (measured at 20,000 levels of each compound command); test
+/// builds need more.
+const STACK_PER_OPENER: usize = 16 << 10;
+const MAX_STACK: usize = 1 << 30;
+
+/// Every simple command bash would run for `script`, in order, including those in `$(...)`, backticks,
+/// `<(...)`, unquoted heredoc bodies, compound commands and function bodies. Comments, single-quoted text,
+/// quoted-delimiter heredoc bodies and arithmetic are data. Err says why the script couldn't be read:
+/// bash refuses it too, or it's too deeply nested or too slow to read.
+pub fn commands(script: &str) -> Result<Vec<SimpleCommand>, String> {
+    let openers = script.bytes().filter(|b| b"({[`".contains(b)).count()
+        + script
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|w| matches!(*w, "if" | "while" | "until" | "for" | "case" | "select" | "coproc" | "function"))
+            .count();
+    let stack = (8 << 20) + openers.saturating_mul(STACK_PER_OPENER);
+    if stack > MAX_STACK {
+        return Err("it's too large to check".into());
+    }
+    let (send, receive) = mpsc::channel();
+    let script = script.to_string();
+    thread::Builder::new()
+        .stack_size(stack)
+        .spawn(move || {
+            let mut walk = Walk::default();
+            let _ = send.send(walk.script(&script).map(|()| walk.out));
+        })
+        .map_err(|e| format!("it couldn't start reading it ({e})"))?;
+    receive.recv_timeout(READ_TIME).unwrap_or_else(|_| Err("it took too long to read".into()))
+}
+
+fn options() -> ParserOptions {
+    ParserOptions::default()
+}
+
+#[derive(Default)]
+struct Walk {
+    out: Vec<SimpleCommand>,
+}
+
+impl Walk {
+    fn script(&mut self, script: &str) -> Result<(), String> {
+        let program = match brush_parser::Parser::new(script.as_bytes(), &options()).parse_program() {
+            // bash reads an unterminated heredoc to the end of the input (with a warning): end it there.
+            Err(ParseError::Tokenizing { inner: TokenizerError::UnterminatedHereDocuments(tags, _), .. }) => {
+                let ends: Vec<String> = tags.split(", ").map(|t| t.replace(['`', '\'', '"', '\\'], "")).collect();
+                brush_parser::Parser::new(format!("{script}\n{}\n", ends.join("\n")).as_bytes(), &options())
+                    .parse_program()
+            }
+            parsed => parsed,
+        }
+        .map_err(|e| e.to_string())?;
+        program.complete_commands.iter().try_for_each(|list| self.list(list))
+    }
+
+    fn list(&mut self, list: &ast::CompoundList) -> Result<(), String> {
+        for ast::CompoundListItem(and_or, _) in &list.0 {
+            self.pipeline(&and_or.first)?;
+            for next in &and_or.additional {
+                let (ast::AndOr::And(p) | ast::AndOr::Or(p)) = next;
+                self.pipeline(p)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn pipeline(&mut self, p: &ast::Pipeline) -> Result<(), String> {
+        p.seq.iter().try_for_each(|c| self.command(c))
+    }
+
+    fn command(&mut self, c: &ast::Command) -> Result<(), String> {
+        match c {
+            ast::Command::Simple(s) => self.simple(s),
+            ast::Command::Compound(cc, redirects) => {
+                redirects.iter().flat_map(|r| &r.0).try_for_each(|io| self.redirect(io))?;
+                self.compound(cc)
+            }
+            ast::Command::Function(f) => {
+                f.body.1.iter().flat_map(|r| &r.0).try_for_each(|io| self.redirect(io))?;
+                self.compound(&f.body.0)
+            }
+        }
+    }
+
+    fn compound(&mut self, cc: &ast::CompoundCommand) -> Result<(), String> {
+        use ast::CompoundCommand as C;
+        match cc {
+            C::Arithmetic(a) => self.arithmetic(&a.expr),
+            C::ArithmeticForClause(f) => {
+                for e in [&f.initializer, &f.condition, &f.updater].into_iter().flatten() {
+                    self.arithmetic(e)?;
+                }
+                self.list(&f.body.list)
+            }
+            C::BraceGroup(b) => self.list(&b.list),
+            C::Subshell(s) => self.list(&s.list),
+            C::ForClause(f) => {
+                for w in f.values.iter().flatten() {
+                    self.word(w)?;
+                }
+                self.list(&f.body.list)
+            }
+            C::CaseClause(c) => {
+                self.word(&c.value)?;
+                for item in &c.cases {
+                    for p in &item.patterns {
+                        self.word(p)?;
+                    }
+                    if let Some(cmd) = &item.cmd {
+                        self.list(cmd)?;
+                    }
+                }
+                Ok(())
+            }
+            C::IfClause(i) => {
+                self.list(&i.condition)?;
+                self.list(&i.then)?;
+                for e in i.elses.iter().flatten() {
+                    if let Some(c) = &e.condition {
+                        self.list(c)?;
+                    }
+                    self.list(&e.body)?;
+                }
+                Ok(())
+            }
+            C::WhileClause(w) | C::UntilClause(w) => {
+                self.list(&w.0)?;
+                self.list(&w.1.list)
+            }
+            C::Coprocess(c) => self.command(&c.body),
+            C::ExtendedTest(t) => self.test(&t.expr),
+        }
+    }
+
+    fn test(&mut self, e: &ast::ExtendedTestExpr) -> Result<(), String> {
+        use ast::ExtendedTestExpr as E;
+        match e {
+            E::And(a, b) | E::Or(a, b) => {
+                self.test(a)?;
+                self.test(b)
+            }
+            E::Not(a) | E::Parenthesized(a) => self.test(a),
+            E::UnaryTest(_, w) => self.word(w).map(drop),
+            E::BinaryTest(_, a, b) => {
+                self.word(a)?;
+                self.word(b).map(drop)
+            }
+        }
+    }
+
+    fn redirect(&mut self, io: &ast::IoRedirect) -> Result<(), String> {
+        match io {
+            ast::IoRedirect::File(_, _, target) => match target {
+                ast::IoFileRedirectTarget::Filename(w) | ast::IoFileRedirectTarget::Duplicate(w) => self.word(w).map(drop),
+                ast::IoFileRedirectTarget::ProcessSubstitution(_, s) => self.list(&s.list),
+                ast::IoFileRedirectTarget::Fd(_) => Ok(()),
+            },
+            // A body whose delimiter was quoted is data; otherwise its expansions run.
+            ast::IoRedirect::HereDocument(_, doc) if doc.requires_expansion => {
+                let pieces = brush_parser::word::parse_heredoc(&doc.doc.value, &options()).map_err(|e| e.to_string())?;
+                self.pieces(&pieces, &doc.doc.value, &mut Word::default())
+            }
+            ast::IoRedirect::HereDocument(..) => Ok(()),
+            ast::IoRedirect::HereString(_, w) | ast::IoRedirect::OutputAndError(w, _) => self.word(w).map(drop),
+        }
+    }
+
+    fn simple(&mut self, s: &ast::SimpleCommand) -> Result<(), String> {
+        let mut simple = SimpleCommand::default();
+        for item in s.prefix.iter().flat_map(|p| &p.0) {
+            self.item(item, &mut simple, true)?;
+        }
+        if let Some(w) = &s.word_or_name {
+            let word = self.word(w)?;
+            simple.words.push(word);
+        }
+        for item in s.suffix.iter().flat_map(|p| &p.0) {
+            self.item(item, &mut simple, false)?;
+        }
+        self.out.push(simple);
+        Ok(())
+    }
+
+    /// An assignment before the command name sets a variable; after it (`export W=...`) it's also an
+    /// argument.
+    fn item(&mut self, item: &ast::CommandPrefixOrSuffixItem, simple: &mut SimpleCommand, before_name: bool) -> Result<(), String> {
+        use ast::CommandPrefixOrSuffixItem as I;
+        match item {
+            I::IoRedirect(io) => self.redirect(io),
+            I::Word(w) => {
+                let word = self.word(w)?;
+                simple.words.push(word);
+                Ok(())
+            }
+            I::AssignmentWord(a, w) => {
+                let value = match &a.value {
+                    ast::AssignmentValue::Scalar(v) => self.word(v)?,
+                    ast::AssignmentValue::Array(items) => {
+                        for (k, v) in items {
+                            if let Some(k) = k {
+                                self.word(k)?;
+                            }
+                            self.word(v)?;
+                        }
+                        Word::default()
+                    }
+                };
+                let (ast::AssignmentName::VariableName(name) | ast::AssignmentName::ArrayElementName(name, _)) = &a.name;
+                if !before_name {
+                    let arg = self.word(w)?;
+                    simple.words.push(Word { var: None, ..arg });
+                }
+                simple.assignments.push((name.clone(), value));
+                Ok(())
+            }
+            I::ProcessSubstitution(_, sub) => self.list(&sub.list),
+        }
+    }
+
+    fn word(&mut self, w: &ast::Word) -> Result<Word, String> {
+        let pieces = brush_parser::word::parse(&w.value, &options()).map_err(|e| e.to_string())?;
+        let mut word = Word::default();
+        self.pieces(&pieces, &w.value, &mut word)?;
+        let inner = match pieces.as_slice() {
+            [p] => match &p.piece {
+                WordPiece::DoubleQuotedSequence(inner) => inner.as_slice(),
+                _ => pieces.as_slice(),
+            },
+            _ => &[],
+        };
+        word.var = match inner {
+            [p] => match &p.piece {
+                WordPiece::ParameterExpansion(ParameterExpr::Parameter { parameter: Parameter::Named(n), indirect: false }) => Some(n.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        Ok(word)
+    }
+
+    /// Append the pieces' text to `word`, and read the commands in their substitutions.
+    fn pieces(&mut self, pieces: &[WordPieceWithSource], src: &str, word: &mut Word) -> Result<(), String> {
+        for p in pieces {
+            let source = src.get(p.start_index..p.end_index).unwrap_or("");
+            match &p.piece {
+                WordPiece::Text(t) => word.text.push_str(t),
+                WordPiece::SingleQuotedText(t) | WordPiece::AnsiCQuotedText(t) => {
+                    word.quoted = true;
+                    word.text.push_str(t);
+                }
+                WordPiece::DoubleQuotedSequence(inner) | WordPiece::GettextDoubleQuotedSequence(inner) => {
+                    word.quoted = true;
+                    self.pieces(inner, src, word)?;
+                }
+                WordPiece::EscapeSequence(e) => word.text.push_str(e.strip_prefix('\\').unwrap_or(e)),
+                // Its output isn't known, and its source isn't the word's text: a commit message read
+                // from a heredoc there would read as commands.
+                WordPiece::CommandSubstitution(s) | WordPiece::BackquotedCommandSubstitution(s) => {
+                    word.text.push_str("$(…)");
+                    self.script(s)?;
+                }
+                WordPiece::ParameterExpansion(e) => {
+                    word.text.push_str(source);
+                    // `${x:-$(cmd)}`: the default can run a command.
+                    let inner = match e {
+                        ParameterExpr::UseDefaultValues { default_value: v, .. }
+                        | ParameterExpr::AssignDefaultValues { default_value: v, .. }
+                        | ParameterExpr::UseAlternativeValue { alternative_value: v, .. } => v.as_deref(),
+                        _ => None,
+                    };
+                    if let Some(v) = inner {
+                        let pieces = brush_parser::word::parse(v, &options()).map_err(|e| e.to_string())?;
+                        self.pieces(&pieces, v, &mut Word::default())?;
+                    }
+                }
+                WordPiece::ArithmeticExpression(e) => {
+                    word.text.push_str(source);
+                    self.arithmetic(e)?;
+                }
+                WordPiece::TildeExpansion(_) => word.text.push_str(source),
+            }
+        }
+        Ok(())
+    }
+
+    /// Arithmetic is data (`$((make+1))`), except the substitutions in it.
+    fn arithmetic(&mut self, e: &ast::UnexpandedArithmeticExpr) -> Result<(), String> {
+        let pieces = brush_parser::word::parse_heredoc(&e.value, &options()).map_err(|e| e.to_string())?;
+        self.pieces(&pieces, &e.value, &mut Word::default())
+    }
 }
 
 /// Remove heredocs: from `<<WORD` (or `<<-WORD`, `<<'WORD'`, `<<"WORD"`) through the line where WORD
@@ -171,18 +461,6 @@ pub fn shlex_split(text: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn splits_on_shell_operators() {
-        assert_eq!(segments("a && b || c; d | e\nf"), vec!["a ", " b ", " c", " d ", " e", "f"]);
-    }
-
-    #[test]
-    fn numbers_quoted_strings() {
-        let (stripped, texts) = number_quotes(r#"git commit -m "fix \"x\" \$y" && echo 'a "b"'"#);
-        assert_eq!(stripped, "git commit -m '0' && echo '1'");
-        assert_eq!(texts, vec![r#"fix "x" $y"#, r#"a "b""#]);
-    }
 
     #[test]
     fn strips_heredoc_bodies() {
