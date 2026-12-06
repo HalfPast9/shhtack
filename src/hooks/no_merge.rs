@@ -17,6 +17,7 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -253,20 +254,130 @@ const GIT_COMMANDS: &[&str] = &[
     "sparse-checkout", "stash", "status", "submodule", "switch", "symbolic-ref", "tag", "update-index", "var", "version", "worktree",
 ];
 
+/// What a command line changes that a push in it reads only when it runs. Each holds for every push
+/// in the command, wherever it sits: a loop, a function or a trap can run a push after the change.
+#[derive(Default)]
+struct Changes {
+    /// HEAD may name main, or a branch the walk can't know: `git checkout main`, `git switch -`.
+    head: bool,
+    /// Config a push reads may be set: `push.default`, `remote.*.push`, `branch.*.merge`, an include, or
+    /// a config file or `GIT_CONFIG_*` setting from the environment.
+    push_config: bool,
+    /// An alias may be defined, so any git command that isn't git's own may push.
+    aliases: bool,
+}
+
+/// Environment that hands git config: `GIT_CONFIG_COUNT`/`_KEY_n`/`_VALUE_n`, `GIT_CONFIG_PARAMETERS`,
+/// another config file, or another home for the global one.
+fn config_env() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, || r"\bGIT_CONFIG(?:_COUNT|_PARAMETERS|_GLOBAL|_SYSTEM)?\b|\bXDG_CONFIG_HOME\b|\bHOME=".into())
+}
+
+/// Whether a push reads config `key`: where it pushes, and what it pushes with no refspec.
+fn push_reads(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    let (section, rest) = key.split_once('.').unwrap_or((&key, ""));
+    let name = rest.rsplit('.').next().unwrap_or_default();
+    runners::unresolved(&key)
+        || match section {
+            "push" => !matches!(rest, "autosetupremote" | "followtags" | "gpgsign" | "pushoption"),
+            "remote" => matches!(name, "push" | "mirror" | "pushdefault"),
+            "branch" => matches!(name, "merge" | "remote" | "pushremote"),
+            "include" | "includeif" => true,
+            _ => false,
+        }
+}
+
+fn defines_alias(key: &str) -> bool {
+    runners::unresolved(key) || key.to_ascii_lowercase().starts_with("alias.")
+}
+
+/// Whether `git config <args>` may set a key `wanted` picks.
+fn config_sets(args: &[String], wanted: fn(&str) -> bool) -> bool {
+    const READS: &[&str] =
+        &["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "-l", "--list", "--unset", "--unset-all", "get", "list", "unset"];
+    if args.iter().any(|a| matches!(a.as_str(), "-e" | "--edit" | "edit")) {
+        return true;
+    }
+    !args.iter().any(|a| READS.contains(&a.as_str())) && args.iter().any(|a| wanted(a.split_once('=').map_or(a, |(k, _)| k)))
+}
+
+/// Whether git subcommand `command` may leave HEAD on main or on a branch the walk can't know.
+fn moves_head(command: &[String]) -> bool {
+    let unknown = |w: &str| runners::unresolved(w) || w == "-" || w.starts_with("@{") || PROTECTED.contains(&w.rsplit('/').next().unwrap_or(w));
+    let args = &command[1..];
+    let operands = || args.iter().filter(|a| !a.starts_with('-'));
+    match command[0].as_str() {
+        "checkout" | "switch" => {
+            let mut i = 0;
+            while let Some(arg) = args.get(i) {
+                match arg.as_str() {
+                    "--" => return false, // paths follow
+                    "-" => return true, // the branch it was on before
+                    "-b" | "-B" | "-c" | "-C" | "--create" | "--force-create" | "--orphan" => return args.get(i + 1).is_none_or(|b| unknown(b)),
+                    a if a.starts_with('-') => i += 1,
+                    target => return unknown(target),
+                }
+            }
+            false
+        }
+        "branch" => args.iter().any(|a| matches!(a.as_str(), "-m" | "-M" | "--move")) && operands().last().is_none_or(|b| unknown(b)),
+        "symbolic-ref" => operands().nth(1).is_some_and(|r| unknown(r)),
+        _ => false,
+    }
+}
+
+/// A program as git reads it: its words, the directories it may run in, and `GIT_DIR`.
+type GitProgram = (Vec<String>, Arc<shell::Cwds>, Vec<(String, String)>);
+
+/// What `command`, whose programs are `programs`, changes for the pushes in it.
+fn changes(command: &str, programs: &[GitProgram]) -> Changes {
+    let mut changes = Changes { push_config: config_env().is_match(command), ..Changes::default() };
+    for (words, cwds, git_env) in programs {
+        changes.push_config |= words.iter().any(|w| config_env().is_match(w));
+        for cwd in cwds.iter() {
+            let unknown = git_run(words, cwd, git_env, &Changes::default(), 0, &mut |_, _, command| {
+                match command[0].as_str() {
+                    "config" => {
+                        changes.push_config |= config_sets(&command[1..], push_reads);
+                        changes.aliases |= config_sets(&command[1..], defines_alias);
+                    }
+                    _ => changes.head |= moves_head(command),
+                }
+                false
+            });
+            if unknown {
+                changes = Changes { head: true, push_config: true, aliases: true };
+            }
+        }
+    }
+    changes
+}
+
 /// Whether `words`, a program bash runs from `cwd` with `GIT_DIR` from `git_env` when set, pushes to
 /// main. A program named by an expansion the walk couldn't resolve may be git, and a refspec it couldn't
 /// resolve may name main.
-fn pushes_to_protected(words: &[String], cwd: &Option<String>, git_env: &[(String, String)]) -> bool {
-    pushes_from(words, cwd, git_env, 0)
+fn pushes_to_protected(words: &[String], cwd: &Option<String>, git_env: &[(String, String)], changes: &Changes) -> bool {
+    git_run(words, cwd, git_env, changes, 0, &mut |repo, settings, command| command[0] == "push" && push_to_main(repo, settings, &command[1..], changes))
 }
 
-fn pushes_from(words: &[String], cwd: &Option<String>, git_env: &[(String, String)], depth: usize) -> bool {
+/// Calls `visit` with each git subcommand `words` runs (aliases expanded), the repository it reads and
+/// the `-c` settings in front of it. True when `visit` is, or when the walk can't know the subcommand.
+fn git_run(
+    words: &[String],
+    cwd: &Option<String>,
+    git_env: &[(String, String)],
+    changes: &Changes,
+    depth: usize,
+    visit: &mut dyn FnMut(&Repo, &[String], &[String]) -> bool,
+) -> bool {
     let Some(git) = words.iter().enumerate().position(|(i, w)| w == "git" || (i == 0 && runners::unresolved(w))) else {
         return false;
     };
     let git_dir = git_env.iter().rev().find(|(name, _)| name == "GIT_DIR").map(|(_, dir)| dir.clone());
     let mut repo = Repo { cwd: cwd.clone(), git_dir };
-    let mut aliases: Vec<(String, String)> = Vec::new();
+    let mut settings: Vec<String> = Vec::new();
     let mut i = git + 1;
     while let Some(word) = words.get(i) {
         let next = words.get(i + 1);
@@ -281,18 +392,24 @@ fn pushes_from(words: &[String], cwd: &Option<String>, git_env: &[(String, Strin
                 i += 2;
             }
             "-c" => {
-                if let Some((alias, value)) = next.and_then(|kv| kv.split_once('=')).and_then(|(k, v)| Some((k.strip_prefix("alias.")?, v))) {
-                    aliases.push((alias.to_string(), value.to_string()));
-                }
+                settings.extend(next.cloned());
                 i += 2;
             }
             "--git-dir" => {
                 repo.git_dir = next.cloned();
                 i += 2;
             }
-            "--work-tree" | "--namespace" | "--config-env" | "--super-prefix" | "--list-cmds" => i += 2,
+            "--config-env" => {
+                settings.extend(next.cloned());
+                i += 2;
+            }
+            "--work-tree" | "--namespace" | "--super-prefix" | "--list-cmds" => i += 2,
             w if w.starts_with("--git-dir=") => {
                 repo.git_dir = Some(w["--git-dir=".len()..].to_string());
+                i += 1;
+            }
+            w if w.starts_with("--config-env=") => {
+                settings.push(w["--config-env=".len()..].to_string());
                 i += 1;
             }
             w if w.starts_with('-') => i += 1,
@@ -300,41 +417,49 @@ fn pushes_from(words: &[String], cwd: &Option<String>, git_env: &[(String, Strin
         }
     }
     let Some(command) = words.get(i) else { return false };
-    if command != "push" {
-        if depth > 8 {
-            return false;
-        }
-        let own = GIT_COMMANDS.contains(&command.as_str());
-        if !own && !repo.known() {
-            return true; // an alias in a repository the walk can't find may push
-        }
-        let configured = || (!own).then(|| git_output(&repo, &["config", "--get", &format!("alias.{command}")])).flatten();
-        let alias = aliases.iter().rev().find(|(name, _)| name == command).map(|(_, value)| value.clone()).or_else(configured);
-        return match alias {
-            // `!cmd`: a shell command line, given the arguments after the alias.
-            Some(value) if value.starts_with('!') => {
-                let script = format!("{} {}", &value[1..], words[i + 1..].join(" "));
-                shell::programs(&script, repo.cwd.clone()).map_or(true, |programs| {
-                    programs.into_iter().any(|program| {
-                        let words: Vec<String> = program.words.into_iter().map(|w| w.text).collect();
-                        program.cwds.iter().any(|cwd| pushes_from(&words, cwd, git_env, depth + 1))
-                    })
+    let own = GIT_COMMANDS.contains(&command.as_str()) || command == "push";
+    if own {
+        return visit(&repo, &settings, &words[i..]);
+    }
+    if depth > 8 {
+        return false;
+    }
+    if changes.aliases || !repo.known() {
+        return true; // an alias the walk can't read may push
+    }
+    let given = settings.iter().rev().filter_map(|s| s.split_once('=')).find_map(|(k, v)| (k.strip_prefix("alias.")? == command).then(|| v.to_string()));
+    let alias = given.or_else(|| git_output(&repo, &["config", "--get", &format!("alias.{command}")]));
+    match alias {
+        // `!cmd`: a shell command line, given the arguments after the alias.
+        Some(value) if value.starts_with('!') => {
+            let script = format!("{} {}", &value[1..], words[i + 1..].join(" "));
+            shell::programs(&script, repo.cwd.clone()).map_or(true, |programs| {
+                programs.into_iter().any(|program| {
+                    let words: Vec<String> = program.words.into_iter().map(|w| w.text).collect();
+                    program.cwds.iter().any(|cwd| git_run(&words, cwd, git_env, changes, depth + 1, visit))
                 })
-            }
-            Some(value) => {
-                let expanded: Vec<String> =
-                    words[..i].iter().cloned().chain(value.split_whitespace().map(str::to_string)).chain(words[i + 1..].iter().cloned()).collect();
-                pushes_from(&expanded, cwd, git_env, depth + 1)
-            }
-            None => false,
-        };
+            })
+        }
+        Some(value) => {
+            let expanded: Vec<String> =
+                words[..i].iter().cloned().chain(value.split_whitespace().map(str::to_string)).chain(words[i + 1..].iter().cloned()).collect();
+            git_run(&expanded, cwd, git_env, changes, depth + 1, visit)
+        }
+        None => false,
+    }
+}
+
+/// Whether `git push <args>`, run in `repo` with `-c` `settings`, may update main.
+fn push_to_main(repo: &Repo, settings: &[String], args: &[String], changes: &Changes) -> bool {
+    if changes.push_config || settings.iter().any(|s| push_reads(s.split_once('=').map_or(s, |(k, _)| k))) {
+        return true;
     }
     let mut operands: Vec<&String> = Vec::new();
-    let mut j = i + 1;
-    while let Some(word) = words.get(j) {
+    let mut j = 0;
+    while let Some(word) = args.get(j) {
         match word.as_str() {
             "--" => {
-                operands.extend(&words[j + 1..]);
+                operands.extend(&args[j + 1..]);
                 break;
             }
             // Every branch, main among them.
@@ -347,16 +472,63 @@ fn pushes_from(words: &[String], cwd: &Option<String>, git_env: &[(String, Strin
             }
         }
     }
+    let on_main = || changes.head || on_protected_branch(repo);
     let refspecs = operands.get(1..).unwrap_or_default(); // operands[0] is the remote
     if refspecs.is_empty() {
-        return on_protected_branch(&repo);
+        return on_main();
     }
     refspecs.iter().any(|spec| {
         let last = spec.rsplit(':').next().unwrap_or_default();
         let last = last.strip_prefix('+').unwrap_or(last);
         let dest = last.strip_prefix("refs/heads/").or_else(|| last.strip_prefix("heads/")).unwrap_or(last);
-        runners::unresolved(spec) || PROTECTED.contains(&dest) || (dest == "HEAD" && on_protected_branch(&repo))
+        // `*` matches main; `:` alone pushes every branch both sides have.
+        runners::unresolved(spec) || spec.contains('*') || dest.is_empty() || PROTECTED.contains(&dest) || (matches!(dest, "HEAD" | "@") && on_main())
     })
+}
+
+/// `word` as bash's brace expansion gives it: `ma{in,}` is `main` and `ma`. A sequence (`{a..c}`), or
+/// more than 64 words, reads as an expansion the walk couldn't resolve.
+fn braces(word: &str) -> Vec<String> {
+    fn expand(word: &str, out: &mut Vec<String>) {
+        let bytes = word.as_bytes();
+        for open in (0..bytes.len()).filter(|&i| bytes[i] == b'{' && (i == 0 || bytes[i - 1] != b'$')) {
+            let (mut depth, mut commas) = (0, vec![]);
+            let Some(close) = (open..bytes.len()).find(|&i| {
+                match bytes[i] {
+                    b'{' => depth += 1,
+                    b'}' => depth -= 1,
+                    b',' if depth == 1 => commas.push(i),
+                    _ => {}
+                }
+                depth == 0
+            }) else {
+                continue;
+            };
+            let inner = &word[open + 1..close];
+            if commas.is_empty() {
+                if inner.contains("..") {
+                    out.push(format!("{}$", &word[..open]));
+                    return;
+                }
+                continue;
+            }
+            let bounds: Vec<usize> = std::iter::once(open).chain(commas).chain(std::iter::once(close)).collect();
+            for pair in bounds.windows(2) {
+                if out.len() > 64 {
+                    return;
+                }
+                expand(&format!("{}{}{}", &word[..open], &word[pair[0] + 1..pair[1]], &word[close + 1..]), out);
+            }
+            return;
+        }
+        out.push(word.to_string());
+    }
+    let mut out = Vec::new();
+    expand(word, &mut out);
+    if out.len() > 64 {
+        return vec![format!("{word}$")];
+    }
+    out
 }
 
 /// The text of the most recent message Shri typed, or None.
@@ -459,7 +631,8 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
     let programs = match shell::programs(command, cwd.clone()) {
         Ok(programs) => programs,
         Err(unread) if unread.parser_failed && shell::bash_accepts(command) => {
-            return text_reading::any_push(command, cwd, &|words, cwd| pushes_to_protected(words, cwd, &[])).then(|| "pushing to main".into())
+            let changes = changes(command, &[]);
+            return text_reading::any_push(command, cwd, &|words, cwd| pushes_to_protected(words, cwd, &[], &changes)).then(|| "pushing to main".into())
         }
         Err(shell::Unread { why, .. }) => return Some(format!("running a command it can't read as bash ({why})")),
     };
@@ -469,20 +642,23 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
             return Some(problem);
         }
     }
-    any_push(programs).then(|| "pushing to main".into())
+    any_push(command, programs).then(|| "pushing to main".into())
 }
 
-/// Whether one of `programs` pushes to main. A program with a name the walk couldn't resolve
-/// (`$c 'git push origin main'`, where `c='bash -c'`) may be a shell, so its arguments that read as
-/// command lines count as scripts it runs.
-fn any_push(programs: Vec<shell::Program>) -> bool {
-    programs.into_iter().any(|program| {
-        let words: Vec<String> = program.words.into_iter().map(shell::Word::resolved).collect();
+/// Whether one of `programs` pushes to main, given what `command` changes for it. A program with a name
+/// the walk couldn't resolve (`$c 'git push origin main'`, where `c='bash -c'`) may be a shell, so its
+/// arguments that read as command lines count as scripts it runs.
+fn any_push(command: &str, programs: Vec<shell::Program>) -> bool {
+    let programs: Vec<GitProgram> = programs
+        .into_iter()
+        .map(|program| (program.words.into_iter().map(shell::Word::resolved).flat_map(|w| braces(&w)).collect(), program.cwds, program.git_env))
+        .collect();
+    let changes = changes(command, &programs);
+    programs.iter().any(|(words, cwds, git_env)| {
         let scripts = || words[1..].iter().filter(|w| w.trim().contains(char::is_whitespace));
-        program.cwds.iter().any(|cwd| {
-            pushes_to_protected(&words, cwd, &program.git_env)
-                || (runners::unresolved(&words[0])
-                    && scripts().any(|script| shell::programs(script, cwd.clone()).is_ok_and(any_push)))
+        cwds.iter().any(|cwd| {
+            pushes_to_protected(words, cwd, git_env, &changes)
+                || (runners::unresolved(&words[0]) && scripts().any(|script| shell::programs(script, cwd.clone()).is_ok_and(|p| any_push(script, p))))
         })
     })
 }
@@ -972,6 +1148,63 @@ mod tests {
         }
         check(&fx, "git push origin HEAD:refs/heads/$(git branch --show-current)", "main", None, DENY);
         check(&fx, "for b in feat/x feat/y; do git push origin HEAD; done", "main", None, DENY);
+    }
+
+    #[test]
+    fn a_push_whose_branch_or_config_the_command_changes_first_is_denied() {
+        let fx = Fixture::new();
+        for command in [
+            "git checkout main && git push",
+            "git switch main; git push -u origin HEAD",
+            "git checkout -B main origin/main; git push",
+            "git switch -C master; git push origin @",
+            "git switch --track origin/main; git push",
+            "git checkout -; git push",
+            "git checkout $b && git push",
+            "git branch -M main && git push",
+            "git symbolic-ref HEAD refs/heads/main; git push",
+            "git -c push.default=matching push",
+            "git -c remote.origin.push=refs/heads/main push origin",
+            "git -c branch.feat/x.merge=refs/heads/main -c push.default=upstream push",
+            "git -c include.path=/tmp/x push",
+            "git --config-env=remote.origin.push=V push origin",
+            "git config remote.origin.push refs/heads/main; git push origin",
+            "git config --local push.default matching && git push",
+            "git config --global branch.feat/x.merge refs/heads/main; git push",
+            "git config set remote.origin.mirror true; git push origin",
+            "git config alias.pm 'push origin main'; git pm",
+            "git config alias.pm '!git push origin main'\ngit pm",
+            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=main git push origin",
+            "GIT_CONFIG_PARAMETERS=\"'remote.origin.push=refs/heads/main'\" git push origin",
+            "export GIT_CONFIG_GLOBAL=/tmp/g; git push",
+            "git push origin 'refs/heads/*:refs/heads/*'",
+            "git push origin '*:*'",
+            "git push origin :",
+            "git push origin {main,HEAD}",
+            "git push origin HEAD:{main,x}",
+            "git push origin ma{in,}",
+            "git push origin feat/{a..c}",
+            "{git,push} origin main",
+        ] {
+            check(&fx, command, "main", None, DENY);
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        for command in [
+            "git checkout -b feat/y && git push -u origin HEAD",
+            "git checkout -b feat/y origin/main && git push -u origin HEAD",
+            "git switch -c feat/y main; git push -u origin feat/y",
+            "git checkout main && git pull && git checkout feat/x && git push origin feat/x",
+            "git checkout -- main.rs && git push",
+            "git config user.email a@b && git push",
+            "git config --get push.default; git push",
+            "git config push.autoSetupRemote true && git push",
+            "git push origin {feat/x,feat/y}",
+            "GIT_CONFIG_NOSYSTEM=1 git push",
+            "git push origin @",
+        ] {
+            check(&fx, command, "feat/x", None, None);
+        }
+        check(&fx, "git push origin @", "main", None, DENY);
     }
 
     #[test]
