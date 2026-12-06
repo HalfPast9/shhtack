@@ -37,3 +37,10 @@ fn input_that_overflows_the_parser_is_denied() {
         assert_eq!(decision("no_merge", &format!("{test}git push origin main")), "deny");
     }
 }
+
+#[test]
+fn a_nul_byte_is_denied() {
+    // No shell can be handed a NUL in a command, so there's no telling what would run.
+    assert_eq!(decision("heavy_commands", "make\0 all"), "deny");
+    assert_eq!(decision("no_merge", "git\0 push origin main"), "deny");
+}
