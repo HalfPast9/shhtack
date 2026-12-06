@@ -30,7 +30,7 @@ Every round spawns three new `shhtack:shhri-agent` reviewers in one message, wit
 > - **realistic input**: y or n, with the input;
 > - **introduced or pre-existing**: run the repro against main;
 > - **fix-induced**: y or n, from `git blame` on the lines at fault: did an earlier fix round's commit write them;
-> - **proposed fix**: the smallest change, and whether it's right: what it could break.
+> - **proposed fix**: the smallest change, and whether it's right: what it could break. It is for the lead's merit check only.
 >
 > Leave out anything you did not run. That covers style, naming, structure, and risks that need a future change to matter. No findings is a valid result. Keep your report under 60 lines.
 
@@ -40,7 +40,7 @@ Rerun each finding's command yourself. Keep it when the output shows the failure
 
 ## Hand off
 
-The moment verification ends, run shhri-mode's merit check on each kept finding. Copy the repro of each finding that passes into `cases/round-<n>/`; a finding that fails it goes to Shri and stays out of the corpus. Send the passing findings to the PR's fix owner with SendMessage, or to a new owner when the PR has none. Log the round (shhri-mode, Leading fix rounds).
+The moment verification ends, run shhri-mode's merit check on each kept finding. Copy the repro of each finding that passes into `cases/round-<n>/`; a finding that fails it goes to Shri and stays out of the corpus. Send the passing findings to the PR's fix owner with SendMessage, or to a new owner when the PR has none. Each goes with its repro and tags, never with the reviewer's proposed fix: the owner finds the fix. Log the round (shhri-mode, Leading fix rounds).
 
 ## Finish line
 
@@ -49,14 +49,14 @@ Shri adopted this on 2026-12-06 ([decision](https://github.com/HalfPast9/shhtack
 **What blocks the merge:**
 - in safety code, any finding the PR introduced;
 - elsewhere, an introduced finding rated medium or higher;
-- a finding the raters disagree on: the reviewer's severity tag and the lead's merit-check rating land on different sides of this bar.
+- any finding where the reviewer and the lead disagree in a way that changes whether it blocks: over introduced or pre-existing, severity, realistic input, or whether the code is safety code.
 
 **Safety code** is:
 - the guards: `src/hooks/no_merge.rs`, `no_attribution.rs`, `heavy_commands.rs`, `src/shell.rs`, and the fail-closed crash handler in `src/main.rs`;
 - `bin/shhtack-hook` and `bin/shhtack-run`, and their tests (`tests/launcher.rs`, `run.rs`, `slice.rs`, `shim.rs`);
-- the critical-block path in `src/hooks/session_start.rs` and its preview test (`the_read_first_line_and_critical_block_fit_the_preview`).
+- the critical-block path in `src/hooks/session_start.rs` and its tests (`the_read_first_line_and_critical_block_fit_the_preview`, `a_mode_without_well_formed_markers_goes_out_whole`).
 
-**Findings that don't block** (pre-existing ones, and lows outside safety code) are fixed in the same PR, but never hold up the merge. Any still open at merge go under the PR's Known gaps. There are no follow-up PRs.
+**Findings that don't block.** Every finding that passes the merit check is fixed in the PR. Those that don't block (pre-existing ones, and lows outside safety code) never hold up the merge. Any still open at merge go under the PR's Known gaps. There are no follow-up PRs.
 
 **Rounds:**
 - Round 1 is a full review of the scope.
@@ -64,9 +64,9 @@ Shri adopted this on 2026-12-06 ([decision](https://github.com/HalfPast9/shhtack
 - The last round before merge, once no blocker is open, is a full review by new reviewers. A blocker it finds starts another round.
 - After round 3, step back with pstack's architect: redesign the change or split the PR.
 
-**Merit check depth.** The lead reruns every finding. For a low, it runs the reviewer's repro script as it is. A blocker gets a full reproduction.
+**Merit check depth.** The lead reruns every finding and rates it on the same tags as the reviewer. For a low, it runs the reviewer's repro script as it is. A blocker gets a full reproduction.
 
-**Who found it.** Tag every finding with who found it: the lead (its own tests, shhri-mode's Leading fix rounds) or a reviewer. If after 3 rounds the lead's attacks found nothing the reviewers missed, drop them from middle rounds. Final reviews keep them.
+**Who found it.** Tag every finding with who found it: a reviewer, or the lead's own attacks on the change during the review. If after 3 rounds the lead's attacks found nothing the reviewers missed, the lead stops attacking in middle rounds. Final reviews keep them. This covers only the lead's attacks. Its checks on each fix (shhri-mode's Leading fix rounds, step 3) run after every fix round and are never dropped.
 
 ## Output
 
