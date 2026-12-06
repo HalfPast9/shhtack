@@ -609,6 +609,20 @@ fn a_submodule_shares_corrections_with_its_worktree() {
     assert!(shares_corrections(&t, &sup.join("sub"), &linked));
 }
 
+#[test]
+fn an_unreadable_number_or_deep_nesting_in_the_state_does_not_reset_or_crash() {
+    let t = Nudges::new();
+    let state = t.tmp.0.join("sessions.json");
+    for bad in ["NaN", "Infinity", "-Infinity", "1e400"] {
+        fs::write(&state, format!(r#"{{"a": {{"last": 1000000, "prompts": 3, "nudged": []}}, "b": {{"last": {bad}, "prompts": 1}}}}"#)).unwrap();
+        t.prompt_at("look", "a", 1_000_100);
+        let sessions: Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+        assert_eq!(sessions["a"]["prompts"], 4, "{bad}: {sessions}");
+    }
+    fs::write(&state, "[".repeat(100_000)).unwrap();
+    assert!(t.prompt_at("how does the planner work", "a", 1_000_200).contains("/pstack:how"));
+}
+
 // --- PostToolUse (WebSearch) --------------------------------------------------------------------
 
 #[test]
