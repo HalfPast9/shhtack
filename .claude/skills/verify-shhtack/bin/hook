@@ -56,6 +56,12 @@ if [ -n "$now" ]; then
   [[ $now =~ ^(0|[1-9][0-9]{0,11})(\.[0-9]+)?$ ]] || die "--now takes Unix seconds, without a leading zero: $now"
 fi
 [ -z "$said" ] || [ "$raw" = 0 ] || die "--said with --event: put the transcript_path in the event"
+[ "$raw" = 1 ] || case $hook in
+  no_merge | heavy_commands | no_attribution | prompt_nudges | session_start | subagent_start | after_search) ;;
+  *) die "no hook named $hook; usage: $usage" ;;
+esac
+[ -n "$corpus" ] || [ ${#cases[@]} -gt 0 ] || die "no case files; usage: $usage"
+for case in "${cases[@]}"; do [ -f "$case" ] || die "no such case file: $case"; done
 
 # corpus_cases FILE [DIR]: check FILE's lines; with DIR, write each line's cmd to DIR/<n> and print its want.
 corpus_cases() {
@@ -228,11 +234,9 @@ if [ -n "$corpus" ]; then
   for n in "${!wants[@]}"; do cases+=("$call/corpus/$((n + 1))"); done
 fi
 
-[ ${#cases[@]} -gt 0 ] || die "no case files${corpus:+ in $corpus}"
 i=0
 declare -A bad=([cand]=0 [base]=0)
 for case in "${cases[@]}"; do
-  [ -f "$case" ] || die "no such case file: $case"
   i=$((i + 1))
   dir=$call/$i-$(basename -- "$case")
   mkdir "$dir"
