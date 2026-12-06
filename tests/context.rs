@@ -208,7 +208,6 @@ fn subagent_handbacks_are_not_corrections() {
     assert!(!t.log().exists());
 }
 
-/// Text Claude Code submits on Shri's behalf, each carrying words that would nudge or count as a correction.
 const MACHINE_PROMPTS: [&str; 10] = [
     "This session is being continued from a previous conversation that ran out of context. The summary below \
      covers the earlier portion.\nShri: where were we? dont touch that, how does the planner work",

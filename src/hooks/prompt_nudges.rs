@@ -235,7 +235,7 @@ pub fn run(event: &Value) -> Option<Value> {
         Regex::new(&pattern).expect("valid regex")
     });
     if injected.is_match(prompt) {
-        return None; // Claude Code wrote it (a hand-back, notice, command echo or summary), not Shri
+        return None;
     }
     // "now" lets tests pin the clock.
     let now = match event.get("now") {
@@ -274,10 +274,8 @@ pub fn run(event: &Value) -> Option<Value> {
             ("nudged".into(), Json::Arr(Vec::new())),
         ]),
     };
-    // A chat's first prompt is its first with words Shri typed: a slash command or a bare paste opens
-    // the chat with "typed": false, which his first words remove.
-    let no_words_yet = Json::Leaf(Value::Bool(false));
-    let first_prompt = existing.is_none() || session.get("typed") == Some(&no_words_yet);
+    let awaiting_first_words = Json::Leaf(Value::Bool(true));
+    let first_prompt = existing.is_none() || session.get("awaiting_first_words") == Some(&awaiting_first_words);
 
     let mut by_priority: Vec<Nudge> = Vec::new();
     let last = session.key("last").num();
@@ -346,9 +344,9 @@ pub fn run(event: &Value) -> Option<Value> {
         session.set("last", Json::Leaf(now));
     }
     if typed.as_deref().is_some_and(|text| !text.is_empty()) {
-        session.remove("typed");
+        session.remove("awaiting_first_words");
     } else if first_prompt {
-        session.set("typed", no_words_yet);
+        session.set("awaiting_first_words", awaiting_first_words);
     }
     let prompts = py::add_one(session.key("prompts"));
     session.set("prompts", prompts);
