@@ -665,17 +665,28 @@ fn api_write() -> &'static Regex {
 
 fn api_problem(text: &str) -> Option<&'static str> {
     static CLIENT: OnceLock<Regex> = OnceLock::new();
+    static NOT_A_GET: OnceLock<Regex> = OnceLock::new();
     static MAIN_REF: OnceLock<Regex> = OnceLock::new();
+    static FILE_BODY: OnceLock<Regex> = OnceLock::new();
     static BRANCH: OnceLock<Regex> = OnceLock::new();
     if !re(&CLIENT, || format!(r"\b(?:gh{S}+api|curl|wget|xh)\b|\bhttps?{S}")).is_match(text) {
         return None;
     }
-    if let Some((_, what)) = api_rules().iter().find(|(pattern, _)| pattern.is_match(text)) {
+    let writes = api_write().is_match(text);
+    // curl and wget with no method, body or upload GET, and GET .../pulls/{n}/merge asks whether a PR
+    // was merged: skip the first rule, the merge rule.
+    let get = !writes && !re(&NOT_A_GET, || format!(r"\b(?:gh{S}+api|xh)\b|\bhttps?{S}|(?:^|{S})(?:-t|--upload-file)(?:{S}|=|$)")).is_match(text);
+    if let Some((_, what)) = api_rules().iter().skip(usize::from(get)).find(|(pattern, _)| pattern.is_match(text)) {
         return Some(what);
     }
-    let writes = api_write().is_match(text);
-    if writes && text.contains("/git/refs") && re(&MAIN_REF, || r"\bheads/(?:main|master)\b".into()).is_match(text) {
+    let main_ref = re(&MAIN_REF, || r"\bheads(?:/|%2f)(?:main|master)\b".into()).is_match(text);
+    if writes && (text.contains("/git/refs") || text.contains("createref")) && main_ref {
         return Some("updating main through the API");
+    }
+    // A review whose body comes from a file may approve.
+    let file_body = re(&FILE_BODY, || format!(r#"(?:^|{S})(?:--input(?:{S}+|=)\S|(?:-d|--data[\w-]*|--json)(?:{S}*|=)['"]?@)"#));
+    if writes && text.contains("/reviews") && !text.contains("event") && file_body.is_match(text) {
+        return Some("approving a PR through the API");
     }
     // The contents API commits to the default branch unless the request names another.
     let branch = re(&BRANCH, || r#"\bbranch["']?[=:\s"']+(?:refs/heads/)?([^\s"',}]+)"#.into());
