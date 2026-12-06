@@ -66,7 +66,7 @@ Run these pstack skills yourself, without offering. They are user-only in Claude
 
 ## Spending tokens
 
-Review depth stays full: interrogate keeps three reviewers every round. Cut the waste around the reviews instead:
+Interrogate keeps three reviewers every round. Never cut reviewers to save tokens; cut these instead:
 
 - **One build per review.** The interrogate lead makes one clone and one release build through `shhtack-run`, and gives reviewers its path to use read-only. Reviewers don't clone or build. They start from earlier rounds' case files, and each keeps its own scratch repos, data and fake tools.
 - **Split big fix rounds by file.** When findings live in separate files, give each group its own delegate, on a branch cut from the PR head. One integrator merges the branches, then runs the full suite and the before/after tables once. Keep one delegate when findings share a function.
