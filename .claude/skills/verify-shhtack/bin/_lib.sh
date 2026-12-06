@@ -42,7 +42,7 @@ resolve_cwd() {
   case "$1" in
     main) printf '%s\n' "$REPO_MAIN" ;;
     feature) printf '%s\n' "$REPO_FEATURE" ;;
-    *) (cd -- "$1" && pwd) || die "no such directory: $1" ;;
+    *) (cd -- "$1" && pwd -P) || die "no such directory: $1" ;;
   esac
 }
 

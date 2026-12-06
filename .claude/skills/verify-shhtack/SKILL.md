@@ -69,7 +69,7 @@ A proof names the run dir and quotes the lines. Proof standards:
 ## Safety
 
 - Every helper runs `set -eu`, and every `cd` must succeed before the next step. A failed `cd` once ran a reviewer's tail commands in the live checkout and a real `sudo id`.
-- `oracle --run` and `live` really run commands. The fakes cover pushes, merges, builds, su, sudo and ssh, but `rm`, `mv`, `cp` and interpreters are real, and the network is reachable: unprivileged namespaces are refused on this machine, so there's no sandbox. Run only case files you have read, and both helpers refuse a cwd outside the run's scratch dir.
+- `oracle --run` and `live` really run commands. The fakes cover pushes, merges, builds, su, sudo and ssh, but `rm`, `mv`, `cp` and interpreters are real, and the network is reachable: unprivileged namespaces are refused on this machine, so there's no sandbox. Run only case files you have read, and both helpers refuse a cwd outside the run's scratch dir, judged by its physical path, so a symlink can't lead out.
 - Never point anything at `~/.claude/plugins/data/shhtack-shhtack` (Shri's real `prompt_nudges` state). `hook` sets its own data dirs.
 - Never check out a branch in `~/clonedrepos/shhtack`. It's the live plugin. `prep` uses a detached worktree.
 - `prep` and `cleanup` write to the baseline checkout's `.git`, which is the live plugin's by default. For a PR or branch, `prep` runs `git fetch` there and `git worktree add`. `cleanup` runs `git worktree remove` and `git worktree prune`. Neither checks out a branch or touches the working tree.
