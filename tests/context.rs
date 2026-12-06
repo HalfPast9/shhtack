@@ -495,6 +495,17 @@ fn a_chats_command_lines_expire_with_the_chat() {
 }
 
 #[test]
+fn a_command_line_file_that_cant_be_written_still_updates_the_chat() {
+    let t = Nudges::new();
+    fs::write(t.tmp.0.join("commands"), "").unwrap();
+    t.prompt_at("fix the build", "a", 1_000);
+    t.prompt_at("/pstack:interrogate the planner", "a", 5_000);
+    let store: Value = serde_json::from_str(&fs::read_to_string(t.tmp.0.join("sessions.json")).unwrap()).unwrap();
+    assert_eq!(store["a"]["prompts"], 2);
+    assert_eq!(store["a"]["last"], 5_000);
+}
+
+#[test]
 fn a_stored_record_without_command_lines_still_loads() {
     let t = Nudges::new();
     let state = t.tmp.0.join("sessions.json");
