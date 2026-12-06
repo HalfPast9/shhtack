@@ -204,8 +204,8 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
     is_name.then_some((name, args))
 }
 
-/// The prompt a fixed-interval `/loop` with these arguments fires, parsed by the rules Claude Code 2.1.337's
-/// loop skill gives: a leading `^\d+[smhd]$` token, else a trailing `every <N><unit>` or `every <unit-word>`
+/// The prompt a fixed-interval `/loop` (or its alias `/proactive`) with these arguments fires, parsed by the
+/// rules Claude Code 2.1.337's loop skill gives: a leading `^\d+[smhd]$` token, else a trailing `every <N><unit>` or `every <unit-word>`
 /// clause. With neither, the loop self-paces and fires its whole `/loop …` line instead.
 fn fixed_loop_prompt(args: &str) -> Option<&str> {
     static TRAILING_EVERY: OnceLock<Regex> = OnceLock::new();
