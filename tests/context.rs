@@ -257,6 +257,14 @@ fn a_path_is_typed_text_not_a_slash_command() {
 }
 
 #[test]
+fn a_slash_command_after_a_gap_leaves_the_ketchup_for_the_next_prompt() {
+    let t = Nudges::new();
+    t.prompt("start the sim run");
+    assert_eq!(t.prompt_at("/pstack:recall", "s1", 1_000_000 + 4 * 3600), "");
+    assert!(t.prompt_at("ok", "s1", 1_000_000 + 4 * 3600 + 30).contains("/pstack:ketchup"));
+}
+
+#[test]
 fn pasted_and_quoted_text_is_not_a_trigger() {
     let t = Nudges::new();
     let paste = |body: &str| format!("<pasted_content id=\"1\">\n{body}\n</pasted_content id=\"1\">");
