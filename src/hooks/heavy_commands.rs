@@ -399,6 +399,17 @@ mod tests {
     }
 
     #[test]
+    fn sudo_that_runs_nothing_is_not_heavy_work() {
+        // sudo-rs 0.2.8 man page: -l checks a command, -e edits files, -v and -K only touch the session.
+        for command in ["sudo -l make", "sudo -e make", "sudo --list make", "sudo --edit Makefile", "sudo -v", "sudo -K", "sudo -ll make"] {
+            assert_eq!(decision(command), None, "{command}");
+        }
+        // -k with a command runs it, after asking for the password again.
+        assert!(denied("sudo -k make"));
+        assert!(denied("sudo -u bob -n make"));
+    }
+
+    #[test]
     fn allows_a_wrapped_shell_command_string() {
         assert_eq!(decision("/x/bin/shhtack-run bash -c \"cargo test\""), None);
         assert_eq!(decision("W=/x/bin/shhtack-run; $W bash -c 'cargo test'"), None);
