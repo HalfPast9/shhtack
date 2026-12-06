@@ -148,14 +148,14 @@ fn classify(text: &str) -> Option<&'static str> {
     classes().iter().find(|(_, re)| re.is_match(text)).map(|(name, _)| *name)
 }
 
-/// The first PHRASES entry a normalized prompt fits, if any.
-fn phrase(text: &str, first_prompt: bool) -> Option<&'static Phrase> {
+/// The PHRASES entries a normalized prompt fits, in order.
+fn phrases(text: &str, first_prompt: bool) -> impl Iterator<Item = &'static Phrase> + '_ {
     static COMPILED: OnceLock<Vec<(Regex, Option<Regex>)>> = OnceLock::new();
     let compiled = COMPILED.get_or_init(|| {
         let compile = |p: &str| Regex::new(p).expect("valid regex");
         PHRASES.iter().map(|p| (compile(p.when), p.unless.map(compile))).collect()
     });
-    PHRASES.iter().zip(compiled).find_map(|(p, (when, unless))| {
+    PHRASES.iter().zip(compiled).filter_map(move |(p, (when, unless))| {
         let in_scope = match p.scope {
             Scope::FirstPrompt => first_prompt,
             Scope::LaterPrompt => !first_prompt,
@@ -238,9 +238,7 @@ pub fn run(event: &Value) -> Option<Value> {
     let first_prompt = existing.is_none();
 
     let mut by_priority: Vec<Nudge> = Vec::new();
-    if let Some(p) = typed.as_deref().and_then(|text| phrase(text, first_prompt)) {
-        by_priority.push(Nudge { skill: p.skill, context: format!("Shri's prompt fits /pstack:{}.", p.skill), why: p.why.into() });
-    }
+    // The gap goes first: this prompt resets "last", so it can't wait for a later one.
     let last = session.key("last").num();
     if !first_prompt && now_f - last >= KETCHUP_GAP && worked_while_away(event.get("transcript_path"), last, now_f).unwrap_or(true) {
         by_priority.push(Nudge {
@@ -248,6 +246,9 @@ pub fn run(event: &Value) -> Option<Value> {
             context: format!("Shri is back after {:.0}h away from this chat, and the agent worked meanwhile.", (now_f - last) / 3600.0),
             why: "catches you up on what changed while you were away and what waits on you".into(),
         });
+    }
+    for p in typed.as_deref().into_iter().flat_map(|text| phrases(text, first_prompt)) {
+        by_priority.push(Nudge { skill: p.skill, context: format!("Shri's prompt fits /pstack:{}.", p.skill), why: p.why.into() });
     }
 
     // A correction corrects something done earlier in this chat, so a chat's first prompt never counts.
@@ -874,7 +875,7 @@ mod tests {
 
     #[test]
     fn phrases_pick_the_skill_that_fits() {
-        let fits = |prompt: &str, first: bool| phrase(&normalize(prompt), first).map(|p| p.skill);
+        let fits = |prompt: &str, first: bool| phrases(&normalize(prompt), first).next().map(|p| p.skill);
         let mut misses = Vec::new();
         for (prompt, want) in [
             ("Whats waiting on me?", Some("ketchup")),

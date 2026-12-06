@@ -312,12 +312,22 @@ fn each_skill_once_per_chat() {
 }
 
 #[test]
-fn one_nudge_per_prompt_and_the_rest_wait() {
+fn the_away_ketchup_goes_before_a_phrase() {
+    // This prompt resets the chat's last-seen time, so the gap can't wait; a phrase fits again later.
     let t = Nudges::new();
     t.prompt("start the sim run");
     let nudge = t.prompt_at("how does the sim work", "s1", 1_000_000 + 4 * 3600);
+    assert!(skill_line(&nudge).starts_with("Skill: /pstack:ketchup "), "{nudge}");
+    assert!(t.prompt_at("and how does the planner work", "s1", 1_000_000 + 4 * 3600 + 60).contains("/pstack:how"));
+}
+
+#[test]
+fn a_used_skill_lets_the_next_fitting_one_through() {
+    let t = Nudges::new();
+    t.prompt("look at the planner");
+    assert!(t.prompt_at("teach me the planner", "s1", 1_000_010).contains("/pstack:teach"));
+    let nudge = t.prompt_at("walk me through it, how does the planner work", "s1", 1_000_020);
     assert!(skill_line(&nudge).starts_with("Skill: /pstack:how "), "{nudge}");
-    assert!(t.prompt_at("ok", "s1", 1_000_000 + 8 * 3600).contains("/pstack:ketchup"));
 }
 
 fn transcript_at(dir: &Path, times: &[i64]) -> PathBuf {
