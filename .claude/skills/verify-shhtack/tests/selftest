@@ -470,7 +470,7 @@ a_bad_first_call_commits_nothing() {
 first_calls_of_a_session_agree_on_its_side() {
   local t pa pb ra rb out=$tmp/side-race
   mkdir -p "$out"
-  for t in 1 2 3 4 5 6 7 8 9 10; do
+  for t in $(seq 40); do
     shook prompt_nudges --session race-$t --side cand "$cases/hello" > "$out/$t.a" 2>&1 & pa=$!
     shook prompt_nudges --session race-$t --side base "$cases/hello" > "$out/$t.b" 2>&1 & pb=$!
     ra=0 rb=0
