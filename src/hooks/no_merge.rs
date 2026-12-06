@@ -335,7 +335,7 @@ fn moves_head(command: &[String]) -> bool {
             }
             false
         }
-        "branch" => args.iter().any(|a| matches!(a.as_str(), "-m" | "-M" | "--move")) && operands().last().is_none_or(|b| unknown(b)),
+        "branch" => args.iter().any(|a| matches!(a.as_str(), "-m" | "-M" | "--move")) && operands().next_back().is_none_or(|b| unknown(b)),
         "symbolic-ref" => operands().nth(1).is_some_and(|r| unknown(r)),
         _ => false,
     }
@@ -375,6 +375,9 @@ fn pushes_to_protected(words: &[String], cwd: &Option<String>, git_env: &[(Strin
     git_run(words, cwd, git_env, changes, 0, &mut |repo, settings, command| command[0] == "push" && push_to_main(repo, settings, &command[1..], changes))
 }
 
+/// Called with a git subcommand's repository, its `-c` settings, and the subcommand with its arguments.
+type GitVisit<'a> = dyn FnMut(&Repo, &[String], &[String]) -> bool + 'a;
+
 /// Calls `visit` with each git subcommand `words` runs (aliases expanded), the repository it reads and
 /// the `-c` settings in front of it. True when `visit` is, or when the walk can't know the subcommand.
 /// A program named by an expansion the walk couldn't resolve may be git, or may run the git after it
@@ -385,7 +388,7 @@ fn git_run(
     git_env: &[(String, String)],
     changes: &Changes,
     depth: usize,
-    visit: &mut dyn FnMut(&Repo, &[String], &[String]) -> bool,
+    visit: &mut GitVisit,
 ) -> bool {
     let starts: Vec<usize> = (0..words.len()).filter(|&i| words[i] == "git" || (i == 0 && runners::unresolved(&words[0]))).collect();
     starts.into_iter().any(|git| git_at(words, git, cwd, git_env, changes, depth, visit))
@@ -398,7 +401,7 @@ fn git_at(
     git_env: &[(String, String)],
     changes: &Changes,
     depth: usize,
-    visit: &mut dyn FnMut(&Repo, &[String], &[String]) -> bool,
+    visit: &mut GitVisit,
 ) -> bool {
     let git_dir = git_env.iter().rev().find(|(name, _)| name == "GIT_DIR").map(|(_, dir)| dir.clone());
     let mut repo = Repo { cwd: cwd.clone(), git_dir };
