@@ -188,3 +188,20 @@ fn git_is_asked_once_per_directory_and_question() {
     decision("no_merge", &format!("{cds}\n{}", "git lg -1\n".repeat(200)));
     assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
 }
+
+#[test]
+fn a_heredoc_ends_where_bash_ends_it_whatever_its_quotes() {
+    // brush-parser read `<<$'E'` as ending at `$E`, so the body ran on over the push bash runs.
+    for open in ["<<$'E'", "<<$\"E\"", "<<a$'E'b", "<<-$'E'", "<<$'E\\x46'"] {
+        let end = match open {
+            "<<a$'E'b" => "aEb",
+            "<<$'E\\x46'" => "EF",
+            "<<-$'E'" => "\tE",
+            _ => "E",
+        };
+        assert_eq!(decision("no_merge", &format!("cat {open}\nx\n{end}\ngit push origin main")), "deny", "{open}");
+        assert_eq!(decision("no_merge", &format!("cat {open}\nx\n{end}\ngit push origin main\n$E\n")), "deny", "{open}");
+        assert_eq!(decision("heavy_commands", &format!("cat {open}\nx\n{end}\ncargo build")), "deny", "{open}");
+    }
+    assert_eq!(decision("heavy_commands", "git commit -F- <<'MSG'\nfix: thing\nMSG\ngit status"), "allow");
+}

@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
+use std::iter::Peekable;
+use std::str::Chars;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -222,7 +224,9 @@ fn parse_piece(script: &str) -> Result<(ast::Program, usize), String> {
         size = size.saturating_mul(2);
     }
     let program = match brush_parser::Parser::new(script.as_bytes(), &options()).parse_program() {
-        // bash reads an unterminated heredoc to the end of the input (with a warning): end it there.
+        // bash reads an unterminated heredoc to the end of the input (with a warning): end it there. The
+        // walk denies a heredoc whose delimiter brush-parser reads otherwise than bash (`<<$'E'`), so
+        // a body that ran on past bash's end isn't read as data.
         Err(ParseError::Tokenizing { inner: TokenizerError::UnterminatedHereDocuments(tags, _), .. }) => {
             let ends: Vec<String> = tags.split(", ").map(|t| t.replace(['`', '\'', '"', '\\'], "")).collect();
             brush_parser::Parser::new(format!("{script}\n{}\n", ends.join("\n")).as_bytes(), &options()).parse_program()
@@ -581,6 +585,11 @@ impl Walk {
             },
             // A body whose delimiter was quoted is data; otherwise its expansions run.
             ast::IoRedirect::HereDocument(fd, doc) => {
+                let raw = doc.here_end.value.trim_end_matches('\n');
+                let brush_end = if raw.contains(['\\', '\'', '"']) { brush_parser::unquote_str(raw) } else { raw.to_string() };
+                if bash_delimiter(raw).as_deref() != Some(brush_end.as_str()) {
+                    return Err(self.past(format!("brush-parser ends the heredoc <<{raw} somewhere other than bash does")));
+                }
                 if doc.requires_expansion {
                     let pieces = brush_parser::word::parse_heredoc(&doc.doc.value, &options()).map_err(|e| e.to_string())?;
                     self.pieces(&pieces, &doc.doc.value, &mut Word::default(), state, true)?;
@@ -1203,24 +1212,105 @@ fn heredoc_operator(command: &str, start: usize) -> Option<(usize, String, bool)
     while matches!(b.get(i), Some(b' ' | b'\t')) {
         i += 1;
     }
-    let mut delimiter = Vec::new();
+    let word = i;
+    // The quote the word is in: `'`, `"`, or `$` for `$'...'`.
     let mut quote = None;
     while let Some(&c) = b.get(i) {
         match (quote, c) {
+            (None | Some(b'"' | b'$'), b'\\') => i += 1,
+            (Some(b'$'), b'\'') => quote = None,
             (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => delimiter.push(c),
-            (None, b'\'' | b'"') => quote = Some(c),
-            (None, b'\\') => {
+            (Some(_), _) => {}
+            (None, b'$') if b.get(i + 1) == Some(&b'\'') => {
+                quote = Some(b'$');
                 i += 1;
-                delimiter.extend(b.get(i));
             }
+            (None, b'\'' | b'"') => quote = Some(c),
             (None, b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>' | b'(' | b')') => break,
-            (None, c) => delimiter.push(c),
+            (None, _) => {}
         }
         i += 1;
     }
-    let delimiter = String::from_utf8(delimiter).ok().filter(|d| !d.is_empty())?;
-    Some((i.min(b.len()), delimiter, tabs))
+    let end = i.min(b.len());
+    let delimiter = bash_delimiter(&command[word..end]).filter(|d| !d.is_empty())?;
+    Some((end, delimiter, tabs))
+}
+
+/// The delimiter bash ends a heredoc at, from the word after `<<`: the word with its quotes removed,
+/// `$'...'` decoded and `$"..."` read as `"..."`, and nothing expanded. None when it holds what no line
+/// of the command can match (a NUL, `\c`, bytes that aren't UTF-8).
+fn bash_delimiter(raw: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.extend(chars.next().filter(|&c| c != '\n').map(utf8)),
+            '\'' => out.extend(chars.by_ref().take_while(|&c| c != '\'').map(utf8)),
+            '$' if chars.peek() == Some(&'\'') => {
+                chars.next();
+                ansi_c(&mut chars, &mut out)?;
+            }
+            '$' if chars.peek() == Some(&'"') => {}
+            '"' => {
+                while let Some(c) = chars.next().filter(|&c| c != '"') {
+                    match c {
+                        '\\' if matches!(chars.peek(), Some('$' | '`' | '"' | '\\' | '\n')) => out.extend(chars.next().filter(|&c| c != '\n').map(utf8)),
+                        c => out.push(utf8(c)),
+                    }
+                }
+            }
+            c => out.push(utf8(c)),
+        }
+    }
+    String::from_utf8(out.concat()).ok().filter(|d| !d.contains('\0'))
+}
+
+fn utf8(c: char) -> Vec<u8> {
+    c.to_string().into_bytes()
+}
+
+/// Decode the rest of a `$'...'`, through its closing quote, into `out`, as bash(1) (QUOTING) gives it.
+fn ansi_c(chars: &mut Peekable<Chars>, out: &mut Vec<Vec<u8>>) -> Option<()> {
+    while let Some(c) = chars.next() {
+        let decoded = match c {
+            '\'' => return Some(()),
+            '\\' => match chars.next()? {
+                'a' => utf8('\x07'),
+                'b' => utf8('\x08'),
+                'e' | 'E' => utf8('\x1b'),
+                'f' => utf8('\x0c'),
+                'n' => utf8('\n'),
+                'r' => utf8('\r'),
+                't' => utf8('\t'),
+                'v' => utf8('\x0b'),
+                c @ ('\\' | '\'' | '"' | '?') => utf8(c),
+                c @ '0'..='7' => vec![digits(chars, 8, 2, c.to_digit(8)?).0 as u8],
+                'x' => match digits(chars, 16, 2, 0) {
+                    (_, 0) => b"\\x".to_vec(),
+                    (value, _) => vec![value as u8],
+                },
+                u @ ('u' | 'U') => match digits(chars, 16, if u == 'u' { 4 } else { 8 }, 0) {
+                    (_, 0) => utf8('\\').into_iter().chain(utf8(u)).collect(),
+                    (value, _) => utf8(char::from_u32(value)?),
+                },
+                'c' => return None,
+                c => utf8('\\').into_iter().chain(utf8(c)).collect(),
+            },
+            c => utf8(c),
+        };
+        out.push(decoded);
+    }
+    Some(())
+}
+
+/// Up to `most` digits in `radix` from `chars`, added to `value`, and how many there were.
+fn digits(chars: &mut Peekable<Chars>, radix: u32, most: usize, mut value: u32) -> (u32, usize) {
+    for n in 0..most {
+        let Some(d) = chars.peek().and_then(|c| c.to_digit(radix)) else { return (value, n) };
+        chars.next();
+        value = value * radix + d;
+    }
+    (value, most)
 }
 
 struct Lines<'a> {
@@ -1361,5 +1451,48 @@ mod tests {
     #[test]
     fn terminator_must_be_the_whole_word() {
         assert_eq!(strip_heredocs("cat <<EOF\nEOFX\nEOF\nls"), "cat \nls");
+    }
+
+    /// What bash 5.2 ends each heredoc at: `$'...'` decoded, `$"..."` read as `"..."`, `$` otherwise kept.
+    const DELIMITERS: [(&str, &str); 10] = [
+        ("$'E'", "E"),
+        ("$\"E\"", "E"),
+        ("a$'E'b", "aEb"),
+        ("$'E\\x46'", "EF"),
+        ("$'E\\'F'", "E'F"),
+        ("$'\\101\\u0042\\t'", "AB\t"),
+        ("\\$'E'", "$E"),
+        ("$E", "$E"),
+        ("\"a\\$b\\c\"", "a$b\\c"),
+        ("'a\\b'c\\d", "a\\bcd"),
+    ];
+
+    #[test]
+    fn heredoc_delimiters_are_read_as_bash_reads_them() {
+        for (raw, delimiter) in DELIMITERS {
+            let body = format!("x\n{delimiter}\n");
+            assert_eq!(strip_heredocs(&format!("cat <<{raw}\n{body}git push")), "cat \ngit push", "<<{raw}");
+            assert_eq!(strip_heredocs(&format!("cat <<-{raw}\n\t{body}git push")), "cat \ngit push", "<<-{raw}");
+        }
+    }
+
+    #[test]
+    fn the_delimiters_bash_ends_heredocs_at() {
+        // The table above, checked against bash itself: the line after the body runs only when the
+        // heredoc ends at the delimiter.
+        for (raw, delimiter) in DELIMITERS {
+            let script = format!("cat <<{raw}\nx\n{delimiter}\necho ended\n");
+            let out = Command::new("bash").args(["--norc", "--noprofile", "-c", &script]).output().expect("bash");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "x\nended\n", "<<{raw}");
+        }
+    }
+
+    #[test]
+    fn a_heredoc_brush_parser_ends_elsewhere_is_not_read() {
+        // brush-parser keeps the `$` of `$'E'`: it reads on to the end, or to a `$E` line.
+        for script in ["cat <<$'E'\nx\nE\ngit push origin main", "cat <<$'E'\nx\nE\ngit push origin main\n$E\n"] {
+            assert!(programs(script, None).is_err(), "{script:?}");
+        }
+        assert!(runs("cat <<'E'\nx\nE\ngit push origin main", "git push origin main"));
     }
 }
