@@ -331,10 +331,10 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
     }
     let programs = match shell::programs(command, State::at(cwd.clone())) {
         Ok(programs) => programs,
-        Err(_) if shell::bash_accepts(command) => {
+        Err(unread) if unread.parser_failed && shell::bash_accepts(command) => {
             return text_reading::any_push(command, cwd, &pushes_to_protected).then(|| "pushing to main".into())
         }
-        Err(why) => return Some(format!("running a command it can't read as bash ({why})")),
+        Err(shell::Unread { why, .. }) => return Some(format!("running a command it can't read as bash ({why})")),
     };
     for program in programs {
         let words: Vec<String> = program.words.into_iter().map(|w| w.text).collect();

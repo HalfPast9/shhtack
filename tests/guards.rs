@@ -53,3 +53,11 @@ fn many_heredocs_answer_in_time() {
     assert_eq!(decision("no_merge", &"cat <<A\n".repeat(40_000)), "allow");
     assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
 }
+
+#[test]
+fn deeply_nested_eval_is_denied() {
+    // Each `eval` reads the rest again: 3,000 of them ran the reading past its time limit, and the
+    // fallback for input brush-parser can't read missed the `make` the way main does.
+    let evals = "eval ".repeat(3000);
+    assert_eq!(decision("heavy_commands", &format!("{evals}make")), "deny");
+}

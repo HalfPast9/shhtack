@@ -76,12 +76,23 @@ const STACK_PER_OPENER: usize = 16 << 10;
 const MAX_STACK: usize = 1 << 30;
 /// Directories to follow at most: each is a git call for no_merge.
 const MAX_CWDS: usize = 64;
+/// Scripts inside scripts (`eval`, `bash -c`) to follow at most. Each reads the rest of the command
+/// again, so thousands of `eval eval ...` would run the reading out of time.
+const MAX_NESTED_SCRIPTS: usize = 32;
 
-/// Every program bash would run for `script`, in order, starting in `start`. Err says why it couldn't be
-/// read.
-pub fn programs(script: &str, start: State) -> Result<Vec<Program>, String> {
+/// Why a command couldn't be read.
+pub struct Unread {
+    pub why: String,
+    /// Whether bash may read it after all: brush-parser rejected it or ran out of time or room. False
+    /// when it was read but nests scripts deeper than the walk follows.
+    pub parser_failed: bool,
+}
+
+/// Every program bash would run for `script`, in order, starting in `start`.
+pub fn programs(script: &str, start: State) -> Result<Vec<Program>, Unread> {
+    let unread = |why: &str| Unread { why: why.into(), parser_failed: true };
     if script.contains('\0') {
-        return Err("it has a NUL byte, which no shell can be handed".into());
+        return Err(unread("it has a NUL byte, which no shell can be handed"));
     }
     let openers = script.bytes().filter(|b| b"({[`!".contains(b)).count()
         + script.matches("&&").count()
@@ -92,7 +103,7 @@ pub fn programs(script: &str, start: State) -> Result<Vec<Program>, String> {
             .count();
     let stack = (8 << 20) + openers.saturating_mul(STACK_PER_OPENER);
     if stack > MAX_STACK {
-        return Err("it's too large to check".into());
+        return Err(unread("it's too large to check"));
     }
     let (send, receive) = mpsc::channel();
     let script = script.to_string();
@@ -100,10 +111,12 @@ pub fn programs(script: &str, start: State) -> Result<Vec<Program>, String> {
         .stack_size(stack)
         .spawn(move || {
             let mut walk = Walk::default();
-            let _ = send.send(walk.script(&script, start).map(|_| walk.out));
+            let read = walk.script(&script, start);
+            let parser_failed = !walk.too_deep;
+            let _ = send.send(read.map(|_| walk.out).map_err(|why| Unread { why, parser_failed }));
         })
-        .map_err(|e| format!("it couldn't start reading it ({e})"))?;
-    receive.recv_timeout(READ_TIME).unwrap_or_else(|_| Err("it took too long to read".into()))
+        .map_err(|e| unread(&format!("it couldn't start reading it ({e})")))?;
+    receive.recv_timeout(READ_TIME).unwrap_or_else(|_| Err(unread("it took too long to read")))
 }
 
 /// Whether bash itself reads `script` as commands: `bash -n` parses it without running anything.
@@ -155,6 +168,8 @@ struct Walk {
     piped: Option<String>,
     /// What the simple command just walked prints, when that's known.
     printed: Option<String>,
+    nested: usize,
+    too_deep: bool,
 }
 
 impl Walk {
@@ -444,9 +459,15 @@ impl Walk {
             Runs::Script(text) => (text, false),
             Runs::Eval(text) => (text, true),
         };
+        if self.nested == MAX_NESTED_SCRIPTS {
+            self.too_deep = true;
+            return Err(format!("it runs scripts inside scripts more than {MAX_NESTED_SCRIPTS} deep"));
+        }
+        self.nested += 1;
         let outer = std::mem::replace(&mut self.runners, runners);
         let walked = self.script(&text, state.clone());
         self.runners = outer;
+        self.nested -= 1;
         let after = walked?;
         Ok(same_shell.then_some(after))
     }

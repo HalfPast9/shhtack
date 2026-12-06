@@ -39,7 +39,7 @@ fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("valid regex"))
 }
 
-fn unwrapped_heavy(script: &str) -> Result<Option<String>, String> {
+fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
     static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
     static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
     static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
@@ -87,8 +87,8 @@ pub fn run(event: &Value) -> Option<Value> {
     let command = out::bash_command(event);
     let found = match unwrapped_heavy(command) {
         Ok(found) => found?,
-        Err(_) if shell::bash_accepts(command) => text_reading::unwrapped_heavy(command)?,
-        Err(why) => {
+        Err(unread) if unread.parser_failed && shell::bash_accepts(command) => text_reading::unwrapped_heavy(command)?,
+        Err(shell::Unread { why, .. }) => {
             return Some(out::deny(&format!(
                 "shhtack: heavy_commands couldn't read this command as bash ({why}), and guards fail closed. \
                  Fix the quoting or split it into simpler commands; heavy work still goes through {run}."
