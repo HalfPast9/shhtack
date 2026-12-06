@@ -96,7 +96,8 @@ const RUNNERS: &[Runner] = &[
         permute: false,
         operands: 0,
         script: &[],
-        nothing: &[],
+        // -k with a command runs it: sudo-rs's man page.
+        nothing: &["-l", "--list", "-e", "--edit", "-v", "--validate", "-K", "--remove-timestamp"],
         then: Then::Command,
     },
     Runner {
