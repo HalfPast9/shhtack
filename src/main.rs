@@ -4,6 +4,7 @@
 mod hooks;
 mod out;
 mod shell;
+mod text_reading;
 
 use std::io::{Read, Write};
 use std::panic;

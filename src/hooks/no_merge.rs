@@ -20,7 +20,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::shell::{self, expanduser, join, shlex_split, State};
-use crate::out;
+use crate::{out, text_reading};
 
 const PROTECTED: [&str; 2] = ["main", "master"];
 
@@ -337,8 +337,11 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
             return Some(what.to_string());
         }
     }
-    let commands = match shell::commands(command, State::at(cwd)) {
+    let commands = match shell::commands(command, State::at(cwd.clone())) {
         Ok(commands) => commands,
+        Err(_) if shell::bash_accepts(command) => {
+            return text_reading::any_push(command, cwd, &pushes_to_protected).then(|| "pushing to main".into())
+        }
         Err(why) => return Some(format!("running a command it can't read as bash ({why})")),
     };
     for simple in commands {
@@ -602,6 +605,18 @@ mod tests {
             let event = json!({"tool_input": {"command": command}, "cwd": sub.to_str().unwrap()});
             assert_eq!(decision_of(&event).as_deref(), DENY, "{command}");
         }
+    }
+
+    #[test]
+    fn reads_what_brush_parser_cannot_the_way_main_did() {
+        // bash -n accepts each of these; brush-parser 0.5 rejects them.
+        let fx = Fixture::new();
+        check(&fx, "[[ $l =~ ^(#|$) ]] && git push", "feat/x", None, None);
+        check(&fx, "git commit -F - <<EOF\nfix: handle `foo\nEOF\ngit push -u origin HEAD", "feat/x", None, None);
+        check(&fx, "v=$(case $1 in a) echo 1;; esac); git push", "feat/x", None, None);
+        check(&fx, "[[ $l =~ ^(#|$) ]] && git push origin main", "feat/x", None, DENY);
+        check(&fx, "select x in a; do git push origin main; done", "feat/x", None, DENY);
+        check(&fx, "[[ $l =~ ^(#|$) ]] && git push", "main", None, DENY);
     }
 
     #[test]
