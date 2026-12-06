@@ -135,8 +135,9 @@ case "$name" in
   no_attribution|no_merge|heavy_commands)
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"shhtack: %s"}}\n' "$why"
     ;;
-  session_start)
-    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"shhtack: shhri-mode did not load: %s"}}\n' "$why"
+  session_start|subagent_start)
+    [ "$name" = session_start ] && event=SessionStart || event=SubagentStart
+    printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"shhtack: shhri-mode did not load: %s"}}\n' "$event" "$why"
     ;;
 esac
 exit 0
