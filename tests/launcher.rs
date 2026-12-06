@@ -68,9 +68,9 @@ fn run(hook: &str, target: &Path, path: &str, command: &str) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-fn denial(hook: &str, out: &str) -> String {
-    let out: serde_json::Value = serde_json::from_str(out).unwrap_or_else(|_| panic!("{hook} printed {out:?}"));
-    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny", "{hook}");
+fn denial(label: &str, out: &str) -> String {
+    let out: serde_json::Value = serde_json::from_str(out).unwrap_or_else(|_| panic!("{label} printed {out:?}"));
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny", "{label}");
     out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string()
 }
 
@@ -88,12 +88,18 @@ fn guards_fail_closed_without_a_binary() {
 #[test]
 fn guards_fail_closed_on_a_broken_binary() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let mut truncated = fs::read(std::env::current_exe().unwrap()).unwrap();
-    truncated.truncate(65536);
-    let broken: [(&str, Vec<u8>); 2] = [("empty", vec![]), ("truncated", truncated)];
-    for (how, bytes) in broken {
+    let broken: [(&str, fn(&Path)); 5] = [
+        ("empty", |bin| executable(bin, "")),
+        ("truncated", |bin| executable(bin, &fs::read(std::env::current_exe().unwrap()).unwrap()[..65536])),
+        ("a newline", |bin| executable(bin, "\n")),
+        ("a silent script", |bin| executable(bin, "#!/bin/sh\nexit 0\n")),
+        ("a link to /bin/true", |bin| std::os::unix::fs::symlink("/bin/true", bin).unwrap()),
+    ];
+    for (how, make) in broken {
         let scratch = Unbuildable::new(how);
-        executable(&scratch.target().join("release/shhtack-hooks"), bytes);
+        let bin = scratch.target().join("release/shhtack-hooks");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        make(&bin);
         for guard in ["no_attribution", "no_merge", "heavy_commands"] {
             let reason = denial(guard, &scratch.run(guard));
             assert!(reason.contains("cargo clean -p shhtack-hooks"), "{how} {guard}: {reason}");
@@ -111,15 +117,26 @@ fn a_broken_binary_is_rebuilt() {
     let cargo_dir = Path::new(env!("CARGO")).parent().unwrap();
     let path = format!("{}:/usr/bin:/bin", cargo_dir.display());
     let attributed = "git commit -m 'fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>'";
-    let breaks: [(&str, fn(&Path)); 3] = [
+    let breaks: [(&str, fn(&Path)); 6] = [
         ("emptied in place", |bin| fs::write(bin, "").unwrap()),
         ("truncated in place", |bin| fs::OpenOptions::new().write(true).open(bin).unwrap().set_len(65536).unwrap()),
         ("zeroed in place", |bin| fs::write(bin, vec![0; fs::metadata(bin).unwrap().len() as usize]).unwrap()),
+        ("overwritten with a newline", |bin| fs::write(bin, "\n").unwrap()),
+        ("overwritten with a silent script", |bin| fs::write(bin, "#!/bin/sh\nexit 0\n").unwrap()),
+        ("replaced by a link to /bin/true", |bin| {
+            fs::remove_file(bin).unwrap();
+            std::os::unix::fs::symlink("/bin/true", bin).unwrap();
+        }),
     ];
+    // A failed run can leave the link to /bin/true behind: never write through it.
+    if bin.is_symlink() {
+        fs::remove_file(&bin).unwrap();
+    }
     assert_eq!(run("no_attribution", &target, &path, "ls"), "", "a fresh build allows ls");
     for (how, break_it) in breaks {
+        assert!(!bin.is_symlink(), "before {how}: the binary is a link");
         break_it(&bin);
-        let reason = denial("no_attribution", &run("no_attribution", &target, &path, attributed));
+        let reason = denial(how, &run("no_attribution", &target, &path, attributed));
         assert!(reason.contains("AI attribution line"), "{how}: {reason}");
         assert_eq!(run("no_attribution", &target, &path, "ls"), "", "{how}");
     }
