@@ -207,12 +207,12 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
 /// The lines a `/loop` (or its alias `/proactive`) typed with these arguments may fire, by Claude Code 2.1.337's
 /// loop skill. It trims the input. A self-paced loop re-arms with `/loop <input>`. A fixed loop fires its prompt:
 /// the rest after a leading `^\d+[smhd]$` token, or the input before a trailing `every <N><unit>` or
-/// `every <unit-word>` clause.
+/// `every <unit-word>` clause and any `,` or `;` ahead of it.
 fn loop_firings(args: &str) -> Vec<String> {
     static TRAILING_EVERY: OnceLock<Regex> = OnceLock::new();
     let every = TRAILING_EVERY.get_or_init(|| {
         let words = "secs?|seconds?|mins?|minutes?|hrs?|hours?|days?";
-        Regex::new(&format!(r"(?i)\s+every\s+(?:\d+\s*(?:[smhd]|{words})|{words})\s*[[:punct:]]*\s*\z")).expect("valid regex")
+        Regex::new(&format!(r"(?i)(?:\s*[,;])?\s+every\s+(?:\d+\s*(?:[smhd]|{words})|{words})\s*[[:punct:]]*\s*\z")).expect("valid regex")
     });
     let args = args.trim();
     let is_interval = |token: &str| {
