@@ -67,11 +67,16 @@ refresh() {
   return 1
 }
 
-if { command exec 9>> "$root/.build.lock"; } 2> /dev/null; then
+locked() {
   flock 9
-  if { checked && built; } || refresh > "$root/build.log" 2>&1; then
-    exec "$bin" "$name" 9>&-
-  fi
+  checked && built && return 0
+  # A read-only plugin root can't build, so a binary that answers runs, as when there's no lock.
+  { command exec 8> "$root/build.log"; } 2> /dev/null || { check 2> /dev/null; return; }
+  refresh >&8 2>&1
+}
+
+if { command exec 9>> "$root/.build.lock"; } 2> /dev/null; then
+  locked && exec "$bin" "$name" 8>&- 9>&-
 elif check 2> /dev/null; then
   exec "$bin" "$name"
 fi
