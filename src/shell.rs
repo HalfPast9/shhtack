@@ -1105,7 +1105,7 @@ fn set_unknowably(words: &[Word]) -> Unknowable<'_> {
     }
 }
 
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
         text.to_string()
     } else {
