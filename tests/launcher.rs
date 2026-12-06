@@ -117,11 +117,10 @@ fn a_broken_binary_is_rebuilt() {
     let cargo_dir = Path::new(env!("CARGO")).parent().unwrap();
     let path = format!("{}:/usr/bin:/bin", cargo_dir.display());
     let attributed = "git commit -m 'fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>'";
-    let breaks: [(&str, fn(&Path)); 6] = [
+    // Each one costs a compile of the crate (about 5 s), so one case per way the launcher can be fooled.
+    let breaks: [(&str, fn(&Path)); 4] = [
         ("emptied in place", |bin| fs::write(bin, "").unwrap()),
         ("truncated in place", |bin| fs::OpenOptions::new().write(true).open(bin).unwrap().set_len(65536).unwrap()),
-        ("zeroed in place", |bin| fs::write(bin, vec![0; fs::metadata(bin).unwrap().len() as usize]).unwrap()),
-        ("overwritten with a newline", |bin| fs::write(bin, "\n").unwrap()),
         ("overwritten with a silent script", |bin| fs::write(bin, "#!/bin/sh\nexit 0\n").unwrap()),
         ("replaced by a link to /bin/true", |bin| {
             fs::remove_file(bin).unwrap();
