@@ -96,7 +96,9 @@ fn a_guard_short_of_memory_denies_or_never_starts() {
         let _ = child.stdin.take().unwrap().write_all(event.as_bytes());
         let out = child.wait_with_output().unwrap();
         let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let ran_main = stderr.contains("panicked") || stderr.contains("memory allocation");
+        // Rust's runtime can't map the main thread's signal stack: it aborts before main, as the loader does.
+        let before_main = stderr.contains("initialization or cleanup bug");
+        let ran_main = !before_main && (stderr.contains("panicked") || stderr.contains("memory allocation"));
         let denied = out.status.success() && stdout.contains("\"deny\"");
         assert!(denied || (!out.status.success() && !ran_main), "{mib} MiB: {} {stdout:?} {stderr}", out.status);
     }
