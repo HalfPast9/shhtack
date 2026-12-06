@@ -16,7 +16,7 @@
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -25,7 +25,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::shell::{self, expanduser, join};
-use crate::{out, runners, text_reading};
+use crate::{http_clients, out, runners, text_reading};
 
 const PROTECTED: [&str; 2] = ["main", "master"];
 
@@ -98,14 +98,7 @@ fn merge_target() -> &'static Regex {
 fn rules() -> &'static [(Regex, &'static str)] {
     static R: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     R.get_or_init(|| {
-        vec![
-            (Regex::new(&format!(r"\bgh{S}+pr{S}+review\b.*(?:--approve|{S}-a\b)")).expect("valid regex"), "approving a PR"),
-            (
-                Regex::new(&format!(r"\bgh{S}+api\b.*(?:/merge\b|/dismissals\b|enablePullRequestAutoMerge|mergePullRequest)"))
-                    .expect("valid regex"),
-                "merging or dismissing a review through the API",
-            ),
-        ]
+        vec![(Regex::new(&format!(r"\bgh{S}+pr{S}+review\b.*(?:--approve|{S}-a\b)")).expect("valid regex"), "approving a PR")]
     })
 }
 
@@ -677,13 +670,16 @@ fn merge_problem(args: &str, transcript_path: Option<&Value>) -> Option<String> 
     None
 }
 
-/// Each names a GitHub API call that merges, approves or updates main (sources in the test `denies_merging_approving_and_updating_main_through_any_api_client`).
+/// Each names a GitHub API call that merges, approves or updates main (sources in the test
+/// `denies_merging_approving_and_updating_main_through_any_api_client`). The first two are skipped for a
+/// request read as a GET: GET .../pulls/{n}/merge asks whether a PR was merged. The second is main's.
 fn api_rules() -> &'static [(Regex, &'static str)] {
     static R: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     R.get_or_init(|| {
         let rule = |pattern: &str, what| (Regex::new(pattern).expect("valid regex"), what);
         vec![
-            rule(r"/pulls/[^/\s]+/merge\b|\brepos/[^/\s]+/[^/\s]+/merges\b", "merging through the API"),
+            rule(r"/pulls/[^/\s]+/merge\b|\brepos/[^/\s]+/[^/\s]+/merges\b|/dismissals\b", "merging through the API"),
+            rule(&format!(r"\bgh{S}+api\b.*(?:/merge\b|/dismissals\b)"), "merging or dismissing a review through the API"),
             rule(r"\b(?:mergepullrequest|enablepullrequestautomerge|enqueuepullrequest|mergebranch|dismisspullrequestreview)\b", "merging or dismissing a review through the API"),
             rule(r"/reviews\b.*\bapprove\b|\bapprove\b.*/reviews\b|\b(?:add|submit)pullrequestreview\b.*\bapprove\b", "approving a PR through the API"),
             rule(r"\b(?:updaterefs?|deleteref|createcommitonbranch)\b", "updating a branch through the API"),
@@ -691,81 +687,106 @@ fn api_rules() -> &'static [(Regex, &'static str)] {
     })
 }
 
-/// `gh api` POSTs when given a field, `--input` or a body.
-fn api_write() -> &'static Regex {
+/// A text that may call the GitHub API: a client's name, or an `http(s)` word for httpie and the like.
+fn api_client() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, || {
-        format!(r"(?:-x{S}*|--method[={S}]+|--request[={S}]+)(?:put|post|patch|delete)\b|(?:^|{S})(?:-f|--field|--raw-field|--input|-d|--data[\w-]*|--json|--form)(?:{S}|=|$)")
-    })
+    re(&R, || format!(r"\b(?:gh{S}+api|curl|wget|xh)\b|\bhttps?{S}"))
 }
 
-fn api_problem(text: &str) -> Option<&'static str> {
-    static CLIENT: OnceLock<Regex> = OnceLock::new();
-    static NOT_A_GET: OnceLock<Regex> = OnceLock::new();
+/// What a request in `text` (folded) may do to the repository. `request` is what [`http_clients`] read
+/// of it; without one, the request counts as a write whose body the guard can't see.
+fn api_problem(text: &str, request: Option<&http_clients::Request>) -> Option<&'static str> {
     static MAIN_REF: OnceLock<Regex> = OnceLock::new();
-    static FILE_BODY: OnceLock<Regex> = OnceLock::new();
     static BRANCH: OnceLock<Regex> = OnceLock::new();
-    if !re(&CLIENT, || format!(r"\b(?:gh{S}+api|curl|wget|xh)\b|\bhttps?{S}")).is_match(text) {
+    if request.is_none() && !api_client().is_match(text) {
         return None;
     }
-    let writes = api_write().is_match(text);
-    // curl and wget with no method, body or upload GET, and GET .../pulls/{n}/merge asks whether a PR
-    // was merged: skip the first rule, the merge rule.
-    let get = !writes && !re(&NOT_A_GET, || format!(r"\b(?:gh{S}+api|xh)\b|\bhttps?{S}|(?:^|{S})(?:-t|--upload-file)(?:{S}|=|$)")).is_match(text);
-    if let Some((_, what)) = api_rules().iter().skip(usize::from(get)).find(|(pattern, _)| pattern.is_match(text)) {
+    let reads = request.is_some_and(|r| r.reads);
+    let unseen = |field: &str| request.is_none_or(|r| r.unseen_body || r.unseen_fields.iter().any(|f| f.eq_ignore_ascii_case(field)));
+    if let Some((_, what)) = api_rules().iter().skip(if reads { 2 } else { 0 }).find(|(pattern, _)| pattern.is_match(text)) {
         return Some(what);
     }
+    if reads {
+        return None;
+    }
     let main_ref = re(&MAIN_REF, || r"\bheads(?:/|%2f)(?:main|master)\b".into()).is_match(text);
-    if writes && (text.contains("/git/refs") || text.contains("createref")) && main_ref {
+    if (text.contains("/git/refs") || text.contains("createref")) && (main_ref || (text.contains("/git/refs") && unseen("ref"))) {
         return Some("updating main through the API");
     }
-    // A review whose body comes from a file may approve.
-    let file_body = re(&FILE_BODY, || format!(r#"(?:^|{S})(?:--input(?:{S}+|=)\S|(?:-d|--data[\w-]*|--json)(?:{S}*|=)['"]?@)"#));
-    if writes && text.contains("/reviews") && !text.contains("event") && file_body.is_match(text) {
+    // A review whose event the guard can't see may approve; GraphQL whose query it can't see may merge.
+    if text.contains("/reviews") && unseen("event") {
         return Some("approving a PR through the API");
+    }
+    if text.contains("graphql") && unseen("query") {
+        return Some("merging through the API");
     }
     // The contents API commits to the default branch unless the request names another.
     let branch = re(&BRANCH, || r#"\bbranch["']?[=:\s"']+(?:refs/heads/)?([^\s"',}]+)"#.into());
-    let elsewhere = branch.captures(text).is_some_and(|c| !PROTECTED.contains(&&c[1]) && !runners::unresolved(&c[1]));
-    (writes && text.contains("/contents/") && !elsewhere).then_some("committing to main through the API")
+    let elsewhere = branch.captures(text).is_some_and(|c| !PROTECTED.contains(&&c[1]) && !runners::unresolved(&c[1]) && !c[1].contains('{')) && !unseen("branch");
+    (text.contains("/contents/") && !elsewhere).then_some("committing to main through the API")
 }
 
-fn merge_rules(text: &str, transcript_path: Option<&Value>) -> Option<String> {
+/// How the API rules read a text: as a request [`http_clients`] read, as text naming one, or not at all
+/// (the text's every client was read as a program of its own).
+enum Api<'a> {
+    Request(&'a http_clients::Request),
+    Text,
+    Skip,
+}
+
+fn merge_rules(text: &str, transcript_path: Option<&Value>, api: Api) -> Option<String> {
     for found in pr_merge().captures_iter(text) {
         if let Some(problem) = merge_problem(&found["args"], transcript_path) {
             return Some(problem);
         }
     }
-    rules()
-        .iter()
-        .find(|(pattern, _)| pattern.is_match(text))
-        .map(|(_, what)| *what)
-        .or_else(|| api_problem(&fold(text)))
-        .map(str::to_string)
+    let api = match api {
+        Api::Request(request) => api_problem(&fold(text), Some(request)),
+        Api::Text => api_problem(&fold(text), None),
+        Api::Skip => None,
+    };
+    rules().iter().find(|(pattern, _)| pattern.is_match(text)).map(|(_, what)| *what).or(api).map(str::to_string)
 }
 
 fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>) -> Option<String> {
-    // The command's text, as main read it, and then each program bash runs: the text's heredoc bodies
-    // are cut by pattern, so a `<<` in quotes or an odd delimiter can hide a line bash runs.
     if shell::too_costly_to_strip(command) {
         return Some("running a command with too many heredocs to check".into());
     }
-    if let Some(problem) = merge_rules(&shell::strip_heredocs(command), transcript_path) {
-        return Some(problem);
-    }
+    // The command's text, as main read it (heredoc bodies cut by main's stripper), and then each program
+    // bash runs: the text catches what the walk can't name, a program in a string nothing runs as code.
+    let text = shell::strip_heredocs(command);
     let programs = match shell::programs(command, cwd.clone()) {
         Ok(programs) => programs,
-        Err(unread) if unread.parser_failed && shell::bash_accepts(command) => {
-            let changes = changes(command, &[]);
-            return text_reading::any_push(command, cwd, &|words, cwd| pushes_to_protected(words, cwd, &[], &changes)).then(|| "pushing to main".into())
+        Err(unread) => {
+            if let Some(problem) = merge_rules(&text, transcript_path, Api::Text) {
+                return Some(problem);
+            }
+            if unread.parser_failed && shell::bash_accepts(command) {
+                let changes = changes(command, &[]);
+                return text_reading::any_push(command, cwd, &|words, cwd| pushes_to_protected(words, cwd, &[], &changes)).then(|| "pushing to main".into());
+            }
+            return Some(format!("running a command it can't read as bash ({})", unread.why));
         }
-        Err(shell::Unread { why, .. }) => return Some(format!("running a command it can't read as bash ({why})")),
     };
+    let mut clients = BTreeSet::new();
     for program in &programs {
         let line: Vec<&str> = program.words.iter().map(shell::Word::expanded).collect();
-        if let Some(problem) = merge_rules(&line.join(" "), transcript_path) {
+        let line = line.join(" ");
+        let words: Vec<String> = program.words.iter().map(|w| w.expanded().to_string()).collect();
+        let request = http_clients::request(&words);
+        let api = request.as_ref().map_or(Api::Text, Api::Request);
+        if let Some(problem) = merge_rules(&line, transcript_path, api) {
             return Some(problem);
         }
+        if request.is_some() {
+            clients.insert(line);
+        }
+    }
+    // A client the text names more often than the walk read clients may be one bash runs from a place the
+    // walk can't follow: then the text's requests count as writes.
+    let api = if api_client().find_iter(&fold(&text)).count() <= clients.len() { Api::Skip } else { Api::Text };
+    if let Some(problem) = merge_rules(&text, transcript_path, api) {
+        return Some(problem);
     }
     any_push(command, programs).then(|| "pushing to main".into())
 }

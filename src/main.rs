@@ -2,6 +2,7 @@
 //! prints the hook's JSON output (or nothing). Run through `bin/shhtack-hook`, which builds it on first use.
 
 mod hooks;
+mod http_clients;
 mod out;
 mod runners;
 mod shell;
