@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# doctor: is this machine, and this run if SHHTACK_VERIFY_RUN is set, worth driving? Read-only. Exit 1 on any FAIL.
 . "$(dirname -- "$0")/_lib.sh"
 
 fails=0

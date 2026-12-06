@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
-# live [--full] [--cwd main|feature|DIR] [--model M] <case-file>   the real surface: Claude Code with the candidate
-#   Runs `claude -p` (haiku by default) with only the candidate plugin (--plugin-dir, --setting-sources project,
-#   so Shri's installed plugins and settings stay out) in a scratch repo, with prep's fake tools first on PATH,
-#   and asks it to run the case's Bash command once. By default the plugin is the candidate with only its
-#   PreToolUse guards in hooks.json: with session_start, shhri-mode makes the model refuse a push to main before
-#   the guard sees it. --full loads the whole candidate plugin. Prints the command the model ran, whether a hook
-#   blocked it, the tool result, and the fake-tool calls it made. Costs one short model call.
-#   A command the guards allow really runs here: the fakes cover pushes, merges, builds, su/sudo/ssh, but not
-#   rm/mv/cp, and the network is reachable. Run only case files you have read.
+# live [--full] [--cwd main|feature|DIR] [--model M] <case-file>   run the case's command once through `claude -p`
+#   Claude Code loads only the candidate plugin (PreToolUse hooks only unless --full; --model defaults to haiku),
+#   runs in the run's scratch repo with prep's fakes first on PATH, and prints the command the model ran, whether
+#   a hook blocked it, the tool result and the fake-tool calls.
+#   NOT a sandbox: tools without a fake (rm, mv, cp, ...) are real and the network is reachable.
 . "$(dirname -- "$0")/_lib.sh"
 load_run
 

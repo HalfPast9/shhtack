@@ -11,7 +11,7 @@
 #   --side cand|base|both    default both
 #   --corpus FILE            a .jsonl of {"want": "allow"|"deny", "cmd": ...} lines (e.g. tests/cases/*.jsonl):
 #                            runs the candidate only and prints each case whose decision differs from want
-# Output: one line per case and side, "<case> <side> <DECISION> rc=<n> <secs>s <maxrss>kB <reason>", with
+# Output: one line per case and side, "<case> <side> <DECISION> <secs>s <maxrss>kB rc=<n> <reason>", with
 # "<< differs" after a candidate line whose decision class differs from the baseline's. Every event, output and
 # stderr is kept under $SHHTACK_VERIFY_RUN/evidence/hook/.
 . "$(dirname -- "$0")/_lib.sh"

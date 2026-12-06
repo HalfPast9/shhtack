@@ -3,8 +3,7 @@
 #   Always: `bash -n` (parse only, runs nothing).
 #   --run: runs the command with bash, with prep's fake tools first on PATH, HOME set to a scratch dir and
 #   cwd in a scratch repo, then prints the fake-tool calls it made (pushes, merges, builds, su/sudo/ssh).
-#   NOT a sandbox: tools without a fake (rm, mv, cp, python3, ...) are real and the network is reachable
-#   (unprivileged namespaces are refused here). Run only case files you have read.
+#   NOT a sandbox: tools without a fake (rm, mv, cp, python3, ...) are real and the network is reachable.
 . "$(dirname -- "$0")/_lib.sh"
 load_run
 

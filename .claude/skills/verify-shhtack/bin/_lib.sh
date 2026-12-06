@@ -1,11 +1,9 @@
-# Sourced by the verify-shhtack helpers. Not run on its own.
 set -eu
 
 die() { printf 'verify-shhtack: %s\n' "$*" >&2; exit 1; }
 
 STATE_ROOT=${XDG_STATE_HOME:-$HOME/.local/state}/shhtack/verify
 
-# The plugin Claude Code runs: the "shhtack" directory marketplace, else the checkout holding this skill.
 baseline_root() {
   if [ -n "${SHHTACK_VERIFY_BASELINE:-}" ]; then
     printf '%s\n' "$SHHTACK_VERIFY_BASELINE"

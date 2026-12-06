@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# cleanup: remove what prep made for this run (worktree, scratch repos, fakes, data dirs). Keeps the evidence.
 . "$(dirname -- "$0")/_lib.sh"
 load_run
 

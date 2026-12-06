@@ -39,7 +39,6 @@ else
     || die "build failed: $RUN/evidence/build.log"
 fi
 
-# git stays real except push, so the scratch repos' branch state is real.
 FAKES=$SCRATCH/fakes
 REAL_GIT=$(command -v git)
 mkdir -p "$FAKES"

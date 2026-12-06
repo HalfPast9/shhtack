@@ -31,7 +31,7 @@ Ready means `bin/doctor` prints no FAIL. The baseline is the plugin Claude Code 
 
 Put each case's exact text in its own file: the Bash command for a guard, the prompt for `prompt_nudges`. Write case files with the file tool, not `echo` or `printf`: the live guards read your own Bash command's text, so a command that mentions a merge or a push is denied before it writes the file.
 
-- **Hook level, candidate against baseline:** `bin/hook <hook> [--cwd main|feature|DIR] [--said TEXT] [--fresh] <case>...`. One line per case and side: decision (ALLOW, DENY, ASK, CONTEXT, SILENT, NONJSON), exit code, seconds, peak memory and reason. `<< differs` marks a candidate whose decision differs from the baseline's. Each side runs under `prlimit --as=2G` and `timeout 60`.
+- **Hook level, candidate against baseline:** `bin/hook <hook> [--cwd main|feature|DIR] [--said TEXT] [--fresh] <case>...`. One line per case and side: decision (ALLOW, DENY, ASK, CONTEXT, SILENT, NONJSON), seconds, peak memory, exit code and reason. `<< differs` marks a candidate whose decision differs from the baseline's. Each side runs under `prlimit --as=2G` and `timeout 60`.
   - `--said` writes a transcript whose last user message is TEXT, for `no_merge`'s merge rules.
   - `--fresh` gives `prompt_nudges` an empty data dir per case. Without it, the cases in one call share a data dir per side, like prompts in one chat.
   - `--event` sends the case files as whole event JSON.
