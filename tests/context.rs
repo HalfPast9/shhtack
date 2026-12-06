@@ -565,6 +565,50 @@ fn a_transcript_that_is_not_a_file_is_not_read() {
     assert!(out.contains("/pstack:ketchup"), "falls back to the gap alone: {out}");
 }
 
+fn git(args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "init.defaultBranch=main", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// The same correction class in `main`, then in `linked`: the second nudges /pstack:correct only if
+/// both count as one repo.
+fn shares_corrections(t: &Nudges, main: &Path, linked: &Path) -> bool {
+    let at = |text: &str, session: &str, now: i64, cwd: &Path| {
+        let event = json!({"session_id": session, "prompt": text, "cwd": cwd.to_str().unwrap(), "now": now});
+        run_hook("prompt_nudges", &event, &[("CLAUDE_PLUGIN_DATA", &t.tmp.0)]).map_or(String::new(), |out| context(&out).to_string())
+    };
+    at("look", "a", 1_000_000, main);
+    at("dont touch that", "a", 1_000_100, main);
+    at("look", "b", 1_000_200, linked);
+    at("dont edit that", "b", 1_000_300, linked).contains("/pstack:correct")
+}
+
+#[test]
+fn a_separate_git_dir_shares_corrections_with_its_worktree() {
+    let t = Nudges::new();
+    let (repo, gitdir, linked) = (t.tmp.0.join("sep"), t.tmp.0.join("sep.git"), t.tmp.0.join("sep-wt"));
+    git(&["init", "-q", &format!("--separate-git-dir={}", gitdir.display()), repo.to_str().unwrap()]);
+    git(&["-C", repo.to_str().unwrap(), "commit", "-q", "--allow-empty", "-m", "init"]);
+    git(&["-C", repo.to_str().unwrap(), "worktree", "add", "-q", linked.to_str().unwrap()]);
+    assert!(shares_corrections(&t, &repo, &linked));
+}
+
+#[test]
+fn a_submodule_shares_corrections_with_its_worktree() {
+    let t = Nudges::new();
+    let (sub, sup, linked) = (t.tmp.0.join("sub"), t.tmp.0.join("super"), t.tmp.0.join("sub-wt"));
+    git(&["init", "-q", sub.to_str().unwrap()]);
+    git(&["-C", sub.to_str().unwrap(), "commit", "-q", "--allow-empty", "-m", "init"]);
+    git(&["init", "-q", sup.to_str().unwrap()]);
+    git(&["-C", sup.to_str().unwrap(), "submodule", "add", "-q", sub.to_str().unwrap(), "sub"]);
+    git(&["-C", sup.join("sub").to_str().unwrap(), "worktree", "add", "-q", linked.to_str().unwrap()]);
+    assert!(shares_corrections(&t, &sup.join("sub"), &linked));
+}
+
 // --- PostToolUse (WebSearch) --------------------------------------------------------------------
 
 #[test]
