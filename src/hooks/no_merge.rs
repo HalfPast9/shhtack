@@ -372,6 +372,8 @@ fn pushes_to_protected(words: &[String], cwd: &Option<String>, git_env: &[(Strin
 
 /// Calls `visit` with each git subcommand `words` runs (aliases expanded), the repository it reads and
 /// the `-c` settings in front of it. True when `visit` is, or when the walk can't know the subcommand.
+/// A program named by an expansion the walk couldn't resolve may be git, or may run the git after it
+/// (`"$c" git push`, where `c=env`).
 fn git_run(
     words: &[String],
     cwd: &Option<String>,
@@ -380,9 +382,19 @@ fn git_run(
     depth: usize,
     visit: &mut dyn FnMut(&Repo, &[String], &[String]) -> bool,
 ) -> bool {
-    let Some(git) = words.iter().enumerate().position(|(i, w)| w == "git" || (i == 0 && runners::unresolved(w))) else {
-        return false;
-    };
+    let starts: Vec<usize> = (0..words.len()).filter(|&i| words[i] == "git" || (i == 0 && runners::unresolved(&words[0]))).collect();
+    starts.into_iter().any(|git| git_at(words, git, cwd, git_env, changes, depth, visit))
+}
+
+fn git_at(
+    words: &[String],
+    git: usize,
+    cwd: &Option<String>,
+    git_env: &[(String, String)],
+    changes: &Changes,
+    depth: usize,
+    visit: &mut dyn FnMut(&Repo, &[String], &[String]) -> bool,
+) -> bool {
     let git_dir = git_env.iter().rev().find(|(name, _)| name == "GIT_DIR").map(|(_, dir)| dir.clone());
     let mut repo = Repo { cwd: cwd.clone(), git_dir };
     let mut settings: Vec<String> = Vec::new();
@@ -719,11 +731,18 @@ fn any_push(command: &str, programs: Vec<shell::Program>) -> bool {
     let changes = changes(command, &programs);
     programs.iter().any(|(words, cwds, git_env)| {
         let scripts = || words[1..].iter().filter(|w| w.trim().contains(char::is_whitespace));
-        cwds.iter().any(|cwd| {
-            pushes_to_protected(words, cwd, git_env, &changes)
-                || (runners::unresolved(&words[0]) && scripts().any(|script| shell::programs(script, cwd.clone()).is_ok_and(|p| any_push(script, p))))
-        })
+        cwds.iter().any(|cwd| pushes_to_protected(words, cwd, git_env, &changes) || (runners::unresolved(&words[0]) && scripts().any(|script| script_pushes(script, cwd))))
     })
+}
+
+/// Whether `script`, run as a command line from `cwd`, pushes to main. One the walk can't read (past
+/// its limits, or brush-parser can't but bash can) may push; one bash itself refuses runs nothing.
+fn script_pushes(script: &str, cwd: &Option<String>) -> bool {
+    match shell::programs(script, cwd.clone()) {
+        Ok(programs) => any_push(script, programs),
+        Err(unread) if unread.parser_failed => shell::bash_accepts(script),
+        Err(_) => true,
+    }
 }
 
 pub fn run(event: &Value) -> Option<Value> {
@@ -1117,6 +1136,22 @@ mod tests {
             check(&fx, command, "feat/x", None, None);
         }
         check(&fx, "trap 'git push' EXIT; true", "main", None, DENY);
+    }
+
+    #[test]
+    fn a_program_the_walk_cannot_name_runs_what_its_arguments_say() {
+        let fx = Fixture::new();
+        let cds: String = (0..70).map(|i| format!("; : || cd d{i}")).collect();
+        for command in [
+            "\"$c\" git push origin main".to_string(),
+            "\"$c\" -x git push origin main".to_string(),
+            format!("\"$BASH\" -c 'git push origin feat/x{cds}'"),
+        ] {
+            check(&fx, &command, "feat/x", None, DENY);
+        }
+        for command in ["\"$c\" git push origin feat/x", "\"$EDITOR\" 'my notes.txt'", "\"$c\" \"it's\"' broken'"] {
+            check(&fx, command, "feat/x", None, None);
+        }
     }
 
     #[test]
