@@ -137,7 +137,7 @@ const INJECTED_TAGS: [&str; 21] = [
     "bash-stdout",
     "bash-stderr",
     "bash-exit-code",
-    "artifact-content",
+    "artifact-content-authored-by-others",
 ];
 const INJECTED_TEXTS: [&str; 3] = [
     "Another Claude session sent a message",
@@ -244,7 +244,7 @@ pub fn run(event: &Value) -> Option<Value> {
     let injected = INJECTED_RE.get_or_init(|| {
         let tags: Vec<String> = INJECTED_TAGS.iter().map(|t| ignore_case(t)).collect();
         let texts: Vec<String> = INJECTED_TEXTS.iter().map(|t| ignore_case(t)).collect();
-        let pattern = format!(r"\A[\s\x1c-\x1f]*(<({})\b|{})", tags.join("|"), texts.join("|"));
+        let pattern = format!(r"\A[\s\x1c-\x1f]*(<({})[\s/>]|{})", tags.join("|"), texts.join("|"));
         Regex::new(&pattern).expect("valid regex")
     });
     if injected.is_match(prompt) {
