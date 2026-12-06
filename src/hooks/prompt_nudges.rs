@@ -204,10 +204,10 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
     is_name.then_some((name, args))
 }
 
-/// The prompt a `/loop` with these arguments fires, parsed by the rules Claude Code 2.1.337's loop skill
-/// gives: a leading `^\d+[smhd]$` token, else a trailing `every <N><unit>` or `every <unit-word>` clause,
-/// else the whole input.
-fn loop_prompt(args: &str) -> &str {
+/// The prompt a fixed-interval `/loop` with these arguments fires, parsed by the rules Claude Code 2.1.337's
+/// loop skill gives: a leading `^\d+[smhd]$` token, else a trailing `every <N><unit>` or `every <unit-word>`
+/// clause. With neither, the loop self-paces and fires its whole `/loop …` line instead.
+fn fixed_loop_prompt(args: &str) -> Option<&str> {
     static TRAILING_EVERY: OnceLock<Regex> = OnceLock::new();
     let every = TRAILING_EVERY.get_or_init(|| {
         let words = "secs?|seconds?|mins?|minutes?|hrs?|hours?|days?";
@@ -218,8 +218,8 @@ fn loop_prompt(args: &str) -> &str {
         token.strip_suffix(['s', 'm', 'h', 'd']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     };
     match args.split_once(char::is_whitespace) {
-        Some((interval, rest)) if is_interval(interval) => rest.trim_start(),
-        _ => every.find(args).map_or(args, |clause| &args[..clause.start()]),
+        Some((interval, rest)) if is_interval(interval) => Some(rest.trim_start()),
+        _ => every.find(args).map(|clause| &args[..clause.start()]),
     }
 }
 
@@ -389,7 +389,7 @@ pub fn run(event: &Value) -> Option<Value> {
         Some((name, args)) if fills_first_words => {
             let fires = Some(args)
                 .filter(|_| matches!(name, "loop" | "proactive"))
-                .map(loop_prompt)
+                .and_then(fixed_loop_prompt)
                 .filter(|inner| slash_command(inner).is_some_and(|(_, inner_args)| !inner_args.trim().is_empty()));
             let mut seen = match session.get("commands") {
                 Some(Json::Arr(seen)) => seen.clone(),

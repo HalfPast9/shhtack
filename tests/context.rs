@@ -404,7 +404,6 @@ fn a_loops_command_firing_leaves_the_away_clock() {
         "/loop /pstack:babysit 21 every 30m.",
         "/loop /pstack:babysit 21 every minute",
         "/proactive 30m /pstack:babysit 21",
-        "/loop /pstack:babysit 21",
     ]
     .iter()
     .enumerate()
