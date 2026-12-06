@@ -613,13 +613,62 @@ fn merge_problem(args: &str, transcript_path: Option<&Value>) -> Option<String> 
     None
 }
 
+/// Case-insensitive: match against `fold`ed text. Each names a GitHub API call that merges, approves or
+/// updates main (sources in the test `denies_merging_approving_and_updating_main_through_any_api_client`).
+fn api_rules() -> &'static [(Regex, &'static str)] {
+    static R: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    R.get_or_init(|| {
+        let rule = |pattern: &str, what| (Regex::new(pattern).expect("valid regex"), what);
+        vec![
+            rule(r"/pulls/[^/\s]+/merge\b|\brepos/[^/\s]+/[^/\s]+/merges\b", "merging through the API"),
+            rule(r"\b(?:mergepullrequest|enablepullrequestautomerge|enqueuepullrequest|mergebranch|dismisspullrequestreview)\b", "merging or dismissing a review through the API"),
+            rule(r"/reviews\b.*\bapprove\b|\bapprove\b.*/reviews\b|\b(?:add|submit)pullrequestreview\b.*\bapprove\b", "approving a PR through the API"),
+            rule(r"\b(?:updaterefs?|deleteref|createcommitonbranch)\b", "updating a branch through the API"),
+        ]
+    })
+}
+
+/// A request that writes: a method other than GET, or a body (which makes `gh api` POST).
+fn api_write() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, || {
+        format!(r"(?:-x{S}*|--method[={S}]+|--request[={S}]+)(?:put|post|patch|delete)\b|(?:^|{S})(?:-f|--field|--raw-field|--input|-d|--data[\w-]*|--json|--form)(?:{S}|=|$)")
+    })
+}
+
+/// Why `text` (already `fold`ed) calls GitHub's API to merge, approve or update main, if it does.
+fn api_problem(text: &str) -> Option<&'static str> {
+    static CLIENT: OnceLock<Regex> = OnceLock::new();
+    static MAIN_REF: OnceLock<Regex> = OnceLock::new();
+    static BRANCH: OnceLock<Regex> = OnceLock::new();
+    if !re(&CLIENT, || format!(r"\b(?:gh{S}+api|curl|wget|xh)\b|\bhttps?{S}")).is_match(text) {
+        return None;
+    }
+    if let Some((_, what)) = api_rules().iter().find(|(pattern, _)| pattern.is_match(text)) {
+        return Some(what);
+    }
+    let writes = api_write().is_match(text);
+    if writes && text.contains("/git/refs") && re(&MAIN_REF, || r"\bheads/(?:main|master)\b".into()).is_match(text) {
+        return Some("updating main through the API");
+    }
+    // The contents API commits to the default branch unless the request names another.
+    let branch = re(&BRANCH, || r#"\bbranch["']?[=:\s"']+(?:refs/heads/)?([^\s"',}]+)"#.into());
+    let elsewhere = branch.captures(text).is_some_and(|c| !PROTECTED.contains(&&c[1]) && !runners::unresolved(&c[1]));
+    (writes && text.contains("/contents/") && !elsewhere).then_some("committing to main through the API")
+}
+
 fn merge_rules(text: &str, transcript_path: Option<&Value>) -> Option<String> {
     for found in pr_merge().captures_iter(text) {
         if let Some(problem) = merge_problem(&found["args"], transcript_path) {
             return Some(problem);
         }
     }
-    rules().iter().find(|(pattern, _)| pattern.is_match(text)).map(|(_, what)| what.to_string())
+    rules()
+        .iter()
+        .find(|(pattern, _)| pattern.is_match(text))
+        .map(|(_, what)| *what)
+        .or_else(|| api_problem(&fold(text)))
+        .map(str::to_string)
 }
 
 fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>) -> Option<String> {
@@ -850,6 +899,53 @@ mod tests {
     #[test]
     fn denies_merging_through_the_api() {
         check(&Fixture::new(), "gh api -X PUT repos/o/r/pulls/42/merge", "feat/x", None, DENY);
+    }
+
+    #[test]
+    fn denies_merging_approving_and_updating_main_through_any_api_client() {
+        // REST: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request (PUT .../pulls/{n}/merge),
+        // https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request (event APPROVE),
+        // https://docs.github.com/en/rest/git/refs#update-a-reference (PATCH .../git/refs/{ref}),
+        // https://docs.github.com/en/rest/branches/branches#merge-a-branch (POST .../merges),
+        // https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents (branch defaults to the default branch).
+        // GraphQL: https://docs.github.com/en/graphql/reference/pulls, .../git, .../branches, .../commits.
+        let fx = Fixture::new();
+        for command in [
+            "gh api repos/o/r/pulls/1/reviews -f event=APPROVE",
+            "gh api repos/o/r/pulls/1/reviews --field event=APPROVE",
+            "gh api repos/o/r/pulls/1/reviews -F event=APPROVE",
+            "gh api repos/o/r/pulls/1/reviews --raw-field 'event=APPROVE'",
+            "gh api -X POST repos/o/r/pulls/1/reviews/9/events -f event=APPROVE",
+            "gh api repos/o/r/merges -f base=main -f head=x",
+            "gh api repos/o/r/git/refs/heads/main -X PATCH -f sha=abc",
+            "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc -F force=true",
+            "gh api repos/o/r/git/refs -f ref=refs/heads/main -f sha=abc",
+            "gh api -XDELETE repos/o/r/git/refs/heads/master",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=x -f content=eA==",
+            "curl -X PUT -H \"Authorization: token x\" https://api.github.com/repos/o/r/pulls/1/merge",
+            "curl -X POST https://api.github.com/repos/o/r/pulls/1/reviews -d '{\"event\":\"APPROVE\"}'",
+            "curl --request PATCH https://api.github.com/repos/o/r/git/refs/heads/main -d '{\"sha\":\"abc\"}'",
+            "gh api graphql -f query='mutation { addPullRequestReview(input:{pullRequestId:\"x\", event:APPROVE}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { submitPullRequestReview(input:{pullRequestReviewId:\"x\", event:APPROVE}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { enqueuePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { mergeBranch(input:{repositoryId:\"x\", base:\"main\", head:\"y\"}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { updateRef(input:{refId:\"x\", oid:\"y\"}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { createCommitOnBranch(input:{branch:{id:\"x\"}}) { clientMutationId } }'",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        for command in [
+            "gh api repos/o/r/pulls/19/comments",
+            "gh api repos/o/r/pulls/19/reviews",
+            "gh api repos/o/r/pulls/19/reviews -f event=COMMENT -f body=x",
+            "gh api repos/o/r/git/refs/heads/main --jq .object.sha",
+            "gh api repos/o/r/contents/README.md",
+            "gh api -X PUT repos/o/r/contents/docs/x.md -f message=x -f content=eA== -f branch=feat/x",
+            "curl -s https://api.github.com/repos/o/r/pulls/19",
+            "gh api graphql -f query='query { repository(owner:\"o\", name:\"r\") { pullRequest(number:1) { title } } }'",
+        ] {
+            check(&fx, command, "feat/x", None, None);
+        }
     }
 
     #[test]
