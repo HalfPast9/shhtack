@@ -27,7 +27,7 @@ Ready means `bin/doctor` prints no FAIL. The baseline is the plugin Claude Code 
 
 `bin/doctor` is read-only. It checks the tools (cargo 1.89+, claude, jq, prlimit), that the baseline binary is current, and, with a run set, that the candidate worktree is at the prepped commit with a current binary and the scratch repos are on their branches. Run it first, and again whenever a result looks wrong. A stale binary makes the launcher rebuild mid-measurement, so `hook` refuses to run until it's current.
 
-After changing a helper, run `tests/selftest`. It preps a `live` run under a scratch state dir, checks the helpers' baseline, chat and clock handling, and cleans up.
+After changing a helper, run `tests/selftest`. Under a scratch state dir it preps a `live` run and a run of a stub plugin whose candidate (a local commit) and baseline differ, checks the helpers' baseline, side, chat, option and clock handling, ten `hook` calls at once and the evidence `cleanup` keeps, then cleans up.
 
 ## Drive
 
