@@ -58,7 +58,7 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
     [ "$slice_kb" -lt $((total_kb * 40 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 30 / 100)) ] \
       && awk "BEGIN{exit !($load < $cores * 0.5)}" && gap=2
     last=0 lastpid=
-    read -r last lastpid < "$STATE/admit.last" 2>/dev/null
+    read -r last lastpid 2>/dev/null < "$STATE/admit.last"
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
     # The last admitted job may not be in the slice yet (systemd-run hasn't made its scope). Its pid is
     # alive from admission on: this process becomes the job (exec systemd-run --scope, exec nice).
