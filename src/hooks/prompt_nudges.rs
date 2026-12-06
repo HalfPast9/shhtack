@@ -172,6 +172,18 @@ fn ignore_case(literal: &str) -> String {
         .collect()
 }
 
+/// A prompt Claude Code wrote, not Shri: one that opens with an injected tag or text.
+fn injected(prompt: &str) -> bool {
+    static INJECTED_RE: OnceLock<Regex> = OnceLock::new();
+    let injected = INJECTED_RE.get_or_init(|| {
+        let tags: Vec<String> = INJECTED_TAGS.iter().map(|t| ignore_case(t)).collect();
+        let texts: Vec<String> = INJECTED_TEXTS.iter().map(|t| ignore_case(t)).collect();
+        let pattern = format!(r"\A{PY_SPACE}*(<({})[\s/>]|{})", tags.join("|"), texts.join("|"));
+        Regex::new(&pattern).expect("valid regex")
+    });
+    injected.is_match(prompt)
+}
+
 fn classes() -> &'static [(&'static str, Regex)] {
     static CLASSES: OnceLock<Vec<(&str, Regex)>> = OnceLock::new();
     CLASSES.get_or_init(|| {
@@ -301,14 +313,7 @@ pub fn run(event: &Value) -> Option<Value> {
     // Python crashes (prints nothing, writes nothing) on stdin that isn't a JSON object.
     let event = event.as_object()?;
     let prompt = str_field(event, "prompt").unwrap_or("");
-    static INJECTED_RE: OnceLock<Regex> = OnceLock::new();
-    let injected = INJECTED_RE.get_or_init(|| {
-        let tags: Vec<String> = INJECTED_TAGS.iter().map(|t| ignore_case(t)).collect();
-        let texts: Vec<String> = INJECTED_TEXTS.iter().map(|t| ignore_case(t)).collect();
-        let pattern = format!(r"\A{PY_SPACE}*(<({})[\s/>]|{})", tags.join("|"), texts.join("|"));
-        Regex::new(&pattern).expect("valid regex")
-    });
-    if injected.is_match(prompt) {
+    if injected(prompt) {
         return None;
     }
     // "now" lets tests pin the clock.
@@ -1100,6 +1105,18 @@ pub(crate) mod py {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_listed_tag_and_text_is_injected() {
+        let swap = |text: &str| text.chars().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect::<String>();
+        let openers = INJECTED_TAGS.iter().map(|tag| format!("<{tag}>")).chain(INJECTED_TEXTS.iter().map(|text| text.to_string()));
+        for opener in openers {
+            for prompt in [opener.clone(), swap(&opener), format!(" \n\x1c{opener} and more")] {
+                assert!(injected(&prompt), "{prompt:?}");
+            }
+        }
+        assert!(!injected("look at the planner"));
+    }
 
     #[test]
     fn classifies_corrections() {
