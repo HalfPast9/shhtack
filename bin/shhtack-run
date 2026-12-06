@@ -10,8 +10,8 @@
 # Admission: before starting, wait until the slice holds < 70% of RAM, MemAvailable > 15% of RAM,
 # 1-min load < 85% of cores, and, while agent work is still running in the slice, a gap has passed
 # since the last admission (a job just started hasn't shown its memory or load yet; a finished one
-# can't). The gap is 2 s while the slice holds < 40% of RAM, MemAvailable > 30% and load < 50% of
-# cores, else 10 s. SHHTACK_NOWAIT=1 skips it.
+# can't). The gap is 10 s: a shorter one let a burst start several jobs before any of their memory
+# showed. Waiters are admitted in arrival order. SHHTACK_NOWAIT=1 skips it.
 # Without a systemd user manager (macOS, containers) it only nices the command.
 set -u
 SLICE=shhtack-work.slice
@@ -40,9 +40,25 @@ fi
 
 if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
   start=${EPOCHREALTIME/[.,]/} said=0
+  # Waiters queue in arrival order and only the first may be admitted, so later ones can't starve it.
+  # A waiter is "pid start-time": a dead waiter's reused pid isn't it. A stopped (Ctrl-Z) or dead one
+  # doesn't hold the others, and rejoins last if it comes back.
+  live_start_time() {
+    local s; REPLY=; { read -r s < "/proc/$1/stat"; } 2>/dev/null || return 1
+    s=${s##*) }; read -ra s <<< "$s"; case ${s[0]} in [ZXTt]) return 1 ;; esac; REPLY=${s[19]}
+  }
+  live_start_time $$; me="$$ $REPLY"
   exec 9>"$STATE/admit.lock"
   flock 9
+  echo "$me" >> "$STATE/admit.queue"
   waited=0
+  admitted_at_or_zero() {
+    local at=$1 now=$2
+    case "$at" in ''|*[!0-9]*) echo 0; return ;; esac
+    while [ "${at#0}" != "$at" ]; do at=${at#0}; done
+    # bash's [ -le ] prints an error for a number past 64 bits, so compare the lengths first.
+    if [ "${#at}" -le "${#now}" ] && [ "${at:-0}" -le "$now" ]; then echo "${at:-0}"; else echo 0; fi
+  }
   while :; do
     cg=$(systemctl --user show "$SLICE" -p ControlGroup --value 2>/dev/null)
     slice_kb=$(awk '/^anon /{print int($2/1024)}' "$CGROUP_ROOT$cg/memory.stat" 2>/dev/null)
@@ -54,19 +70,33 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
       && busy=$(find "$CGROUP_ROOT$cg" -name cgroup.procs -exec cat {} + 2>/dev/null | wc -l)
     avail_kb=$(awk '/^MemAvailable:/{print $2}' "$PROC_ROOT/meminfo")
     load=$(cut -d' ' -f1 "$PROC_ROOT/loadavg")
-    gap=10
-    [ "$slice_kb" -lt $((total_kb * 40 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 30 / 100)) ] \
-      && awk "BEGIN{exit !($load < $cores * 0.5)}" && gap=2
     last=0 lastpid=
-    read -r last lastpid < "$STATE/admit.last" 2>/dev/null
-    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    read -r last lastpid 2>/dev/null < "$STATE/admit.last"
+    now=$(date +%s)
+    last=$(admitted_at_or_zero "$last" "$now")
     # The last admitted job may not be in the slice yet (systemd-run hasn't made its scope). Its pid is
     # alive from admission on: this process becomes the job (exec systemd-run --scope, exec nice).
     [ -n "$lastpid" ] && kill -0 "$lastpid" 2>/dev/null && busy=$((busy + 1))
-    now=$(date +%s)
-    if [ "$slice_kb" -lt $((total_kb * 70 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 15 / 100)) ] \
-       && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - 10#$last)) -ge "$gap" ]; }; then
-      echo "$now $$" > "$STATE/admit.last"
+    # When the last job was admitted, in hundredths of a second of uptime: uptime can't step like the
+    # wall clock, and a time past it is from an earlier boot. admit.last keeps whole seconds for older
+    # callers; one this wrapper didn't record (an older caller's) counts from the end of its second.
+    read -r up _ < /proc/uptime; upcs=$((10#${up/./}))
+    at=0 atlast= atpid=
+    read -r at atlast atpid 2>/dev/null < "$STATE/admit.at"
+    case "$at" in ''|*[!0-9]*|??????????????????*) at=0 ;; esac
+    at=$((10#$at)); [ "$at" -le "$upcs" ] || at=0
+    [ "$last" != 0 ] && { [ "$atlast" != "$last" ] || [ "$atpid" != "$lastpid" ]; } \
+      && at=$((upcs + (last + 1) * 100 - ${EPOCHREALTIME/[.,]/} / 10000))
+    queue=
+    while read -r qpid qat; do live_start_time "$qpid" && [ "$REPLY" = "$qat" ] && queue+="$qpid $qat"$'\n'; done 2>/dev/null < "$STATE/admit.queue"
+    case $'\n'"$queue" in *$'\n'"$me"$'\n'*) ;; *) queue+="$me"$'\n' ;; esac   # lost from the queue: rejoin last
+    printf '%s' "$queue" > "$STATE/admit.queue"
+    if [ "${queue%%$'\n'*}" = "$me" ] \
+       && [ "$slice_kb" -lt $((total_kb * 70 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 15 / 100)) ] \
+       && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((upcs - at)) -ge 1000 ]; } \
+       && echo "$upcs $now $$" > "$STATE/admit.at.$$" && mv -f "$STATE/admit.at.$$" "$STATE/admit.at" \
+       && echo "$now $$" > "$STATE/admit.last"; then
+      printf '%s' "${queue#*$'\n'}" > "$STATE/admit.queue"
       break
     fi
     flock -u 9
