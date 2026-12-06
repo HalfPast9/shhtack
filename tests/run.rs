@@ -364,6 +364,16 @@ fn waits_while_load_is_85_percent_of_the_cores_and_not_84() {
     assert!(held, "admitted with the load at 85% of the cores");
 }
 
+#[test]
+fn waits_while_the_load_reads_as_no_number() {
+    let held = held_at_a_hard_gate(
+        "gate-load-nan",
+        |t| fs::write(t.proc.join("loadavg"), "nan nan nan 1/100 1\n").unwrap(),
+        |t| t.load(0.0),
+    );
+    assert!(held, "admitted with a load that isn't a number");
+}
+
 /// A job still runs and the last admission was `ago` seconds back: whether a wrapper started now is
 /// admitted within 1 s, that is, on its first check. None when the test can't run here. The admission
 /// is planted early in a second of the wall clock, so counting it from the end of its admit.last
