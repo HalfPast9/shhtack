@@ -8,13 +8,15 @@
 # killed (exit 137), not the laptop. Docker containers join the slice via --cgroup-parent, added by
 # libexec/shim/docker to every docker run/create the command makes, even from inside a script.
 # Admission: before starting, wait until the slice holds < 70% of RAM, MemAvailable > 15% of RAM,
-# 1-min load < 85% of cores, and, while agent work is still running in the slice, 10 s have passed
+# 1-min load < 85% of cores, and, while agent work is still running in the slice, a gap has passed
 # since the last admission (a job just started hasn't shown its memory or load yet; a finished one
-# can't). Checks every 5 s. SHHTACK_NOWAIT=1 skips it.
+# can't). The gap is 2 s while the slice holds < 40% of RAM, MemAvailable > 30% and load < 50% of
+# cores, else 10 s. SHHTACK_NOWAIT=1 skips it.
 # Without a systemd user manager (macOS, containers) it only nices the command.
 set -u
 SLICE=shhtack-work.slice
 CGROUP_ROOT="${SHHTACK_CGROUP_ROOT:-/sys/fs/cgroup}"   # overridable for tests
+PROC_ROOT="${SHHTACK_PROC_ROOT:-/proc}"                # MemAvailable and load, overridable for tests
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/shhtack"
 mkdir -p "$STATE"
 
@@ -37,6 +39,7 @@ if [ "$(cat "$unit" 2>/dev/null)" != "$want" ]; then
 fi
 
 if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
+  start=${EPOCHREALTIME/[.,]/} said=0
   exec 9>"$STATE/admit.lock"
   flock 9
   waited=0
@@ -49,8 +52,11 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
     busy=0
     [ -n "$cg" ] && [ -d "$CGROUP_ROOT$cg" ] \
       && busy=$(find "$CGROUP_ROOT$cg" -name cgroup.procs -exec cat {} + 2>/dev/null | wc -l)
-    avail_kb=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
-    load=$(cut -d' ' -f1 /proc/loadavg)
+    avail_kb=$(awk '/^MemAvailable:/{print $2}' "$PROC_ROOT/meminfo")
+    load=$(cut -d' ' -f1 "$PROC_ROOT/loadavg")
+    gap=10
+    [ "$slice_kb" -lt $((total_kb * 40 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 30 / 100)) ] \
+      && awk "BEGIN{exit !($load < $cores * 0.5)}" && gap=2
     last=0 lastpid=
     read -r last lastpid < "$STATE/admit.last" 2>/dev/null
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
@@ -59,15 +65,20 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
     [ -n "$lastpid" ] && kill -0 "$lastpid" 2>/dev/null && busy=$((busy + 1))
     now=$(date +%s)
     if [ "$slice_kb" -lt $((total_kb * 70 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 15 / 100)) ] \
-       && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - last)) -ge 10 ]; }; then
+       && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - 10#$last)) -ge "$gap" ]; }; then
       echo "$now $$" > "$STATE/admit.last"
       break
     fi
-    [ $((waited % 60)) -eq 0 ] && echo "[shhtack-run] waiting for room: agent work $((slice_kb / 1024)) MB, available $((avail_kb / 1024)) MB, load $load" >&2
-    sleep 5; waited=$((waited + 5))
+    flock -u 9
+    waited=$(( (${EPOCHREALTIME/[.,]/} - start) / 1000000 ))
+    [ "$waited" -ge "$said" ] && said=$((waited / 60 * 60 + 60)) \
+      && echo "[shhtack-run] waiting for room: agent work $((slice_kb / 1024)) MB, available $((avail_kb / 1024)) MB, load $load" >&2
+    sleep 1
+    flock 9
   done
-  [ "$waited" -gt 0 ] && echo "[shhtack-run] admitted after ${waited}s" >&2
   exec 9>&-
+  waited=$(( (${EPOCHREALTIME/[.,]/} - start) / 1000000 ))
+  [ "$waited" -gt 0 ] && echo "[shhtack-run] admitted after ${waited}s" >&2
 fi
 
 # Containers run under dockerd, not this process, so the command's cgroup doesn't carry over. A
