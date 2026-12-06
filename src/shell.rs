@@ -10,11 +10,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brush_parser::ast;
+
+use crate::runners::{self, Runs};
 use brush_parser::word::{Parameter, ParameterExpr, WordPiece, WordPieceWithSource};
 use brush_parser::{ParseError, ParserOptions, TokenizerError};
 
 /// One word of a simple command after quote removal, with its expansions unexpanded.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Word {
     pub text: String,
     /// `$W`, `${W}`, `"$W"`
@@ -50,10 +52,13 @@ impl State {
     }
 }
 
-/// A simple command bash may run, and the state it runs in.
+/// A program bash may run, with the runners in front of it (`sudo`, `timeout 60`, `bash -c`) peeled off.
 #[derive(Debug)]
-pub struct SimpleCommand {
+pub struct Program {
+    /// Its name and arguments.
     pub words: Vec<Word>,
+    /// The file names of the runners it runs under, outermost first.
+    pub runners: Vec<String>,
     pub state: State,
 }
 
@@ -69,9 +74,9 @@ const MAX_STACK: usize = 1 << 30;
 /// Directories to follow at most: each is a git call for no_merge.
 const MAX_CWDS: usize = 64;
 
-/// Every simple command bash would run for `script`, in order, starting in `start`. Err says why it
-/// couldn't be read.
-pub fn commands(script: &str, start: State) -> Result<Vec<SimpleCommand>, String> {
+/// Every program bash would run for `script`, in order, starting in `start`. Err says why it couldn't be
+/// read.
+pub fn programs(script: &str, start: State) -> Result<Vec<Program>, String> {
     if script.contains('\0') {
         return Err("it has a NUL byte, which no shell can be handed".into());
     }
@@ -140,7 +145,9 @@ fn options() -> ParserOptions {
 /// returns the state it leaves, which is the one it started in where bash runs the part in a subshell.
 #[derive(Default)]
 struct Walk {
-    out: Vec<SimpleCommand>,
+    out: Vec<Program>,
+    /// The runners of the script being walked: `bash` in `sudo bash -c '...'`.
+    runners: Vec<String>,
 }
 
 impl Walk {
@@ -374,8 +381,24 @@ impl Walk {
                 None => after.vars.remove(&name),
             };
         }
-        self.out.push(SimpleCommand { words, state });
+        self.run(&words, &state)?;
         Ok(after)
+    }
+
+    fn run(&mut self, words: &[Word], state: &State) -> Result<(), String> {
+        let (peeled, runs) = runners::peel(words, &state.vars);
+        let runners: Vec<String> = self.runners.iter().cloned().chain(peeled).collect();
+        match runs {
+            Runs::Program(words) => self.out.push(Program { words, runners, state: state.clone() }),
+            Runs::Script(text) => {
+                let outer = std::mem::replace(&mut self.runners, runners);
+                let walked = self.subshell(&text, state);
+                self.runners = outer;
+                walked?;
+            }
+            Runs::Unknown => {}
+        }
+        Ok(())
     }
 
     /// One prefix or suffix item: a word, a redirect, a process substitution, or an assignment (its

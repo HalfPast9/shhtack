@@ -337,17 +337,17 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
             return Some(what.to_string());
         }
     }
-    let commands = match shell::commands(command, State::at(cwd.clone())) {
-        Ok(commands) => commands,
+    let programs = match shell::programs(command, State::at(cwd.clone())) {
+        Ok(programs) => programs,
         Err(_) if shell::bash_accepts(command) => {
             return text_reading::any_push(command, cwd, &pushes_to_protected).then(|| "pushing to main".into())
         }
         Err(why) => return Some(format!("running a command it can't read as bash ({why})")),
     };
-    for simple in commands {
-        let words: Vec<String> = simple.words.into_iter().map(|w| w.text).collect();
+    for program in programs {
+        let words: Vec<String> = program.words.into_iter().map(|w| w.text).collect();
         // The push runs wherever the cds before it may have left the shell, not only where it started.
-        if simple.state.cwds.iter().any(|cwd| pushes_to_protected(&words, cwd)) {
+        if program.state.cwds.iter().any(|cwd| pushes_to_protected(&words, cwd)) {
             return Some("pushing to main".into());
         }
     }
