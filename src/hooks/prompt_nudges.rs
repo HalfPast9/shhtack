@@ -116,8 +116,22 @@ const CORRECTION_CLASSES: [(&str, &str); 5] = [
 ];
 // The regex crate is built without unicode-case, so INJECTED's re.IGNORECASE is spelled out by
 // `ignore_case`. Python's \s also matches \x1c-\x1f; Rust's (Unicode White_Space) doesn't.
-const INJECTED_TAGS: [&str; 3] = ["agent-message", "task-notification", "system-reminder"];
-const INJECTED_TEXT: &str = "Another Claude session sent a message";
+const INJECTED_TAGS: [&str; 12] = [
+    "agent-message",
+    "task-notification",
+    "system-reminder",
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-caveat",
+    "local-command-stdout",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "artifact-content",
+];
+const INJECTED_TEXTS: [&str; 2] =
+    ["Another Claude session sent a message", "This session is being continued from a previous conversation"];
 
 /// A literal matched the way Python's re.IGNORECASE matches it: each ASCII letter also matches its
 /// other case and the non-ASCII letters that lowercase (or case-fold) to it.
@@ -216,11 +230,12 @@ pub fn run(event: &Value) -> Option<Value> {
     static INJECTED_RE: OnceLock<Regex> = OnceLock::new();
     let injected = INJECTED_RE.get_or_init(|| {
         let tags: Vec<String> = INJECTED_TAGS.iter().map(|t| ignore_case(t)).collect();
-        let pattern = format!(r"\A[\s\x1c-\x1f]*(<({})\b|{})", tags.join("|"), ignore_case(INJECTED_TEXT));
+        let texts: Vec<String> = INJECTED_TEXTS.iter().map(|t| ignore_case(t)).collect();
+        let pattern = format!(r"\A[\s\x1c-\x1f]*(<({})\b|{})", tags.join("|"), texts.join("|"));
         Regex::new(&pattern).expect("valid regex")
     });
     if injected.is_match(prompt) {
-        return None; // a subagent hand-back or harness notice, not something Shri typed
+        return None; // Claude Code wrote it (a hand-back, notice, command echo or summary), not Shri
     }
     // "now" lets tests pin the clock.
     let now = match event.get("now") {
