@@ -38,9 +38,12 @@ fn spec(entry: &'static str) -> Spec {
     Spec { short: short.chars().next(), long: long.trim_end_matches('='), value: long.ends_with('=') }
 }
 
-/// The options a client was given, by long name, with their values, and its operands; None when it was
-/// given an option its table doesn't know.
-fn read(client: &Client, words: &[String]) -> Option<(Vec<(&'static str, Option<String>)>, Vec<String>)> {
+/// The options a client was given, by long name, with their values, and its operands.
+type Read = (Vec<(&'static str, Option<String>)>, Vec<String>);
+
+/// What `words` give `client`; None when it was given an option its table doesn't know, or a word bash
+/// expands where an option may stand.
+fn read(client: &Client, words: &[String]) -> Option<Read> {
     let specs: Vec<Spec> = client.table.iter().copied().map(spec).collect();
     let (mut options, mut operands) = (Vec::new(), Vec::new());
     let mut i = 0;
