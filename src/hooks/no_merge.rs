@@ -444,8 +444,10 @@ fn git_at(
     if depth > 8 {
         return false;
     }
-    if changes.aliases || !repo.known() {
-        return true; // an alias the walk can't read may push
+    // A subcommand or alias the walk can't read may push (`git $sub`; not `$editor $file`, which only may
+    // be git).
+    if changes.aliases || !repo.known() || (words[git] == "git" && runners::unresolved(command)) {
+        return true;
     }
     let given = settings.iter().rev().filter_map(|s| s.split_once('=')).find_map(|(k, v)| (k.strip_prefix("alias.")? == command).then(|| v.to_string()));
     let alias = match given {
@@ -1150,6 +1152,17 @@ mod tests {
             check(&fx, &command, "feat/x", None, DENY);
         }
         for command in ["\"$c\" git push origin feat/x", "\"$EDITOR\" 'my notes.txt'", "\"$c\" \"it's\"' broken'"] {
+            check(&fx, command, "feat/x", None, None);
+        }
+    }
+
+    #[test]
+    fn a_git_subcommand_the_walk_cannot_name_may_push() {
+        let fx = Fixture::new();
+        for command in ["a=($(echo push)); git ${a[0]} origin main", "read -a a <<< 'push origin main'; git ${a[@]}", "git $sub"] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        for command in ["git status", "git log -1 --format=%s", "git -C \"$(git rev-parse --show-toplevel)\" status"] {
             check(&fx, command, "feat/x", None, None);
         }
     }
