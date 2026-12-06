@@ -259,6 +259,33 @@ mod tests {
     }
 
     #[test]
+    fn denies_heavy_work_behind_more_runners() {
+        for command in [
+            "env -S 'cargo test'",
+            "env --split-string='make -j8'",
+            "find . -name Cargo.toml -execdir cargo build \\;",
+            "find . -exec sh -c 'cd \"$1\" && make' _ {} +",
+            "watch -n 5 cargo test",
+            "watch 'make -j8'",
+            "parallel -j 4 cargo test -p ::: a b",
+            "parallel 'cd {} && make' ::: a b",
+            "flock /tmp/l cargo build",
+            "flock -w 10 /tmp/l -c 'cargo test'",
+            "taskset -c 0-3 make -j4",
+            "taskset 0x3 cargo test",
+            "script -qc 'cargo test' /dev/null",
+            "script -q -c make /dev/null",
+            "nix-shell --run 'cargo test'",
+            "nix-shell -p rustc --command make",
+        ] {
+            assert!(denied(command), "{command}");
+        }
+        for command in ["find . -name '*.rs' -exec grep -l make {} +", "watch -n 1 ls", "taskset -p 1234", "nix-shell -p make", "flock /tmp/l gcc -c make.c"] {
+            assert_eq!(decision(command), None, "{command}");
+        }
+    }
+
+    #[test]
     fn denies_cargo_with_a_toolchain() {
         assert!(denied("cargo +nightly test"));
         assert!(denied("cargo +1.88 build --release"));
