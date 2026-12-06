@@ -215,7 +215,8 @@ pub fn run(event: &Value) -> Option<Value> {
     };
     let now_f = py::num(&now);
     let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
-    let typed = slash_command(prompt).is_none().then(|| normalize(&without_pastes_or_quotes(prompt)));
+    let command = slash_command(prompt);
+    let typed = command.is_none().then(|| normalize(&without_pastes_or_quotes(prompt)));
     let cwd = match str_field(event, "cwd") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir().expect("cwd"),
@@ -286,11 +287,13 @@ pub fn run(event: &Value) -> Option<Value> {
         });
     }
 
+    // `nudged` holds every skill this chat has had, whether nudged or run by Shri himself.
     let Some(Json::Arr(nudged)) = session.get_mut("nudged") else { panic!("session has no nudged list") };
-    let suggested = |skill: &str| nudged.iter().any(|n| matches!(n, Json::Leaf(Value::String(s)) if s == skill));
-    let nudge = by_priority.into_iter().find(|n| !suggested(n.skill)).filter(|_| typed.is_some());
-    if let Some(n) = &nudge {
-        nudged.push(Json::Leaf(Value::String(n.skill.into())));
+    let had = |nudged: &[Json], skill: &str| nudged.iter().any(|n| matches!(n, Json::Leaf(Value::String(s)) if s == skill));
+    let nudge = by_priority.into_iter().find(|n| !had(nudged, n.skill)).filter(|_| typed.is_some());
+    let ran = command.and_then(|c| c.strip_prefix("pstack:"));
+    if let Some(skill) = nudge.as_ref().map(|n| n.skill).or(ran).filter(|skill| !had(nudged, skill)) {
+        nudged.push(Json::Leaf(Value::String(skill.into())));
     }
 
     if let Some(cls) = cls {

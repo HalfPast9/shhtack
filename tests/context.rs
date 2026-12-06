@@ -244,7 +244,7 @@ fn a_slash_command_is_not_nudged() {
     ] {
         assert_eq!(t.prompt_at(cmd, "a", 1_000_010), "", "{cmd}");
     }
-    assert!(t.prompt_at("how does the planner work", "a", 1_000_020).contains("/pstack:how"));
+    assert!(t.prompt_at("how does the planner work", "b", 1_000_020).contains("/pstack:how"));
 }
 
 #[test]
