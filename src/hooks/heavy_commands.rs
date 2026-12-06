@@ -11,13 +11,11 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::{out, shell};
+use crate::out;
+use crate::shell::{self, SimpleCommand, Word};
 
-/// What can stand before the command's name: `(`, `{`, `!`, the keywords that open a branch or loop
-/// body, variable assignments, `time`, `nice`, `timeout`, `xargs` and its flags, and `$VAR` (the wrapper
-/// when VAR holds its path, else skipped).
-const PREFIX: &str = r"^\s*(?:\(\s*|(?:[{!]|do|then|else|elif|if|while|until|time)\s+|(?:env\s+)?[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nice\s+(?:-n\s*-?\d+\s+)?|timeout\s+\S+\s+|xargs\s+(?:-[0-9A-Za-z]*[adEILnPs]\s+\S+\s+|-\S+\s+)*|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\s+)*";
-const HEAVY: &str = r"(
+/// Heavy work, matched against a simple command with its program's path cut to the file name.
+const HEAVY: &str = r"^(?x)(
     (npx\s+|pnpm\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
   | pnpm\s+(install|i|add|build|test|run|dlx|-r|--recursive|--filter)\b
   | (corepack\s+)?pnpm\s+install\b
@@ -28,86 +26,182 @@ const HEAVY: &str = r"(
   | cmake\s+--build\b | make\b | ninja\b
   | cargo\s+(build|test|run|bench|clippy)\b
   | go\s+(build|test)\b
-  | ((\S*/)?python3?(\.\d+)?\s+-m\s+|uv\s+run\s+|\S*/)?pytest\b
+  | (python3?(\.\d+)?\s+-m\s+|uv\s+run\s+)?pytest\b
   | uv\s+(sync|pip\s+install)\b | pip3?\s+install\b
   | docker(\s+compose|-compose)?\s+(build|run|create|up)\b | docker\s+buildx\s+build\b
   | podman\s+(build|run)\b
   | ros2\s+launch\b | gz\s+sim\b
   | next\s+build\b | tsc\b | gradle\b | mvn\b
 )";
-/// Heavy work launched through another runner (uv run, poetry run, xargs), matched anywhere in a segment.
+/// The programs HEAVY starts with: a helper merely named like one (`./scripts/make-release`) isn't heavy.
+const PROGRAMS: &str = r"^(npx|pnpm|nx|corepack|npm|yarn|colcon|west|twister|cmake|make|ninja|cargo|go|python3?(\.\d+)?|uv|pip3?|pytest|docker|docker-compose|podman|ros2|gz|next|tsc|gradle|mvn)$";
+/// Heavy work launched through another runner (uv run, poetry run), matched anywhere in the command.
 const ANYWHERE: &str = r"\bpython3?(\.\d+)?\s+-m\s+pytest\b|\b(uv|poetry|pdm|hatch)\s+run\b.*\bpytest\b";
 const LIGHT: &str = r"\s--(version|help)\b|\s-h\s*$";
-/// `W=/path/bin/shhtack-run; $W docker run ...`: the wrapper behind a shell variable set in the same
-/// command. Python ends this with the lookahead `(?=\s|;|&|$)`; consuming that character instead finds
-/// the same names, since no name can start with it.
-const WRAPPER_VAR: &str = r#"\b([A-Za-z_][A-Za-z0-9_]*)=["']?\S*shhtack-run["']?(?:\s|;|&|$)"#;
-const VAR: &str = r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?";
-/// `"$W"` and `"${W}"`: one variable in double quotes, the same command word as `$W`.
-const QUOTED_VAR: &str = r#""\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?""#;
-/// `bash -c '<N>'` once `shell::number_quotes` has run: N numbers the command string.
-const SHELL_C: &str = r"(?:\S*/)?(?:ba|z)?sh\s+(?:-\S+\s+)*-[A-Za-z]*c[A-Za-z]*\s+'(\d+)'";
 
-/// Compile a pattern written in Python's re syntax, with Python's `\s` (Rust's plus \x1c-\x1f).
-fn py_regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
-    cell.get_or_init(|| {
-        let pattern = pattern.replace(r"\s", r"[\s\x1c-\x1f]").replace(r"\S", r"[^\s\x1c-\x1f]");
-        Regex::new(&pattern).expect("valid regex")
-    })
+fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pattern).expect("valid regex"))
 }
 
-/// Python's str.strip(): its whitespace is Rust's plus \x1c-\x1f.
-fn py_strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
+/// A program that runs the command given after its options (`sudo -u bob make`), and the options that
+/// take a separate argument.
+struct Runner {
+    names: &'static [&'static str],
+    short_args: &'static str,
+    long_args: &'static [&'static str],
 }
 
-/// The first segment of `command` that is heavy work not run through the wrapper, stripped.
-fn unwrapped_heavy(command: &str) -> Option<String> {
-    static WRAPPER_VAR_RE: OnceLock<Regex> = OnceLock::new();
-    static NUMBERED_RE: OnceLock<Regex> = OnceLock::new();
+const RUNNERS: &[Runner] = &[
+    Runner { names: &["nohup", "setsid", "exec", "builtin"], short_args: "a", long_args: &[] },
+    Runner { names: &["time"], short_args: "fo", long_args: &["format", "output"] },
+    Runner {
+        names: &["sudo", "doas"],
+        short_args: "ughpCDrtTUR",
+        long_args: &["user", "group", "host", "prompt", "close-from", "chdir", "role", "type", "command-timeout", "other-user", "chroot"],
+    },
+    Runner { names: &["env"], short_args: "uCSP", long_args: &["unset", "chdir", "split-string"] },
+    Runner { names: &["stdbuf"], short_args: "ioe", long_args: &["input", "output", "error"] },
+    Runner { names: &["ionice"], short_args: "cnpPu", long_args: &["class", "classdata", "pid", "pgid", "uid"] },
+    Runner { names: &["nice"], short_args: "n", long_args: &["adjustment"] },
+    Runner { names: &["timeout"], short_args: "sk", long_args: &["signal", "kill-after"] },
+    Runner {
+        names: &["xargs"],
+        short_args: "adEILnPs",
+        long_args: &["arg-file", "delimiter", "eof", "replace", "max-lines", "max-args", "max-procs", "max-chars"],
+    },
+    Runner { names: &["command"], short_args: "", long_args: &[] },
+];
+const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
 
-    let wrappers: HashSet<&str> = py_regex(&WRAPPER_VAR_RE, WRAPPER_VAR)
-        .captures_iter(command)
-        .map(|c| c.get(1).expect("group 1").as_str())
-        .collect();
-    let segment = first_unwrapped(command, &wrappers)?;
-    Some(py_regex(&NUMBERED_RE, r"'\d+'").replace_all(&segment, "''").into_owned())
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
-/// The first segment of `command`, or of a `bash -c` command string in it, that is heavy work not run
-/// through the wrapper. `wrappers` are the variables that hold the wrapper's path.
-fn first_unwrapped(command: &str, wrappers: &HashSet<&str>) -> Option<String> {
-    static QUOTED_VAR_RE: OnceLock<Regex> = OnceLock::new();
-    static PREFIX_RE: OnceLock<Regex> = OnceLock::new();
-    static VAR_RE: OnceLock<Regex> = OnceLock::new();
-    static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
-    static SHELL_C_RE: OnceLock<Regex> = OnceLock::new();
-    static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
-    static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
-
-    let command = shell::strip_heredocs(command);
-    let command = py_regex(&QUOTED_VAR_RE, QUOTED_VAR).replace_all(&command, "$${${1}}");
-    // Text inside heredocs and quotes (commit messages, PR bodies) is data, not commands, except the
-    // command string of `bash -c`.
-    let (command, quoted) = shell::number_quotes(&command);
-    let heavy = py_regex(&HEAVY_RE, &format!("(?x){PREFIX}{HEAVY}"));
-    for segment in shell::segments(&command) {
-        let prefix = py_regex(&PREFIX_RE, PREFIX).find(segment).map_or("", |m| m.as_str());
-        let wrapped = segment.contains("shhtack-run")
-            || py_regex(&VAR_RE, VAR).captures_iter(prefix).any(|c| wrappers.contains(&c[1]));
-        if wrapped || py_regex(&LIGHT_RE, LIGHT).is_match(segment) {
-            continue;
+/// Skip a runner's options: the words after them, and the option words.
+fn skip_options<'a>(words: &'a [Word], runner: &Runner) -> (&'a [Word], Vec<&'a str>) {
+    let mut options = Vec::new();
+    let mut i = 0;
+    while let Some(word) = words.get(i) {
+        let text = word.text.as_str();
+        if word.var.is_some() || !text.starts_with('-') || text == "-" {
+            break;
         }
-        if let Some(c) = py_regex(&SHELL_C_RE, &format!("{PREFIX}{SHELL_C}")).captures(segment) {
-            if let Some(found) = first_unwrapped(&quoted[c[1].parse::<usize>().expect("a number")], wrappers) {
-                return Some(found);
-            }
+        if text == "--" {
+            return (&words[i + 1..], options);
         }
-        if heavy.is_match(segment) || py_regex(&ANYWHERE_RE, ANYWHERE).is_match(segment) {
-            return Some(py_strip(segment).to_string());
+        options.push(text);
+        i += match text.strip_prefix("--") {
+            Some(long) if !long.contains('=') && runner.long_args.contains(&long) => 2,
+            Some(_) => 1,
+            // `-u bob` takes the next word; `-ubob` holds its argument.
+            None => match text[1..].char_indices().find(|(_, c)| runner.short_args.contains(*c)) {
+                Some((at, c)) if 1 + at + c.len_utf8() == text.len() => 2,
+                _ => 1,
+            },
+        };
+    }
+    (&words[i.min(words.len())..], options)
+}
+
+/// The first heavy command `script` runs outside the wrapper, or why it couldn't be read.
+fn unwrapped_heavy(script: &str) -> Result<Option<String>, String> {
+    check_script(script, &HashSet::new())
+}
+
+/// `wrappers` are the variables that hold the wrapper's path, from the scripts this one runs inside.
+fn check_script(script: &str, wrappers: &HashSet<String>) -> Result<Option<String>, String> {
+    let commands = shell::commands(script)?;
+    let mut wrappers = wrappers.clone();
+    for (name, value) in commands.iter().flat_map(|c| &c.assignments) {
+        if file_name(&value.text) == "shhtack-run" {
+            wrappers.insert(name.clone());
         }
     }
-    None
+    for command in &commands {
+        if let Some(found) = check_command(command, &wrappers)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+fn check_command(command: &SimpleCommand, wrappers: &HashSet<String>) -> Result<Option<String>, String> {
+    static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
+    static PROGRAMS_RE: OnceLock<Regex> = OnceLock::new();
+    static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
+    static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
+
+    let mut words: &[Word] = &command.words;
+    loop {
+        let Some(first) = words.first() else { return Ok(None) };
+        // `$W cargo test`: the wrapper when W holds its path; else the command is the next word, unless
+        // that's quoted (`$PROBE 'cargo test'` passes text to whatever PROBE is).
+        if let Some(var) = &first.var {
+            if wrappers.contains(var) {
+                return Ok(None);
+            }
+            words = &words[1..];
+            match words.first() {
+                Some(next) if !next.quoted => continue,
+                _ => return Ok(None),
+            }
+        }
+        let name = file_name(&first.text);
+        if name == "shhtack-run" {
+            return Ok(None);
+        }
+        if let Some(runner) = RUNNERS.iter().find(|r| r.names.contains(&name)) {
+            let (mut rest, options) = skip_options(&words[1..], runner);
+            if name == "command" && options.iter().any(|o| o.contains(['v', 'V'])) {
+                return Ok(None);
+            }
+            if name == "env" {
+                while rest.first().is_some_and(|w| w.var.is_none() && is_assignment(&w.text)) {
+                    rest = &rest[1..];
+                }
+            }
+            if name == "timeout" && !rest.is_empty() {
+                rest = &rest[1..]; // the duration
+            }
+            words = rest;
+            continue;
+        }
+        if SHELLS.contains(&name) {
+            return match shell_command_string(&words[1..]) {
+                Some(script) => check_script(&script.text, wrappers),
+                None => Ok(None),
+            };
+        }
+        break;
+    }
+    let line: Vec<&str> = std::iter::once(file_name(&words[0].text)).chain(words[1..].iter().map(|w| w.text.as_str())).collect();
+    let line = line.join(" ");
+    if regex(&LIGHT_RE, LIGHT).is_match(&line) {
+        return Ok(None);
+    }
+    let heavy = regex(&PROGRAMS_RE, PROGRAMS).is_match(file_name(&words[0].text)) && regex(&HEAVY_RE, HEAVY).is_match(&line);
+    Ok((heavy || regex(&ANYWHERE_RE, ANYWHERE).is_match(&line)).then_some(line))
+}
+
+fn is_assignment(text: &str) -> bool {
+    text.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// The command string of `bash -c '...'`, given the words after the shell's name.
+fn shell_command_string(args: &[Word]) -> Option<&Word> {
+    let mut has_c = false;
+    let mut i = 0;
+    while let Some(text) = args.get(i).map(|w| w.text.as_str()) {
+        if text.starts_with("--") {
+            i += if text == "--rcfile" || text == "--init-file" { 2 } else { 1 };
+        } else if text.len() > 1 && (text.starts_with('-') || text.starts_with('+')) {
+            has_c |= text.contains('c');
+            i += if text.ends_with(['o', 'O']) { 2 } else { 1 };
+        } else {
+            break;
+        }
+    }
+    args.get(i).filter(|_| has_c)
 }
 
 /// The wrapper's path: under $CLAUDE_PLUGIN_ROOT, else under the nearest ancestor of this binary that
@@ -131,9 +225,17 @@ fn wrapper_path() -> String {
 }
 
 pub fn run(event: &Value) -> Option<Value> {
-    let segment = unwrapped_heavy(out::bash_command(event))?;
     let run = wrapper_path();
-    let shown: String = segment.chars().take(120).collect();
+    let found = match unwrapped_heavy(out::bash_command(event)) {
+        Ok(found) => found?,
+        Err(why) => {
+            return Some(out::deny(&format!(
+                "shhtack: heavy_commands couldn't read this command as bash ({why}), and guards fail closed. \
+                 Fix the quoting or split it into simpler commands; heavy work still goes through {run}."
+            )))
+        }
+    };
+    let shown: String = found.chars().take(120).collect();
     Some(out::deny(&format!(
         "shhtack: `{shown}` is heavy work, so it runs through the capped wrapper: prefix that command \
          with {run} (for example `cd ros && {run} npx nx test ros`). The wrapper caps all agent work at 85% of \
@@ -280,13 +382,14 @@ mod tests {
     }
 
     #[test]
-    fn names_the_heavy_command_with_its_quotes_emptied() {
+    fn names_the_heavy_command_as_bash_reads_it() {
         let reason = |command: &str| {
             let out = run(&json!({"tool_input": {"command": command}})).unwrap();
             out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string()
         };
         assert!(reason("bash -c 'cd a && cargo test'").starts_with("shhtack: `cargo test` is heavy work"));
-        assert!(reason("cargo test -p 'x'").starts_with("shhtack: `cargo test -p ''` is heavy work"));
+        assert!(reason("cargo test -p 'x'").starts_with("shhtack: `cargo test -p x` is heavy work"));
+        assert!(reason("/usr/bin/make -j8").starts_with("shhtack: `make -j8` is heavy work"));
     }
 
     #[test]
@@ -325,10 +428,5 @@ mod tests {
     #[test]
     fn deep_nesting_without_heavy_work_is_allowed() {
         assert_eq!(decision(&format!("{}echo hi; {}", "if true; then ".repeat(3000), "fi; ".repeat(3000))), None);
-    }
-
-    #[test]
-    fn python_strip_takes_its_separators() {
-        assert_eq!(py_strip("\x1c make \u{3000}"), "make");
     }
 }

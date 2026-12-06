@@ -19,9 +19,8 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::shell::shlex_split;
-
-use crate::{out, shell};
+use crate::shell::{self, shlex_split};
+use crate::out;
 
 const PROTECTED: [&str; 2] = ["main", "master"];
 
@@ -31,7 +30,6 @@ fn re(cell: &'static OnceLock<Regex>, pattern: impl FnOnce() -> String) -> &'sta
 
 /// Python's `\s` (str patterns): Unicode White_Space plus the \x1c-\x1f separators.
 const S: &str = r"[\s\x1c-\x1f]";
-const NOT_S: &str = r"[^\s\x1c-\x1f]";
 
 fn py_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
@@ -104,11 +102,6 @@ fn rules() -> &'static [(Regex, &'static str)] {
             ),
         ]
     })
-}
-
-fn cd() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, || format!(r"\A{S}*cd(?:{S}+({NOT_S}+))?{S}*\z"))
 }
 
 /// Python's truthiness for a JSON value.
@@ -266,10 +259,13 @@ fn on_protected_branch(cwd: &str) -> bool {
     current_branch(cwd).is_some_and(|b| PROTECTED.contains(&b.as_str()))
 }
 
-fn pushes_to_protected(segment: &str, cwd: &Option<String>) -> bool {
-    let words = shlex_split(segment).unwrap_or_else(|| py_split(segment));
-    // A quoted command (`bash -c "..."`, `sh -c '...'`) is one word to shlex: check it as a command too.
-    if words.iter().any(|w| w != segment && w.contains(' ') && pushes_to_protected(w, cwd)) {
+fn pushes_to_protected(words: &[String], cwd: &Option<String>) -> bool {
+    // A quoted command (`bash -c "..."`, `sh -c '...'`) is one word: check it as a command too.
+    let pushes_inside = |word: &String| {
+        let inner = shlex_split(word).unwrap_or_else(|| py_split(word));
+        inner != [word.clone()] && pushes_to_protected(&inner, cwd)
+    };
+    if words.iter().any(|w| w.contains(' ') && pushes_inside(w)) {
         return true;
     }
     let Some(git) = words.iter().position(|w| w == "git") else {
@@ -382,39 +378,36 @@ fn merge_problem(args: &str, transcript_path: Option<&Value>) -> Option<String> 
 }
 
 fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>) -> Option<String> {
-    // Heredoc bodies are stdin data (commit messages, PR bodies), not commands. Quoted strings stay
-    // checked, so `bash -c "git push origin main"` is still caught. The shared reader ends a heredoc where
-    // bash does; the Python regex didn't (its body couldn't end on the first line), which let
-    // `cat <<EOF⏎EOF⏎<push to main>⏎EOF` hide the push.
-    let command = crate::shell::strip_heredocs(command);
-    for found in pr_merge().captures_iter(&command) {
+    // The merge rules read the text without heredoc bodies, which are stdin data (commit messages, PR
+    // bodies). Quoted strings stay checked, so `bash -c "gh pr merge 4"` is still caught. Pushes are looked
+    // for in the commands bash would run, and in the quoted words of those (`bash -c "git push origin main"`).
+    let text = shell::strip_heredocs(command);
+    for found in pr_merge().captures_iter(&text) {
         if let Some(problem) = merge_problem(&found["args"], transcript_path) {
             return Some(problem);
         }
     }
     for (pattern, what) in rules() {
-        if pattern.is_match(&command) {
+        if pattern.is_match(&text) {
             return Some(what.to_string());
         }
     }
+    let commands = match shell::commands(command) {
+        Ok(commands) => commands,
+        Err(why) => return Some(format!("running a command it can't read as bash ({why})")),
+    };
     let mut cwd = cwd;
-    for segment in shell::segments(&command) {
+    for simple in commands {
+        let words: Vec<String> = simple.words.into_iter().map(|w| w.text).collect();
         // Follow `cd` through the command: the push runs where the last cd left it, not where the shell started.
-        if let Some(found) = cd().captures(segment) {
-            let target = match found.get(1) {
-                Some(arg) => shlex_split(arg.as_str())
-                    .expect("shlex: no closing quotation or escaped character")
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default(),
-                None => "~".into(),
-            };
+        if words.first().is_some_and(|w| w == "cd") && words.len() <= 2 {
+            let target = words.get(1).cloned().unwrap_or_else(|| "~".into());
             if target != "-" {
                 cwd = Some(join(need(&cwd), &expanduser(&target)));
             }
             continue;
         }
-        if pushes_to_protected(segment, &cwd) {
+        if pushes_to_protected(&words, &cwd) {
             return Some("pushing to main".into());
         }
     }
@@ -646,6 +639,8 @@ mod tests {
         check(&fx, &format!("{body}git push -q"), "feat/x", None, None);
         check(&fx, &format!("{body}git push origin main"), "feat/x", None, DENY);
         check(&fx, r#"bash -c "git push origin main""#, "feat/x", None, DENY);
+        let commit = "git commit -m \"$(cat <<'EOF'\nthen git push origin main\nEOF\n)\"";
+        check(&fx, commit, "feat/x", None, None);
     }
 
     #[test]
@@ -698,6 +693,14 @@ mod tests {
     }
 
     #[test]
+    fn denies_a_command_bash_would_refuse() {
+        // This used to crash the hook (an open quote), which also denied it.
+        let out = run(&json!({"tool_input": {"command": "cd \"open && git push"}})).expect("denied");
+        let reason = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        assert!(reason.contains("so running a command it can't read as bash (unterminated double quote"), "{reason}");
+    }
+
+    #[test]
     fn case_folds_like_python_ignorecase() {
         assert_eq!(fold("MERGE \u{130}t \u{17f}top <TA\u{212a}-x>"), "merge it stop <tak-x>");
         assert!(injected().is_match(&fold("  <TASK-NOTIFICATION>merge")));
@@ -723,7 +726,6 @@ mod tests {
         assert!(crashes(json!(null)));
         assert!(crashes(json!({"tool_input": null})));
         assert!(crashes(json!({"tool_input": {"command": 5}})));
-        assert!(crashes(json!({"tool_input": {"command": "cd \"open && git push"}})));
         assert!(!crashes(json!({"tool_input": {}})));
         assert!(!crashes(json!({"cwd": 5, "tool_input": {"command": "ls"}})));
     }

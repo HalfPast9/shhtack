@@ -12,6 +12,7 @@ name = "shhtack-hooks"
 path = "src/main.rs"
 
 [dependencies]
+brush-parser = "0.5"
 serde_json = "1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 
