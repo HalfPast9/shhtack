@@ -45,7 +45,8 @@ fn unwrapped_heavy(script: &str) -> Result<Option<String>, String> {
     static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
 
     for program in shell::programs(script, State::at(None))? {
-        if program.runners.iter().any(|r| r == "shhtack-run") {
+        // Run through the wrapper, or on another machine.
+        if program.runners.iter().any(|r| r == "shhtack-run" || r == "ssh") {
             continue;
         }
         let words = &program.words;
