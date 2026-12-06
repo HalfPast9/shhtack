@@ -232,9 +232,27 @@ fn loop_firings(args: &str) -> Vec<String> {
     [format!("/loop {args}")].into_iter().chain(fixed.map(str::to_string)).collect()
 }
 
+fn fnv1a(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("{hash:016x}")
+}
+
 fn fnv1a_hex(prompt: &str) -> Json {
-    let hash = prompt.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    Json::Leaf(Value::String(format!("{hash:016x}")))
+    Json::Leaf(Value::String(fnv1a(prompt)))
+}
+
+/// A chat's recent command lines live in their own file, so an ordinary prompt never reads or rewrites them.
+fn command_lines_path(base: &Path, session_id: &str) -> PathBuf {
+    base.join("commands").join(format!("{}.json", fnv1a(session_id)))
+}
+
+/// Drop the command-line files of chats that are no longer in the store.
+fn remove_expired_command_lines(base: &Path, sessions: &[(String, Json)]) {
+    let kept: Vec<PathBuf> = sessions.iter().map(|(sid, _)| command_lines_path(base, sid)).collect();
+    let Ok(entries) = fs::read_dir(base.join("commands")) else { return };
+    for path in entries.filter_map(|e| Some(e.ok()?.path())).filter(|p| !kept.contains(p)) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// Claude Code puts a collapsed paste between a `<pasted_content id="…">` line and a
@@ -394,13 +412,14 @@ pub fn run(event: &Value) -> Option<Value> {
         f.write_all(format!("{}\n", entry.dumps()).as_bytes()).expect("append corrections.jsonl");
     }
 
+    let mut command_lines = None;
     let repeated_command = match command {
         Some((name, args)) if fills_first_words => {
             let fires = if matches!(name, "loop" | "proactive") { loop_firings(args) } else { Vec::new() };
             let fires = fires.iter().filter(|line| slash_command(line).is_some_and(|(_, line_args)| !line_args.trim().is_empty()));
-            let mut seen = match session.get("commands") {
-                Some(Json::Arr(seen)) => seen.clone(),
-                _ => Vec::new(),
+            let (mut seen, first_lines) = match load_json(&command_lines_path(&base, &session_id)) {
+                Some(Json::Arr(seen)) => (seen, false),
+                _ => (Vec::new(), true),
             };
             let repeated = seen.contains(&fnv1a_hex(prompt));
             for line in fires.map(String::as_str).chain([prompt]) {
@@ -409,7 +428,7 @@ pub fn run(event: &Value) -> Option<Value> {
                 seen.push(key);
             }
             seen.drain(..seen.len().saturating_sub(COMMAND_LINES_KEPT));
-            session.set("commands", Json::Arr(seen));
+            command_lines = Some((seen, first_lines));
             repeated
         }
         _ => false,
@@ -425,9 +444,17 @@ pub fn run(event: &Value) -> Option<Value> {
     }
     let prompts = py::add_one(session.key("prompts"));
     session.set("prompts", prompts);
+    let lines_path = command_lines_path(&base, &session_id);
     match existing {
         Some(i) => sessions[i].1 = session,
         None => sessions.push((session_id, session)),
+    }
+    if let Some((lines, first_lines)) = command_lines {
+        fs::create_dir_all(base.join("commands")).expect("create commands dir");
+        write_json(&lines_path, &Json::Arr(lines));
+        if first_lines {
+            remove_expired_command_lines(&base, &sessions); // one sweep per chat that starts running commands
+        }
     }
     write_json(&state_path, &Json::Obj(sessions));
 
@@ -551,6 +578,7 @@ fn repaired_session(mut record: Json) -> Option<Json> {
     if record.get("corrections").is_some_and(|c| !is_number(Some(c))) {
         record.set("corrections", Json::Leaf(0.into()));
     }
+    record.remove("commands"); // an earlier build of this branch kept them here
     Some(record)
 }
 
