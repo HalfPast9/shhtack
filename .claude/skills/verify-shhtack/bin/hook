@@ -184,7 +184,17 @@ def serde_json_rejection(path):
         json.dumps(ev, ensure_ascii=False).encode()
     except ValueError as e:
         return str(e)[:100]
-    return None if isinstance(ev, dict) else "not a JSON object"
+    except RecursionError:
+        return "nested 128 or more levels deep"
+    if not isinstance(ev, dict):
+        return "not a JSON object"
+    level, depth = [(ev, 1)], 1
+    while level:
+        v, d = level.pop()
+        depth = max(depth, d)
+        level += [(c, d + 1) for c in (v.values() if isinstance(v, dict) else v) if isinstance(c, (dict, list))]
+    # serde_json stops at its recursion limit: 128 nested arrays or objects (measured: 127 reads, 128 doesn't).
+    return "nested 128 or more levels deep" if depth >= 128 else None
 
 if not out.strip() and (why := serde_json_rejection(event)):
     print(f"NOEVENT rc={rc} (no output; the hook can't parse the event: {why})"); sys.exit()
