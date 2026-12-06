@@ -261,6 +261,8 @@ struct Changes {
     head: bool,
     push_config: bool,
     aliases: bool,
+    /// A directory missing now may be a repository the command makes ([`shell::makes_repositories`]).
+    repositories: bool,
 }
 
 /// Environment that hands git config: `GIT_CONFIG_COUNT`/`_KEY_n`/`_VALUE_n`, `GIT_CONFIG_PARAMETERS`,
@@ -329,7 +331,7 @@ fn moves_head(command: &[String]) -> bool {
 type GitProgram = (Vec<String>, Arc<shell::Cwds>, Vec<(String, String)>);
 
 fn changes(command: &str, programs: &[GitProgram]) -> Changes {
-    let mut changes = Changes { push_config: config_env().is_match(command), ..Changes::default() };
+    let mut changes = Changes { push_config: config_env().is_match(command), repositories: shell::makes_repositories(command), ..Changes::default() };
     for (words, cwds, git_env) in programs {
         changes.push_config |= words.iter().any(|w| config_env().is_match(w));
         for cwd in cwds.iter() {
@@ -344,7 +346,7 @@ fn changes(command: &str, programs: &[GitProgram]) -> Changes {
                 false
             });
             if unknown {
-                changes = Changes { head: true, push_config: true, aliases: true };
+                changes = Changes { head: true, push_config: true, aliases: true, ..changes };
             }
         }
     }
@@ -393,7 +395,11 @@ fn git_at(
             "-C" => {
                 repo.cwd = Some(match next {
                     Some(dir) if !runners::unresolved(dir) && !need(&repo.cwd).starts_with(shell::UNKNOWN_DIR) || dir.starts_with('/') => {
-                        join(need(&repo.cwd), &expanduser(dir))
+                        let dir = join(need(&repo.cwd), &expanduser(dir));
+                        match changes.repositories && dir.starts_with('/') && !std::path::Path::new(&dir).is_dir() {
+                            true => shell::UNKNOWN_DIR.to_string(),
+                            false => dir,
+                        }
                     }
                     _ => shell::UNKNOWN_DIR.to_string(),
                 });

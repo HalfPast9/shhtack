@@ -8,11 +8,12 @@ use std::iter::Peekable;
 use std::str::Chars;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use brush_parser::ast;
+use regex::Regex;
 
 use crate::runners::{self, Runs};
 use brush_parser::word::{Parameter, ParameterExpr, WordPiece, WordPieceWithSource};
@@ -161,7 +162,8 @@ pub fn programs(script: &str, cwd: Option<String>) -> Result<Vec<Program>, Unrea
     thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
-            let mut walk = Walk { bytes_left: budget, deadline, parsing_top_level: parsing, ..Walk::default() };
+            let makes_repositories = makes_repositories(&script);
+            let mut walk = Walk { bytes_left: budget, deadline, parsing_top_level: parsing, makes_repositories, ..Walk::default() };
             let start = State { cwds: Arc::new(BTreeSet::from([cwd])), vars: Arc::default() };
             let read = walk.script(&script, start, true);
             let parser_failed = !walk.past_limit && !matches!(&read, Err(why) if why.contains(BRUSH_NESTING_LIMIT));
@@ -269,6 +271,9 @@ struct Walk {
     arithmetic_seen: Option<Vec<String>>,
     in_substitution: bool,
     vars_follow_attributes: bool,
+    /// The command may make a repository (`git clone`, `git worktree add`, `git init`): a directory
+    /// missing now may be one when a cd runs.
+    makes_repositories: bool,
 }
 
 impl Default for Walk {
@@ -291,6 +296,7 @@ impl Default for Walk {
             arithmetic_seen: None,
             in_substitution: false,
             vars_follow_attributes: false,
+            makes_repositories: false,
         }
     }
 }
@@ -661,7 +667,7 @@ impl Walk {
             Some(_) if declares => assigned,
             Some(_) => Vec::new(),
         };
-        if let Some(moved) = cd(&words, &after) {
+        if let Some(moved) = cd(&words, &after, self.makes_repositories) {
             self.set_cwds(&mut after, moved)?;
             for action in self.traps.clone() {
                 self.nested_script(&action, &after)?;
@@ -1094,8 +1100,9 @@ pub fn quoted(text: &str) -> String {
 /// `pushd` that rotates the stack move it to [`UNKNOWN_DIR`]; `$(git rev-parse --show-toplevel)` is the
 /// top of the repository it's in, on the same branch, so it's read as staying. With `CDPATH` set, by
 /// the command or else in the environment bash inherits with the hook, a relative target may be under
-/// any of its entries.
-fn cd(words: &[Word], state: &State) -> Option<Cwds> {
+/// any of its entries. A target missing now fails the cd, unless the command may make it a repository
+/// first (`makes_repositories`): then it's [`UNKNOWN_DIR`] too.
+fn cd(words: &[Word], state: &State, makes_repositories: bool) -> Option<Cwds> {
     let (name, args) = builtin_words(words).split_first()?;
     if name.lone_var.is_some() || !matches!(name.text.as_str(), "cd" | "pushd" | "popd") {
         return None;
@@ -1104,6 +1111,8 @@ fn cd(words: &[Word], state: &State) -> Option<Cwds> {
     // `pushd -2` rotates the stack, so a leading -N is not an option.
     let mut i = 0;
     let mut no_move = false;
+    // `-P` resolves symbolic links as it goes; by default (`-L`) `..` drops the component before it.
+    let mut physical = false;
     while let Some(w) = args.get(i).filter(|w| w.lone_var.is_none() && w.text.len() > 1 && w.text.starts_with('-')) {
         i += 1;
         if w.text == "--" {
@@ -1113,6 +1122,13 @@ fn cd(words: &[Word], state: &State) -> Option<Cwds> {
             return unknown();
         }
         no_move |= w.text.contains('n');
+        for c in w.text.chars() {
+            match c {
+                'P' => physical = true,
+                'L' => physical = false,
+                _ => {}
+            }
+        }
     }
     let operands = &args[i..];
     let target = match (name.text.as_str(), operands) {
@@ -1158,15 +1174,46 @@ fn cd(words: &[Word], state: &State) -> Option<Cwds> {
             _ if dir.starts_with(UNKNOWN_DIR) => UNKNOWN_DIR.to_string(),
             _ => join(dir, &target),
         };
-        let tried: Vec<String> =
-            std::iter::once(here(cwd)).chain(cdpath.iter().map(|entry| if entry.is_empty() { here(cwd) } else { here(&join(cwd, entry)) })).collect();
-        // A cd to a directory that isn't there fails, and the shell stays where it was.
-        if tried.iter().all(|dir| dir.starts_with('/') && !std::path::Path::new(dir).is_dir()) {
+        let tried = std::iter::once(here(cwd)).chain(cdpath.iter().map(|entry| if entry.is_empty() { here(cwd) } else { here(&join(cwd, entry)) }));
+        let mut found = false;
+        for dir in tried {
+            // A directory named other than by an absolute path can't be checked: it may be there.
+            if !dir.starts_with('/') || std::path::Path::new(&dir).is_dir() {
+                moved.insert(Some(if physical { dir } else { fold(&dir) }));
+                found = true;
+            } else if makes_repositories {
+                moved.insert(Some(UNKNOWN_DIR.to_string()));
+            }
+        }
+        // A cd that finds no directory fails, and the shell stays where it was.
+        if !found {
             moved.insert(Some(cwd.clone()));
         }
-        moved.extend(tried.into_iter().map(Some));
     }
     Some(moved)
+}
+
+/// bash's logical path: `.` and empty components dropped, `..` folded into the component before it.
+fn fold(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            _ => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// Whether `script` may make a repository whose branch only bash would know: `git clone`, `git
+/// worktree add`, `git init`, `git submodule add`, `gh repo clone|fork|create`.
+pub fn makes_repositories(script: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = R.get_or_init(|| {
+        Regex::new(r"\bgit(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+(?:clone|worktree|init|submodule)\b|\bgh\s+repo\s+(?:clone|fork|create)\b").expect("valid regex")
+    });
+    r.is_match(script)
 }
 
 /// `os.path.join(a, b)`.
