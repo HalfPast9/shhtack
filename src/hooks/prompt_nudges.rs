@@ -182,7 +182,6 @@ fn phrases(text: &str, first_prompt: bool) -> impl Iterator<Item = &'static Phra
     })
 }
 
-/// The command's name and its arguments.
 fn slash_command(prompt: &str) -> Option<(&str, &str)> {
     let line = prompt.strip_prefix('/')?;
     let (name, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
@@ -252,9 +251,8 @@ pub fn run(event: &Value) -> Option<Value> {
     let now_f = py::num(&now);
     let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
     let command = slash_command(prompt);
-    // A command's arguments are Shri's words too, but a request to that command, never a trigger.
     let words = normalize(&without_pastes_or_quotes(command.map_or(prompt, |(_, args)| args)));
-    let has_words = !words.is_empty();
+    let fills_first_words = !words.is_empty();
     let typed = command.is_none().then_some(words);
     let cwd = match str_field(event, "cwd") {
         Some(cwd) => PathBuf::from(cwd),
@@ -350,7 +348,7 @@ pub fn run(event: &Value) -> Option<Value> {
     if typed.is_some() {
         session.set("last", Json::Leaf(now));
     }
-    if has_words {
+    if fills_first_words {
         session.remove("awaiting_first_words");
     } else if first_prompt {
         session.set("awaiting_first_words", awaiting_first_words);
