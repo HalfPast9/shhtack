@@ -652,8 +652,46 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
     }
 }
 
-/// tmux 3.8's commands that run something, with their option strings (`.args` in cmd-*.c). A command is
-/// named in full, by its alias, or by a unique prefix (cmd.c's cmd_find).
+/// tmux's commands by name and alias, in cmd.c's cmd_table order (tmux master caebae2, 2026-12-06). No
+/// name is a prefix of another.
+const TMUX_TABLE: &[(&str, Option<&str>)] = &[
+    ("attach-session", Some("attach")), ("bind-key", Some("bind")), ("break-pane", Some("breakp")), ("capture-pane", Some("capturep")),
+    ("choose-buffer", None), ("choose-client", None), ("choose-tree", None), ("clear-history", Some("clearhist")),
+    ("clear-prompt-history", Some("clearphist")), ("clock-mode", None), ("command-prompt", None), ("confirm-before", Some("confirm")),
+    ("copy-mode", None), ("customize-mode", None), ("delete-buffer", Some("deleteb")), ("detach-client", Some("detach")),
+    ("display-menu", Some("menu")), ("display-message", Some("display")), ("display-popup", Some("popup")), ("display-panes", Some("displayp")),
+    ("find-window", Some("findw")), ("has-session", Some("has")), ("if-shell", Some("if")), ("join-pane", Some("joinp")),
+    ("kill-pane", Some("killp")), ("kill-server", None), ("kill-session", None), ("kill-window", Some("killw")),
+    ("last-pane", Some("lastp")), ("last-window", Some("last")), ("link-window", Some("linkw")), ("list-buffers", Some("lsb")),
+    ("list-clients", Some("lsc")), ("list-commands", Some("lscm")), ("list-keys", Some("lsk")), ("list-panes", Some("lsp")),
+    ("list-sessions", Some("ls")), ("list-windows", Some("lsw")), ("load-buffer", Some("loadb")), ("lock-client", Some("lockc")),
+    ("lock-server", Some("lock")), ("lock-session", Some("locks")), ("move-pane", Some("movep")), ("move-window", Some("movew")),
+    ("new-pane", Some("newp")), ("new-session", Some("new")), ("new-window", Some("neww")), ("next-layout", Some("nextl")),
+    ("next-window", Some("next")), ("paste-buffer", Some("pasteb")), ("pipe-pane", Some("pipep")), ("previous-layout", Some("prevl")),
+    ("previous-window", Some("prev")), ("refresh-client", Some("refresh")), ("rename-session", Some("rename")), ("rename-window", Some("renamew")),
+    ("resize-pane", Some("resizep")), ("resize-window", Some("resizew")), ("respawn-pane", Some("respawnp")), ("respawn-window", Some("respawnw")),
+    ("rotate-window", Some("rotatew")), ("run-shell", Some("run")), ("save-buffer", Some("saveb")), ("select-layout", Some("selectl")),
+    ("select-pane", Some("selectp")), ("select-window", Some("selectw")), ("send-keys", Some("send")), ("send-prefix", None),
+    ("server-access", None), ("set-buffer", Some("setb")), ("set-environment", Some("setenv")), ("set-hook", None),
+    ("set-option", Some("set")), ("set-window-option", Some("setw")), ("show-buffer", Some("showb")), ("show-environment", Some("showenv")),
+    ("show-hooks", None), ("show-messages", Some("showmsgs")), ("show-options", Some("show")), ("show-prompt-history", Some("showphist")),
+    ("show-window-options", Some("showw")), ("source-file", Some("source")), ("split-window", Some("splitw")), ("start-server", Some("start")),
+    ("suspend-client", Some("suspendc")), ("swap-pane", Some("swapp")), ("swap-window", Some("swapw")), ("switch-client", Some("switchc")),
+    ("switch-mode", None), ("unbind-key", Some("unbind")), ("unlink-window", Some("unlinkw")), ("wait-for", Some("wait")),
+];
+
+/// The command tmux's cmd_find (cmd.c) runs for `name`: the one it's the alias of, else the one name it
+/// starts. None for an unknown or ambiguous name, which tmux refuses.
+fn tmux_find(name: &str) -> Option<&'static str> {
+    if let Some((full, _)) = TMUX_TABLE.iter().find(|(_, alias)| *alias == Some(name)) {
+        return Some(full);
+    }
+    let mut prefixed = TMUX_TABLE.iter().filter(|(full, _)| full.starts_with(name));
+    let (full, _) = prefixed.next()?;
+    prefixed.next().is_none().then_some(*full)
+}
+
+/// tmux's commands that run something, with their option strings (`.args` in cmd-*.c).
 const TMUX_COMMANDS: &[Runner] = &[
     Runner { names: &["send-keys", "send"], short: "c:FHKlMN:Rt:X", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Keys },
     tmux_shell_command(&["new-session", "new"], "Ac:dDe:EF:f:n:Ps:t:x:Xy:", &[]),
@@ -694,12 +732,8 @@ fn tmux_script(words: &[Word]) -> String {
 
 fn tmux_command(words: &[Word]) -> Option<String> {
     let (name, args) = words.split_first()?;
-    let name = name.text.as_str();
-    let mut prefixed = TMUX_COMMANDS.iter().filter(|c| c.names[0].starts_with(name));
-    let command = match TMUX_COMMANDS.iter().find(|c| c.names.contains(&name)) {
-        Some(command) => command,
-        None => prefixed.next().filter(|_| prefixed.next().is_none())?,
-    };
+    let full = tmux_find(&name.text)?;
+    let command = TMUX_COMMANDS.iter().find(|c| c.names[0] == full)?;
     let read = getopt(args, command);
     let operands = operands_as_words(&read, args, 0);
     let has = |option: &str| read.options.iter().any(|(o, _)| o == option);
