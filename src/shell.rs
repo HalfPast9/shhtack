@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,28 +30,20 @@ pub struct Word {
 /// A command substitution's text in a word: its output is unknown, and its source isn't the word.
 const SUBSTITUTION_OUTPUT: &str = "$(…)";
 
+/// Every directory a command may be in. `None` stands for a working directory the event didn't give as
+/// text.
+pub type Cwds = BTreeSet<Option<String>>;
+type Vars = BTreeMap<String, String>;
+
 /// What the guards follow through a command line: where it runs and the variables it set. Where bash
-/// may take more than one path (a branch, `a || cd x`), it holds what every path could leave.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct State {
-    /// Every directory the command may be in. `None` stands for a working directory the event didn't
-    /// give as text.
-    pub cwds: BTreeSet<Option<String>>,
+/// may take more than one path (a branch, `a || cd x`), it holds what every path could leave. Copies
+/// share both parts until one changes.
+#[derive(Clone, Debug, Default)]
+struct State {
+    cwds: Arc<Cwds>,
     /// Variables every path assigned the same text, unexpanded (`$HOME/bin/shhtack-run`). A variable
     /// bash may not have set this way is missing.
-    pub vars: BTreeMap<String, String>,
-}
-
-impl State {
-    pub fn at(cwd: Option<String>) -> Self {
-        State { cwds: BTreeSet::from([cwd]), vars: BTreeMap::new() }
-    }
-
-    fn either(mut self, other: &State) -> State {
-        self.cwds.extend(other.cwds.iter().cloned());
-        self.vars.retain(|name, text| other.vars.get(name) == Some(text));
-        self
-    }
+    vars: Arc<Vars>,
 }
 
 /// A program bash may run, with the runners in front of it (`sudo`, `timeout 60`, `bash -c`) peeled off.
@@ -60,7 +52,7 @@ pub struct Program {
     pub words: Vec<Word>,
     /// The file names of the runners it runs under, outermost first.
     pub runners: Vec<String>,
-    pub state: State,
+    pub cwds: Arc<Cwds>,
 }
 
 /// How long reading may take: brush-parser backtracks exponentially on some malformed input (30 unclosed
@@ -73,6 +65,11 @@ const READ_TIME: Duration = Duration::from_secs(2);
 const STACK_PER_OPENER: usize = 16 << 10;
 const MAX_STACK: usize = 1 << 30;
 const MAX_CWDS: usize = 64;
+/// What the walk may keep or copy beyond the input's own size: programs, directories, variables and the
+/// scripts it reads again (`eval`, `bash -c`). Past it the command is denied rather than read with
+/// memory that grows faster than the input.
+const SPARE_BYTES: usize = 16 << 20;
+const BYTES_PER_INPUT_BYTE: usize = 64;
 const MAX_NESTED_SCRIPTS: usize = 32;
 /// brush-parser 0.5's error for `$(`, `${` or `$((` nested past 32: bash reads deeper nesting, but main's
 /// text reading would miss what runs inside, so it's a deny rather than a fallback.
@@ -82,12 +79,13 @@ const BRUSH_NESTING_LIMIT: &str = "expansions nested too deeply";
 pub struct Unread {
     pub why: String,
     /// Whether bash may read it after all: brush-parser rejected it or ran out of time or room. False
-    /// when it was read but nests scripts deeper than the walk follows.
+    /// when it was read but goes past one of the walk's own limits (scripts nested too deep, too much
+    /// to keep).
     pub parser_failed: bool,
 }
 
-/// Every program bash would run for `script`, in order, starting in `start`.
-pub fn programs(script: &str, start: State) -> Result<Vec<Program>, Unread> {
+/// Every program bash would run for `script`, in order, starting in `cwd`.
+pub fn programs(script: &str, cwd: Option<String>) -> Result<Vec<Program>, Unread> {
     let unread = |why: &str| Unread { why: why.into(), parser_failed: true };
     if script.contains('\0') {
         return Err(unread("it has a NUL byte, which no shell can be handed"));
@@ -105,17 +103,24 @@ pub fn programs(script: &str, start: State) -> Result<Vec<Program>, Unread> {
     }
     let (send, receive) = mpsc::channel();
     let script = script.to_string();
+    let budget = SPARE_BYTES.saturating_add(script.len().saturating_mul(BYTES_PER_INPUT_BYTE));
+    let deadline = Instant::now() + READ_TIME;
     thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
-            let mut walk = Walk::default();
+            let mut walk = Walk { bytes_left: budget, deadline, ..Walk::default() };
+            let start = State { cwds: Arc::new(BTreeSet::from([cwd])), vars: Arc::default() };
             let read = walk.script(&script, start);
-            let parser_failed = !walk.too_deep && !matches!(&read, Err(why) if why.contains(BRUSH_NESTING_LIMIT));
+            let parser_failed = !walk.past_limit && !matches!(&read, Err(why) if why.contains(BRUSH_NESTING_LIMIT));
             let _ = send.send(read.map(|_| walk.out).map_err(|why| Unread { why, parser_failed }));
         })
         .map_err(|e| unread(&format!("it couldn't start reading it ({e})")))?;
-    receive.recv_timeout(READ_TIME).unwrap_or_else(|_| Err(unread("it took too long to read")))
+    // A walk past its deadline stops at its next command; brush-parser can't be stopped mid-parse.
+    receive.recv_timeout(READ_TIME + PARSE_GRACE).unwrap_or_else(|_| Err(unread("it took too long to read")))
 }
+
+/// How long past READ_TIME a parse already under way may finish before the command counts as unread.
+const PARSE_GRACE: Duration = Duration::from_millis(500);
 
 /// Whether bash itself reads `script` as commands: `bash -n` parses it without running anything.
 pub fn bash_accepts(script: &str) -> bool {
@@ -155,29 +160,126 @@ fn options() -> ParserOptions {
     ParserOptions::default()
 }
 
-#[derive(Default)]
+/// brush-parser's syntax tree takes about 300 bytes per byte of short commands (`echo a` lines), so a
+/// long script is read a piece at a time, the way bash reads it: one tree at a time stays in memory.
+const PIECE: usize = 64 << 10;
+
+/// The commands at the start of `script` and the bytes they span: the first piece of at least PIECE
+/// bytes, then twice that and so on, that ends a line and parses whole on its own (so nothing in it, a
+/// quote, a heredoc, a compound command or a `\` line join, carries on past it), else all of it.
+fn parse_piece(script: &str) -> Result<(ast::Program, usize), String> {
+    let mut size = PIECE;
+    while size < script.len() {
+        let line_end = script.as_bytes()[size..].iter().position(|&b| b == b'\n').map(|n| size + n + 1);
+        if let Some(end) = line_end.filter(|&end| !script[..end - 1].ends_with('\\')) {
+            if let Ok(program) = brush_parser::Parser::new(&script.as_bytes()[..end], &options()).parse_program() {
+                return Ok((program, end));
+            }
+        }
+        size = size.saturating_mul(2);
+    }
+    let program = match brush_parser::Parser::new(script.as_bytes(), &options()).parse_program() {
+        // bash reads an unterminated heredoc to the end of the input (with a warning): end it there.
+        Err(ParseError::Tokenizing { inner: TokenizerError::UnterminatedHereDocuments(tags, _), .. }) => {
+            let ends: Vec<String> = tags.split(", ").map(|t| t.replace(['`', '\'', '"', '\\'], "")).collect();
+            brush_parser::Parser::new(format!("{script}\n{}\n", ends.join("\n")).as_bytes(), &options()).parse_program()
+        }
+        parsed => parsed,
+    };
+    program.map(|program| (program, script.len())).map_err(|e| e.to_string())
+}
+
 struct Walk {
     out: Vec<Program>,
     enclosing_runners: Vec<String>,
     piped_stdin: Option<String>,
     last_printed: Option<String>,
     nested: usize,
-    too_deep: bool,
+    /// It stopped at one of its own limits, not brush-parser's.
+    past_limit: bool,
+    bytes_left: usize,
+    deadline: Instant,
+}
+
+impl Default for Walk {
+    fn default() -> Self {
+        Walk {
+            out: Vec::new(),
+            enclosing_runners: Vec::new(),
+            piped_stdin: None,
+            last_printed: None,
+            nested: 0,
+            past_limit: false,
+            bytes_left: usize::MAX,
+            deadline: Instant::now() + READ_TIME,
+        }
+    }
+}
+
+fn vars_bytes(vars: &Vars) -> usize {
+    vars.iter().map(|(name, text)| name.len() + text.len() + 2 * std::mem::size_of::<String>()).sum()
+}
+
+fn cwds_bytes(cwds: &Cwds) -> usize {
+    cwds.iter().map(|cwd| cwd.as_ref().map_or(0, String::len) + std::mem::size_of::<Option<String>>()).sum()
 }
 
 impl Walk {
-    fn script(&mut self, script: &str, state: State) -> Result<State, String> {
-        let program = match brush_parser::Parser::new(script.as_bytes(), &options()).parse_program() {
-            // bash reads an unterminated heredoc to the end of the input (with a warning): end it there.
-            Err(ParseError::Tokenizing { inner: TokenizerError::UnterminatedHereDocuments(tags, _), .. }) => {
-                let ends: Vec<String> = tags.split(", ").map(|t| t.replace(['`', '\'', '"', '\\'], "")).collect();
-                brush_parser::Parser::new(format!("{script}\n{}\n", ends.join("\n")).as_bytes(), &options())
-                    .parse_program()
+    fn past(&mut self, why: String) -> String {
+        self.past_limit = true;
+        why
+    }
+
+    /// Count `bytes` the walk keeps or copies against what it may.
+    fn charge(&mut self, bytes: usize) -> Result<(), String> {
+        match self.bytes_left.checked_sub(bytes) {
+            Some(left) => {
+                self.bytes_left = left;
+                Ok(())
             }
-            parsed => parsed,
+            None => Err(self.past("it's too large to check".into())),
         }
-        .map_err(|e| e.to_string())?;
-        program.complete_commands.iter().try_fold(state, |state, list| self.list(list, state))
+    }
+
+    /// `state`'s variables to change, copied first when another state shares them.
+    fn vars_mut<'a>(&mut self, state: &'a mut State) -> Result<&'a mut Vars, String> {
+        if Arc::strong_count(&state.vars) > 1 {
+            self.charge(vars_bytes(&state.vars))?;
+        }
+        Ok(Arc::make_mut(&mut state.vars))
+    }
+
+    fn set_cwds(&mut self, state: &mut State, cwds: Cwds) -> Result<(), String> {
+        self.charge(cwds_bytes(&cwds))?;
+        state.cwds = Arc::new(cwds);
+        Ok(())
+    }
+
+    /// What either of two paths bash may take leaves: every directory, and the variables both set alike.
+    fn either(&mut self, mut a: State, b: &State) -> Result<State, String> {
+        if !Arc::ptr_eq(&a.cwds, &b.cwds) && !b.cwds.is_subset(&a.cwds) {
+            let both = a.cwds.union(&b.cwds).cloned().collect();
+            self.set_cwds(&mut a, both)?;
+        }
+        if !Arc::ptr_eq(&a.vars, &b.vars) && a.vars.iter().any(|(name, text)| b.vars.get(name) != Some(text)) {
+            self.vars_mut(&mut a)?.retain(|name, text| b.vars.get(name) == Some(text));
+        }
+        Ok(a)
+    }
+
+    fn script(&mut self, script: &str, mut state: State) -> Result<State, String> {
+        if self.nested > 0 {
+            self.charge(script.len())?;
+        }
+        let mut rest = script;
+        loop {
+            let (program, used) = parse_piece(rest)?;
+            state = program.complete_commands.iter().try_fold(state, |state, list| self.list(list, state))?;
+            rest = &rest[used..];
+            if rest.is_empty() {
+                return Ok(state);
+            }
+        }
     }
 
     fn subshell(&mut self, script: &str, state: &State) -> Result<(), String> {
@@ -201,17 +303,17 @@ impl Walk {
             match next {
                 ast::AndOr::And(p) => {
                     let ran = self.pipeline(p, succeeded)?;
-                    failed = failed.either(&ran);
+                    failed = self.either(failed, &ran)?;
                     succeeded = ran;
                 }
                 ast::AndOr::Or(p) => {
                     let ran = self.pipeline(p, failed)?;
-                    succeeded = succeeded.either(&ran);
+                    succeeded = self.either(succeeded, &ran)?;
                     failed = ran;
                 }
             }
         }
-        let state = succeeded.either(&failed);
+        let state = self.either(succeeded, &failed)?;
         if state.cwds.len() > MAX_CWDS {
             return Err("it changes directory too many ways to follow".into());
         }
@@ -242,6 +344,9 @@ impl Walk {
     }
 
     fn command(&mut self, c: &ast::Command, state: State) -> Result<State, String> {
+        if Instant::now() > self.deadline {
+            return Err(self.past("it took too long to read".into()));
+        }
         self.last_printed = None;
         let piped = self.piped_stdin.take();
         let after = match c {
@@ -287,7 +392,9 @@ impl Walk {
                     self.word(w, &state)?;
                 }
                 let mut state = state;
-                state.vars.remove(&f.variable_name);
+                if state.vars.contains_key(&f.variable_name) {
+                    self.vars_mut(&mut state)?.remove(&f.variable_name);
+                }
                 self.repeat(&f.body.list, state)
             }
             C::CaseClause(c) => {
@@ -298,7 +405,8 @@ impl Walk {
                         self.word(p, &state)?;
                     }
                     if let Some(cmd) = &item.cmd {
-                        after = after.either(&self.list(cmd, state.clone())?);
+                        let ran = self.list(cmd, state.clone())?;
+                        after = self.either(after, &ran)?;
                     }
                 }
                 Ok(after)
@@ -312,9 +420,14 @@ impl Walk {
                         Some(c) => tested = self.list(c, tested)?,
                         None => has_else = true,
                     }
-                    after = after.either(&self.list(&e.body, tested.clone())?);
+                    let ran = self.list(&e.body, tested.clone())?;
+                    after = self.either(after, &ran)?;
                 }
-                Ok(if has_else { after } else { after.either(&tested) })
+                if has_else {
+                    Ok(after)
+                } else {
+                    self.either(after, &tested)
+                }
             }
             C::WhileClause(w) | C::UntilClause(w) => {
                 let tested = self.list(&w.0, state)?;
@@ -333,7 +446,7 @@ impl Walk {
 
     fn repeat(&mut self, body: &ast::CompoundList, state: State) -> Result<State, String> {
         let after = self.list(body, state.clone())?;
-        Ok(state.either(&after))
+        self.either(state, &after)
     }
 
     fn test(&mut self, e: &ast::ExtendedTestExpr, state: &State) -> Result<(), String> {
@@ -404,21 +517,30 @@ impl Walk {
             Some("cd") if words.len() <= 2 => {
                 let target = words.get(1).map_or("~", |w| w.text.as_str());
                 if target != "-" && !target.contains(['$', '`']) {
-                    after.cwds = after.cwds.into_iter().map(|cwd| cwd.map(|cwd| join(&cwd, &expanduser(target)))).collect();
+                    let target = expanduser(target);
+                    let moved = after.cwds.iter().map(|cwd| cwd.as_ref().map(|cwd| join(cwd, &target))).collect();
+                    self.set_cwds(&mut after, moved)?;
                 }
             }
             Some("unset" | "read" | "mapfile" | "readarray") => {
-                for w in &words[1..] {
-                    after.vars.remove(&w.text);
+                if words[1..].iter().any(|w| after.vars.contains_key(&w.text)) {
+                    let vars = self.vars_mut(&mut after)?;
+                    for w in &words[1..] {
+                        vars.remove(&w.text);
+                    }
                 }
             }
             _ => {}
         }
-        for (name, value) in assigned {
-            match value {
-                Some(text) => after.vars.insert(name, text),
-                None => after.vars.remove(&name),
-            };
+        if !assigned.is_empty() {
+            self.charge(assigned.iter().map(|(name, value)| name.len() + value.as_ref().map_or(0, String::len)).sum())?;
+            let vars = self.vars_mut(&mut after)?;
+            for (name, value) in assigned {
+                match value {
+                    Some(text) => vars.insert(name, text),
+                    None => vars.remove(&name),
+                };
+            }
         }
         Ok(self.run(&words, &state, stdin.as_deref())?.unwrap_or(after))
     }
@@ -428,8 +550,13 @@ impl Walk {
         let runners: Vec<String> = self.enclosing_runners.iter().cloned().chain(peeled).collect();
         let (text, same_shell) = match runs {
             Runs::Program(words) => {
+                let word_bytes = std::mem::size_of::<Word>() + std::mem::size_of::<String>();
+                let kept = std::mem::size_of::<Program>()
+                    + words.iter().map(|w| w.text.len() + w.file_text.as_ref().map_or(0, String::len) + word_bytes).sum::<usize>()
+                    + runners.iter().map(|r| r.len() + std::mem::size_of::<String>()).sum::<usize>();
+                self.charge(kept)?;
                 self.last_printed = runners::printed(&words, stdin);
-                self.out.push(Program { words, runners, state: state.clone() });
+                self.out.push(Program { words, runners, cwds: state.cwds.clone() });
                 return Ok(None);
             }
             Runs::Unknown => return Ok(None),
@@ -443,8 +570,7 @@ impl Walk {
             Runs::Eval(text) => (text, true),
         };
         if self.nested == MAX_NESTED_SCRIPTS {
-            self.too_deep = true;
-            return Err(format!("it runs scripts inside scripts more than {MAX_NESTED_SCRIPTS} deep"));
+            return Err(self.past(format!("it runs scripts inside scripts more than {MAX_NESTED_SCRIPTS} deep")));
         }
         self.nested += 1;
         let outer = std::mem::replace(&mut self.enclosing_runners, runners);
@@ -830,6 +956,27 @@ mod tests {
     fn leaves_unterminated_heredocs_and_here_strings() {
         assert_eq!(strip_heredocs("cat <<EOF\nno end"), "cat <<EOF\nno end");
         assert_eq!(strip_heredocs("grep x <<< \"$v\""), "grep x <<< \"$v\"");
+    }
+
+    fn runs(script: &str, program: &str) -> bool {
+        let Ok(programs) = programs(script, None) else { return false };
+        programs.iter().any(|p| p.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") == program)
+    }
+
+    #[test]
+    fn a_long_script_is_read_in_pieces_bash_would_read_alike() {
+        let pad = "echo padding padding padding\n".repeat(4000);
+        // A heredoc body across the first piece's end: its text isn't commands, and a `<<X` in it doesn't
+        // swallow what follows the real terminator.
+        assert!(runs(&format!("cat <<'EOF'\n{pad}cat <<X\nEOF\ngit push origin main\n"), "git push origin main"));
+        assert!(!runs(&format!("cat <<'EOF'\n{pad}git push origin main\nEOF\n"), "git push origin main"));
+        // A quote or a compound command across it.
+        assert!(!runs(&format!("echo '\n{pad}git push origin main\n'\n"), "git push origin main"));
+        assert!(runs(&format!("if true; then\n{pad}git push origin main\nfi\n"), "git push origin main"));
+        // A `\` line join across it.
+        let joined = format!("echo {}\necho a \\\ngit push origin main\n", "p".repeat(PIECE - 10));
+        assert!(runs(&joined, "echo a git push origin main"));
+        assert!(runs(&format!("{pad}{pad}{pad}git push origin main"), "git push origin main"));
     }
 
     #[test]

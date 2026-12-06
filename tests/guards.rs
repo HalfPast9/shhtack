@@ -9,8 +9,21 @@ use std::process::{Command, Stdio};
 const BIN: &str = env!("CARGO_BIN_EXE_shhtack-hooks");
 
 fn decision(hook: &str, command: &str) -> String {
+    reasoned(hook, command, None).0
+}
+
+/// The decision and its reason, with the binary's address space capped at `cap` bytes when given.
+fn reasoned(hook: &str, command: &str, cap: Option<usize>) -> (String, String) {
     let event = json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/"});
-    let mut child = Command::new(BIN)
+    let mut child = match cap {
+        Some(bytes) => {
+            let mut prlimit = Command::new("prlimit");
+            prlimit.arg(format!("--as={bytes}")).arg(BIN);
+            prlimit
+        }
+        None => Command::new(BIN),
+    };
+    let mut child = child
         .arg(hook)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -22,10 +35,11 @@ fn decision(hook: &str, command: &str) -> String {
     assert!(out.status.success(), "{hook} exited with {} on {:.60}…", out.status, command);
     let stdout = String::from_utf8(out.stdout).unwrap();
     if stdout.trim().is_empty() {
-        return "allow".into();
+        return ("allow".into(), String::new());
     }
     let value: Value = serde_json::from_str(&stdout).unwrap();
-    value["hookSpecificOutput"]["permissionDecision"].as_str().unwrap().to_string()
+    let output = &value["hookSpecificOutput"];
+    (output["permissionDecision"].as_str().unwrap().into(), output["permissionDecisionReason"].as_str().unwrap().into())
 }
 
 #[test]
@@ -85,4 +99,16 @@ fn a_guard_short_of_memory_denies_or_never_starts() {
         let denied = out.status.success() && stdout.contains("\"deny\"");
         assert!(denied || (!out.status.success() && !ran_main), "{mib} MiB: {} {stdout:?} {stderr}", out.status);
     }
+}
+
+#[test]
+fn memory_grows_with_the_input_not_with_commands_times_variables() {
+    // Each program kept a copy of every variable: this 160 KB command took 1.8 GB.
+    let command = format!("v={}\n{}", "x".repeat(150_000), "true\n".repeat(12_000));
+    assert_eq!(reasoned("no_merge", &command, Some(256 << 20)).0, "allow");
+    let (decision, reason) = reasoned("no_merge", &format!("{command}g=git; $g push origin main"), Some(256 << 20));
+    assert!(decision == "deny" && reason.contains("pushing to main"), "{reason}");
+    // 64 directories up to 48 KB long, kept by every program after them.
+    let cds: String = (0..6).map(|i| format!("true || cd d{i}{}\n", "a".repeat(8000))).collect();
+    assert_eq!(reasoned("no_merge", &format!("{cds}{}", "true\n".repeat(2000)), Some(256 << 20)).0, "allow");
 }

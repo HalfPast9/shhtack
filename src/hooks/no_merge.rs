@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::shell::{self, expanduser, join, State};
+use crate::shell::{self, expanduser, join};
 use crate::{out, text_reading};
 
 const PROTECTED: [&str; 2] = ["main", "master"];
@@ -327,7 +327,7 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
             return Some(what.to_string());
         }
     }
-    let programs = match shell::programs(command, State::at(cwd.clone())) {
+    let programs = match shell::programs(command, cwd.clone()) {
         Ok(programs) => programs,
         Err(unread) if unread.parser_failed && shell::bash_accepts(command) => {
             return text_reading::any_push(command, cwd, &pushes_to_protected).then(|| "pushing to main".into())
@@ -336,7 +336,7 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
     };
     for program in programs {
         let words: Vec<String> = program.words.into_iter().map(|w| w.text).collect();
-        if program.state.cwds.iter().any(|cwd| pushes_to_protected(&words, cwd)) {
+        if program.cwds.iter().any(|cwd| pushes_to_protected(&words, cwd)) {
             return Some("pushing to main".into());
         }
     }
