@@ -3,6 +3,8 @@
 
 use regex::Regex;
 use serde_json::{Number, Value};
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
@@ -19,6 +21,7 @@ const KETCHUP_MIN_AGENT_WORK: f64 = 15.0 * 60.0;
 const REFLECT_PROMPTS: f64 = 40.0;
 const REFLECT_CORRECTIONS: f64 = 3.0;
 const LOCK_WAIT: Duration = Duration::from_secs(2);
+const COMMAND_LINES_KEPT: usize = 32;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Scope {
@@ -114,30 +117,66 @@ const CORRECTION_CLASSES: [(&str, &str); 5] = [
         r"\bwhy (did|are|would) (u|you)\b|\bthats (wrong|not what)|\bnot what i (said|asked|meant)|\bi (said|told (u|you))\b|^(undo|revert)\b",
     ),
 ];
-// The regex crate is built without unicode-case, so INJECTED's re.IGNORECASE is spelled out by
-// `ignore_case`. Python's \s also matches \x1c-\x1f; Rust's (Unicode White_Space) doesn't.
-const INJECTED_TAGS: [&str; 3] = ["agent-message", "task-notification", "system-reminder"];
-const INJECTED_TEXT: &str = "Another Claude session sent a message";
+const INJECTED_TAGS: [&str; 21] = [
+    "agent-message",
+    "task-notification",
+    "system-reminder",
+    "teammate-message",
+    "cross-session-message",
+    "channel",
+    "tick",
+    "mcp-resource-update",
+    "mcp-polling-update",
+    "fork-boilerplate",
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-caveat",
+    "local-command-stdout",
+    "local-command-stderr",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "bash-exit-code",
+    "artifact-content-authored-by-others",
+];
+const INJECTED_TEXTS: [&str; 7] = [
+    "Another Claude session sent a message",
+    "A peer session sent a message",
+    "This session is being continued from a previous conversation that ran out of context.",
+    "# Autonomous loop check",
+    "# Autonomous loop tick",
+    "# /loop tick \u{2014}",
+    "[SCHEDULED TASK - AUTOMATED FIRING OF A CONFIGURED PROMPT]",
+];
 
-/// A literal matched the way Python's re.IGNORECASE matches it: each ASCII letter also matches its
-/// other case and the non-ASCII letters that lowercase (or case-fold) to it.
-fn ignore_case(literal: &str) -> String {
-    literal
-        .chars()
-        .map(|c| {
-            if !c.is_ascii_alphabetic() {
-                return regex::escape(&c.to_string());
-            }
-            let lower = c.to_ascii_lowercase();
-            let extra = match lower {
-                'i' => "\u{130}\u{131}",
-                'k' => "\u{212a}",
-                's' => "\u{17f}",
-                _ => "",
-            };
-            format!("[{lower}{}{extra}]", lower.to_ascii_uppercase())
-        })
-        .collect()
+/// The characters Python's re.IGNORECASE lets match `c`: an ASCII letter's two cases and the non-ASCII letters
+/// that lowercase (or case-fold) to it.
+fn case_variants(c: char) -> String {
+    if !c.is_ascii_alphabetic() {
+        return c.to_string();
+    }
+    let lower = c.to_ascii_lowercase();
+    let extra = match lower {
+        'i' => "\u{130}\u{131}",
+        'k' => "\u{212a}",
+        's' => "\u{17f}",
+        _ => "",
+    };
+    format!("{lower}{}{extra}", lower.to_ascii_uppercase())
+}
+
+/// A prompt Claude Code wrote, not Shri: after whitespace (Python's, `\x1c`-`\x1f` included), a listed text, or a
+/// listed tag name after `<` and ended by whitespace, `/` or `>`, each matched under that case rule.
+fn injected(prompt: &str) -> bool {
+    let start = prompt.trim_start_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c));
+    let after = |literal: &str| {
+        let mut rest = start.chars();
+        literal.chars().all(|l| rest.next().is_some_and(|c| case_variants(l).contains(c))).then(|| rest.as_str())
+    };
+    let tag_end = |rest: &str| rest.chars().next().is_some_and(|c| c.is_whitespace() || matches!(c, '/' | '>'));
+    INJECTED_TEXTS.iter().any(|text| after(text).is_some())
+        || INJECTED_TAGS.iter().any(|tag| after(&format!("<{tag}")).is_some_and(tag_end))
 }
 
 fn classes() -> &'static [(&'static str, Regex)] {
@@ -166,11 +205,67 @@ fn phrases(text: &str, first_prompt: bool) -> impl Iterator<Item = &'static Phra
     })
 }
 
-fn slash_command(prompt: &str) -> Option<&str> {
-    let name = prompt.strip_prefix('/')?.split(char::is_whitespace).next()?;
+fn slash_command(prompt: &str) -> Option<(&str, &str)> {
+    let line = prompt.strip_prefix('/')?;
+    let (name, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic())
         && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-'));
-    is_name.then_some(name)
+    is_name.then_some((name, args))
+}
+
+/// The lines a `/loop` (or its alias `/proactive`) typed with these arguments may fire, by Claude Code 2.1.337's
+/// loop skill. It trims the input. A self-paced loop re-arms with `/loop <input>`. A fixed loop fires its prompt:
+/// the rest after a leading `^\d+[smhd]$` token, or the input before a trailing `every <N><unit>` or
+/// `every <unit-word>` clause and any `,` or `;` ahead of it. Haiku also read a leading `every 1m` as an
+/// interval in one live run, outside the skill's rules, so that loop's line is kept both ways.
+fn loop_firings(args: &str) -> Vec<String> {
+    static EVERY: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let every = || EVERY.get_or_init(|| {
+        let words = "secs?|seconds?|mins?|minutes?|hrs?|hours?|days?";
+        let interval = format!(r"every\s+(?:\d+\s*(?:[smhd]|{words})|{words})");
+        let leading = Regex::new(&format!(r"(?i)\A{interval}\s+")).expect("valid regex");
+        let trailing = Regex::new(&format!(r"(?i)(?:\s*[,;])?\s+{interval}\s*[[:punct:]]*\s*\z")).expect("valid regex");
+        (leading, trailing)
+    });
+    let args = args.trim();
+    let is_interval = |token: &str| {
+        token.strip_suffix(['s', 'm', 'h', 'd']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let fixed = match args.split_once(char::is_whitespace) {
+        Some((interval, rest)) if is_interval(interval) => Some(rest.trim_start()),
+        _ => {
+            let (leading, trailing) = every();
+            leading.find(args).map(|clause| &args[clause.end()..]).or_else(|| trailing.find(args).map(|clause| &args[..clause.start()]))
+        }
+    };
+    [format!("/loop {args}")].into_iter().chain(fixed.map(str::to_string)).collect()
+}
+
+fn fnv1a(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("{hash:016x}")
+}
+
+fn fnv1a_hex(prompt: &str) -> Json {
+    Json::Leaf(Value::String(fnv1a(prompt)))
+}
+
+/// A chat's recent command lines live in their own file, so an ordinary prompt never reads or rewrites them.
+fn command_lines_path(base: &Path, session_id: &str) -> PathBuf {
+    base.join("commands").join(command_lines_name(session_id))
+}
+
+fn command_lines_name(session_id: &str) -> String {
+    format!("{}.json", fnv1a(session_id))
+}
+
+/// Drop the command-line files of chats that are no longer in the store.
+fn remove_expired_command_lines(base: &Path, sessions: &[(String, Json)]) {
+    let kept: HashSet<OsString> = sessions.iter().map(|(sid, _)| command_lines_name(sid).into()).collect();
+    let Ok(entries) = fs::read_dir(base.join("commands")) else { return };
+    for entry in entries.filter_map(Result::ok).filter(|e| !kept.contains(&e.file_name())) {
+        let _ = fs::remove_file(entry.path());
+    }
 }
 
 /// Claude Code puts a collapsed paste between a `<pasted_content id="…">` line and a
@@ -213,14 +308,8 @@ pub fn run(event: &Value) -> Option<Value> {
     // Python crashes (prints nothing, writes nothing) on stdin that isn't a JSON object.
     let event = event.as_object()?;
     let prompt = str_field(event, "prompt").unwrap_or("");
-    static INJECTED_RE: OnceLock<Regex> = OnceLock::new();
-    let injected = INJECTED_RE.get_or_init(|| {
-        let tags: Vec<String> = INJECTED_TAGS.iter().map(|t| ignore_case(t)).collect();
-        let pattern = format!(r"\A[\s\x1c-\x1f]*(<({})\b|{})", tags.join("|"), ignore_case(INJECTED_TEXT));
-        Regex::new(&pattern).expect("valid regex")
-    });
-    if injected.is_match(prompt) {
-        return None; // a subagent hand-back or harness notice, not something Shri typed
+    if injected(prompt) {
+        return None;
     }
     // "now" lets tests pin the clock.
     let now = match event.get("now") {
@@ -234,6 +323,10 @@ pub fn run(event: &Value) -> Option<Value> {
     let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
     let command = slash_command(prompt);
     let typed = command.is_none().then(|| normalize(&without_pastes_or_quotes(prompt)));
+    let fills_first_words = match command {
+        Some((_, args)) => !args.trim().is_empty(),
+        None => typed.as_ref().is_some_and(|words| !words.is_empty()),
+    };
     let cwd = match str_field(event, "cwd") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir().expect("cwd"),
@@ -259,7 +352,8 @@ pub fn run(event: &Value) -> Option<Value> {
             ("nudged".into(), Json::Arr(Vec::new())),
         ]),
     };
-    let first_prompt = existing.is_none();
+    let awaiting_first_words = Json::Leaf(Value::Bool(true));
+    let first_prompt = existing.is_none() || session.get("awaiting_first_words") == Some(&awaiting_first_words);
 
     let mut by_priority: Vec<Nudge> = Vec::new();
     let last = session.key("last").num();
@@ -275,7 +369,7 @@ pub fn run(event: &Value) -> Option<Value> {
     }
 
     // A correction corrects something done earlier in this chat, so a chat's first prompt never counts.
-    let cls = typed.as_deref().filter(|_| session.key("prompts").num() > 0.0).and_then(classify);
+    let cls = typed.as_deref().filter(|_| !first_prompt).and_then(classify);
     let short: String = prompt.chars().take(200).collect();
     if let Some(cls) = cls {
         let corrections = py::add_one(session.get("corrections").unwrap_or(&Json::Leaf(0.into())));
@@ -305,7 +399,7 @@ pub fn run(event: &Value) -> Option<Value> {
     let Some(Json::Arr(nudged)) = session.get_mut("nudged") else { panic!("session has no nudged list") };
     let had = |nudged: &[Json], skill: &str| nudged.iter().any(|n| matches!(n, Json::Leaf(Value::String(s)) if s == skill));
     let nudge = by_priority.into_iter().find(|n| !had(nudged, n.skill)).filter(|_| typed.is_some());
-    let ran = command.and_then(|c| c.strip_prefix("pstack:"));
+    let ran = command.and_then(|(name, _)| name.strip_prefix("pstack:"));
     if let Some(skill) = nudge.as_ref().map(|n| n.skill).or(ran).filter(|skill| !had(nudged, skill)) {
         nudged.push(Json::Leaf(Value::String(skill.into())));
     }
@@ -324,16 +418,50 @@ pub fn run(event: &Value) -> Option<Value> {
         f.write_all(format!("{}\n", entry.dumps()).as_bytes()).expect("append corrections.jsonl");
     }
 
-    if typed.is_some() {
+    let mut command_lines = None;
+    let repeated_command = match command {
+        Some((name, args)) if fills_first_words => {
+            let fires = if matches!(name, "loop" | "proactive") { loop_firings(args) } else { Vec::new() };
+            let fires = fires.iter().filter(|line| slash_command(line).is_some_and(|(_, line_args)| !line_args.trim().is_empty()));
+            let (mut seen, first_lines) = match load_json(&command_lines_path(&base, &session_id)) {
+                Some(Json::Arr(seen)) => (seen, false),
+                _ => (Vec::new(), true),
+            };
+            let repeated = seen.contains(&fnv1a_hex(prompt));
+            for line in fires.map(String::as_str).chain([prompt]) {
+                let key = fnv1a_hex(line);
+                seen.retain(|k| *k != key);
+                seen.push(key);
+            }
+            seen.drain(..seen.len().saturating_sub(COMMAND_LINES_KEPT));
+            command_lines = Some((seen, first_lines));
+            repeated
+        }
+        _ => false,
+    };
+    let bare_command = command.is_some() && !fills_first_words;
+    if !bare_command && !repeated_command {
         session.set("last", Json::Leaf(now));
+    }
+    if fills_first_words {
+        session.remove("awaiting_first_words");
+    } else if first_prompt {
+        session.set("awaiting_first_words", awaiting_first_words);
     }
     let prompts = py::add_one(session.key("prompts"));
     session.set("prompts", prompts);
+    let lines_path = command_lines_path(&base, &session_id);
     match existing {
         Some(i) => sessions[i].1 = session,
         None => sessions.push((session_id, session)),
     }
-    write_json(&state_path, &Json::Obj(sessions));
+    if let Some((lines, first_lines)) = command_lines {
+        let written = fs::create_dir_all(base.join("commands")).and_then(|()| write_json(&lines_path, &Json::Arr(lines)));
+        if written.is_ok() && first_lines {
+            remove_expired_command_lines(&base, &sessions); // one sweep per chat that starts running commands
+        }
+    }
+    write_json(&state_path, &Json::Obj(sessions)).expect("write state");
 
     let Nudge { skill, context, why } = nudge?;
     let ask = if SKILLS_AGENTS_RUN_THEMSELVES.contains(&skill) {
@@ -455,6 +583,7 @@ fn repaired_session(mut record: Json) -> Option<Json> {
     if record.get("corrections").is_some_and(|c| !is_number(Some(c))) {
         record.set("corrections", Json::Leaf(0.into()));
     }
+    record.remove("commands"); // an earlier build of this branch kept them here
     Some(record)
 }
 
@@ -486,10 +615,10 @@ fn try_lock_state(path: &Path) -> Option<fs::File> {
     }
 }
 
-fn write_json(path: &Path, value: &Json) {
+fn write_json(path: &Path, value: &Json) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, value.dumps()).expect("write state");
-    fs::rename(&tmp, path).expect("replace state");
+    fs::write(&tmp, value.dumps())?;
+    fs::rename(&tmp, path)
 }
 
 /// How many entries of this class the log has for this repo within CORRECTION_WINDOW, and whether
@@ -584,6 +713,12 @@ pub(crate) mod py {
             match self {
                 Json::Obj(items) => items.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
                 _ => panic!("not an object"),
+            }
+        }
+
+        pub fn remove(&mut self, key: &str) {
+            if let Json::Obj(items) = self {
+                items.retain(|(k, _)| k != key);
             }
         }
 
@@ -965,6 +1100,30 @@ pub(crate) mod py {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_listed_tag_and_text_is_injected() {
+        let swap = |text: &str| text.chars().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect::<String>();
+        let tags = INJECTED_TAGS.iter().flat_map(|tag| ["<{tag}>", "<{tag} x=\"1\">", "<{tag}/>", "<{tag}\n"].map(|f| f.replace("{tag}", tag)));
+        for opener in tags.chain(INJECTED_TEXTS.iter().map(|text| text.to_string())) {
+            let chars: Vec<char> = opener.chars().collect();
+            // each character swapped for each of its case variants, one position at a time
+            let variants = (0..chars.len()).flat_map(|i| {
+                let chars = chars.clone();
+                case_variants(chars[i]).chars().map(move |v| chars.iter().enumerate().map(|(j, &c)| if i == j { v } else { c }).collect::<String>()).collect::<Vec<_>>()
+            });
+            for prompt in [opener.clone(), opener.to_uppercase(), swap(&opener), format!(" \n\x1c{opener} and more")].into_iter().chain(variants) {
+                assert!(injected(&prompt), "{prompt:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_typed_prompt_that_starts_with_a_bracket_is_not_injected() {
+        for prompt in ["look at the planner", "<tick-tock> is the test name", "<ticker> broke", "< tick> spacing", "<b>bold</b> is fine", "<", "<channel-id>"] {
+            assert!(!injected(prompt), "{prompt:?}");
+        }
+    }
 
     #[test]
     fn classifies_corrections() {
