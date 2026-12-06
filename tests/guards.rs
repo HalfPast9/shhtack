@@ -205,3 +205,12 @@ fn a_heredoc_ends_where_bash_ends_it_whatever_its_quotes() {
     }
     assert_eq!(decision("heavy_commands", "git commit -F- <<'MSG'\nfix: thing\nMSG\ngit status"), "allow");
 }
+
+#[test]
+fn a_heredoc_in_a_substitution_cannot_hide_what_runs_after_it() {
+    let hidden = |tail: &str| format!("y=$(cat <<EOF\nx\nEOF)\n{tail}\nEOF\n)");
+    assert_eq!(decision("no_merge", &hidden("git push origin main")), "deny");
+    assert_eq!(decision("heavy_commands", &hidden("cargo build")), "deny");
+    assert_eq!(decision("no_merge", "git commit -m \"$(cat <<'EOF'\nfix: x\nEOF)\"\ngit push origin main\nEOF\n)\""), "deny");
+    assert_eq!(decision("heavy_commands", "git commit -m \"$(cat <<'EOF'\nfix: x\n\nRan cargo build.\nEOF\n)\""), "allow");
+}
