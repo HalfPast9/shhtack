@@ -513,6 +513,58 @@ fn reflect_once_a_long_chat_has_corrections() {
     assert!(nudges[2].contains("/pstack:correct"));
 }
 
+/// The hook's output, or None if it hadn't exited after `secs`.
+fn prompt_within(t: &Nudges, event: &Value, secs: u64) -> Option<String> {
+    let mut child = Command::new(BIN)
+        .arg("prompt_nudges")
+        .env("CLAUDE_PLUGIN_ROOT", ROOT)
+        .env("CLAUDE_PLUGIN_DATA", &t.tmp.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "prompt_nudges failed: {}", String::from_utf8_lossy(&output.stderr));
+    Some(String::from_utf8(output.stdout).unwrap())
+}
+
+#[test]
+fn a_held_state_lock_costs_the_nudge_not_the_prompt() {
+    let t = Nudges::new();
+    t.prompt_at("look at the planner", "a", 1_000_000);
+    let state = fs::read(t.tmp.0.join("sessions.json")).unwrap();
+    let holder = fs::OpenOptions::new().write(true).open(t.tmp.0.join("state.lock")).unwrap();
+    holder.lock().unwrap();
+    let event = json!({"session_id": "a", "prompt": "how does the planner work", "cwd": t.repo.to_str().unwrap(), "now": 1_000_010});
+    assert_eq!(prompt_within(&t, &event, 10).expect("the prompt went through within 10 s"), "");
+    assert_eq!(fs::read(t.tmp.0.join("sessions.json")).unwrap(), state, "state untouched");
+    drop(holder);
+    assert!(t.prompt_at("how does the planner work", "a", 1_000_020).contains("/pstack:how"));
+}
+
+#[test]
+fn a_transcript_that_is_not_a_file_is_not_read() {
+    let t = Nudges::new();
+    t.prompt_at("start the sim run", "s1", 1_000_000);
+    let fifo = t.tmp.0.join("transcript.fifo");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let event = json!({"session_id": "s1", "prompt": "ok", "cwd": t.repo.to_str().unwrap(), "now": 1_000_000 + 4 * 3600,
+                       "transcript_path": fifo.to_str().unwrap()});
+    let out = prompt_within(&t, &event, 10).expect("the prompt went through within 10 s");
+    assert!(out.contains("/pstack:ketchup"), "falls back to the gap alone: {out}");
+}
+
 // --- PostToolUse (WebSearch) --------------------------------------------------------------------
 
 #[test]
