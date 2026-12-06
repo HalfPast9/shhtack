@@ -653,7 +653,6 @@ fn subagent_start_gives_subagents_the_mode() {
     assert!(!text.contains("disable-model-invocation"));
 }
 
-/// The agent definition finds its rules by the header label the hook writes, else by the file's path.
 #[test]
 fn the_delegate_definition_names_the_hooks_agent_rules() {
     let agent = fs::read_to_string(Path::new(ROOT).join("agents/shhri-agent.md")).unwrap();

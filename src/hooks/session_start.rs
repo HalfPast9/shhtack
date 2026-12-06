@@ -38,7 +38,7 @@ pub fn run_subagent(event: &Value) -> Option<Value> {
 fn mode_context(event_name: &str, first_line: &str) -> Option<Value> {
     let root = plugin_root()?;
     let mode = root.join("skills").join("shhri-mode").join("SKILL.md");
-    let pstack = pstack_skills();
+    let pstack = pstack_skills_with_playbooks();
     let shown = |p: Option<PathBuf>| p.map_or_else(|| "not installed".to_string(), |p| p.display().to_string());
     let header = format!(
         "{first_line}\
@@ -79,8 +79,7 @@ pub(crate) fn plugin_root() -> Option<PathBuf> {
     dir.ancestors().find(|a| a.join(".claude-plugin").join("plugin.json").is_file()).map(Path::to_path_buf)
 }
 
-/// pstack's `skills/` folder, from its install path, when it holds the playbooks shhri-mode routes to.
-fn pstack_skills() -> Option<PathBuf> {
+fn pstack_skills_with_playbooks() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).or_else(std::env::home_dir)?;
     let installed = home.join(".claude").join("plugins").join("installed_plugins.json");
     let raw = std::fs::read_to_string(installed).ok()?;
