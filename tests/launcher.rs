@@ -234,6 +234,20 @@ fn editing_next_to_the_sources_keeps_the_guards_running() {
 }
 
 #[test]
+fn a_binary_that_never_answers_is_rebuilt_once() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::new("never answers");
+    let silent = plugin.root.join("silent");
+    executable(&silent, "#!/bin/sh\nexit 0\n");
+    plugin.cargo_builds(&silent);
+    assert_launcher_denies("first calls", &plugin);
+    let calls = plugin.cargo_calls();
+    assert_eq!(calls.iter().filter(|call| call.contains("|clean|")).count(), 1, "{calls:?}");
+    assert_launcher_denies("later calls", &plugin);
+    assert_eq!(plugin.cargo_calls(), calls, "cargo ran again for the same binary");
+}
+
+#[test]
 fn a_broken_binary_is_rebuilt() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let cached_target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("launcher-built");
