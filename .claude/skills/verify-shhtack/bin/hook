@@ -265,9 +265,21 @@ run_side() {
   set -e
   local secs= kb=
   read -r secs kb < <(tail -1 "$dir/$tag.time" 2>/dev/null) || true
-  local s
+  local s read mark
   s=$(summary "$dir/$tag.out" "$rc")
-  printf '%s\t%s\t%s\n' "${s%% *}" "$rc" "$(printf '%s %ss %skB %s' "${s%% *}" "${secs:-?}" "${kb:-?}" "${s#* }")"
+  # Whatever the hook printed, say whether it got an event at all: the probe reads it as the side's main.rs does.
+  if [ -x "$SCRATCH/probe-$tag" ]; then
+    read=$("$SCRATCH/probe-$tag" < "$event" 2>&1) || read="the probe failed: $read"
+  else
+    read=unknown
+  fi
+  printf '%s\n' "$read" > "$dir/$tag.read"
+  case $read in
+    read) mark= ;;
+    unknown) mark='  << event read: unknown' ;;
+    *) mark="  << NOEVENT (${read:0:100})" ;;
+  esac
+  printf '%s\t%s\t%s\n' "${s%% *}" "$rc" "$(printf '%s %ss %skB %s%s' "${s%% *}" "${secs:-?}" "${kb:-?}" "${s#* }" "$mark")"
 }
 
 tab=$'\t'

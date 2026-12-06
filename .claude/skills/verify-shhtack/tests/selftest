@@ -198,9 +198,9 @@ now_needs_usable_unix_seconds() {
   for v in 0010 007 00 0123.5 1. 9999999999999 "$(printf '9%.0s' {1..309})"; do
     refuses "--now" prompt_nudges --now "$v" "$cases/hello" || { echo "  accepted --now ${v:0:20}"; return 1; }
   done
-  shook prompt_nudges --side cand --now 0 "$cases/hello" | grep -q " now=0'$" \
-    && shook prompt_nudges --side cand --now 999999999999 "$cases/hello" | grep -q " now=999999999999'$" \
-    && shook prompt_nudges --side cand --now 1.5 "$cases/hello" | grep -q " now=1.5'$"
+  shook prompt_nudges --side cand --now 0 "$cases/hello" | grep -q " now=0'" \
+    && shook prompt_nudges --side cand --now 999999999999 "$cases/hello" | grep -q " now=999999999999'" \
+    && shook prompt_nudges --side cand --now 1.5 "$cases/hello" | grep -q " now=1.5'"
 }
 call_count() { find "$sev/hook" -mindepth 1 -maxdepth 1 -name 'call-*' | wc -l; }
 helper_refuses() {
