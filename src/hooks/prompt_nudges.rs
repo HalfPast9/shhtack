@@ -114,8 +114,6 @@ const CORRECTION_CLASSES: [(&str, &str); 5] = [
         r"\bwhy (did|are|would) (u|you)\b|\bthats (wrong|not what)|\bnot what i (said|asked|meant)|\bi (said|told (u|you))\b|^(undo|revert)\b",
     ),
 ];
-// The regex crate is built without unicode-case, so INJECTED's re.IGNORECASE is spelled out by
-// `ignore_case`. Python's \s also matches \x1c-\x1f; Rust's (Unicode White_Space) doesn't.
 const INJECTED_TAGS: [&str; 21] = [
     "agent-message",
     "task-notification",
