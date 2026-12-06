@@ -3,6 +3,7 @@
 //! command to find what it runs. Options are read as getopt reads them: clusters (`-lc`), a value in the
 //! same word or the next (`-c'cmd'`, `-c cmd`), and long options by any unique prefix (`--comm`).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::shell::Word;
@@ -438,14 +439,16 @@ fn joined(words: &[Word]) -> String {
 
 /// The words a runner runs as a command: what follows its options and leading operands. When options
 /// may follow operands, the command is the operands and everything after `--`, in order.
-fn operands_as_words<'a>(read: &Getopt, args: &'a [Word], leading: usize) -> &'a [Word] {
+fn operands_as_words<'a>(read: &Getopt<'_>, args: &'a [Word], leading: usize) -> &'a [Word] {
     args.get(read.first_operand + leading..).unwrap_or_default()
 }
 
 /// A runner's options as getopt reads them: `-c`, `--command` (long names in full), with their values.
-struct Getopt {
+struct Getopt<'a> {
     options: Vec<(String, Option<String>)>,
-    operands: Vec<Word>,
+    /// Borrowed unless options may follow operands: a runner chain (`env env ... make`) peels in
+    /// linear time.
+    operands: Cow<'a, [Word]>,
     /// Where the first operand is in the arguments: with permuting, options may follow it.
     first_operand: usize,
 }
@@ -483,24 +486,30 @@ fn long_option(runner: &Runner, name: &str) -> Option<(&'static str, Takes)> {
     matches.next().is_none().then(|| split(only))
 }
 
-fn getopt(args: &[Word], runner: &Runner) -> Getopt {
-    let mut read = Getopt { options: Vec::new(), operands: Vec::new(), first_operand: args.len() };
+fn getopt<'a>(args: &'a [Word], runner: &Runner) -> Getopt<'a> {
+    let mut read = Getopt { options: Vec::new(), operands: Cow::Borrowed(&[]), first_operand: args.len() };
     let mut i = 0;
     while let Some(word) = args.get(i) {
         let text = word.text.as_str();
         let operand = word.lone_var.is_some() || !text.starts_with('-') || (text == "-" && runner.short.is_empty());
         if text == "--" {
             read.first_operand = read.first_operand.min(i + 1);
-            read.operands.extend(args[i + 1..].iter().cloned());
+            read.operands = match read.operands {
+                Cow::Borrowed(_) => Cow::Borrowed(&args[i + 1..]),
+                Cow::Owned(mut some) => {
+                    some.extend(args[i + 1..].iter().cloned());
+                    Cow::Owned(some)
+                }
+            };
             break;
         }
         if operand {
             read.first_operand = read.first_operand.min(i);
             if !runner.permute {
-                read.operands.extend(args[i..].iter().cloned());
+                read.operands = Cow::Borrowed(&args[i..]);
                 break;
             }
-            read.operands.push(word.clone());
+            read.operands.to_mut().push(word.clone());
             i += 1;
             continue;
         }

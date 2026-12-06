@@ -15,6 +15,8 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -176,8 +178,26 @@ struct Repo {
     git_dir: Option<String>,
 }
 
-/// What `git args` prints in `repo`, trimmed, if it exits 0 within 5 s.
+type GitQuestion = (Option<String>, Option<String>, Vec<String>);
+
+thread_local! {
+    /// What git answered while deciding the current event.
+    static ASKED: RefCell<HashMap<GitQuestion, Option<String>>> = RefCell::default();
+}
+
+/// What `git args` prints in `repo`, trimmed, if it exits 0 within 5 s. Asked once per event, repository
+/// and question: a command that runs git in 60 directories 200 times took 22 s.
 fn git_output(repo: &Repo, args: &[&str]) -> Option<String> {
+    let key = (repo.cwd.clone(), repo.git_dir.clone(), args.iter().map(|a| a.to_string()).collect());
+    if let Some(answer) = ASKED.with_borrow(|asked| asked.get(&key).cloned()) {
+        return answer;
+    }
+    let answer = ask_git(repo, args);
+    ASKED.with_borrow_mut(|asked| asked.insert(key, answer.clone()));
+    answer
+}
+
+fn ask_git(repo: &Repo, args: &[&str]) -> Option<String> {
     // An absolute `--git-dir` needs no directory to run in.
     let cwd = Some(need(&repo.cwd)).filter(|cwd| !cwd.starts_with(shell::UNKNOWN_DIR)).unwrap_or("/");
     assert!(!cwd.contains('\0'), "embedded null byte in cwd");
@@ -468,6 +488,7 @@ fn any_push(programs: Vec<shell::Program>) -> bool {
 }
 
 pub fn run(event: &Value) -> Option<Value> {
+    ASKED.with_borrow_mut(HashMap::clear);
     let command = match get(event, "tool_input") {
         None => "",
         Some(input) => match get(input, "command") {
