@@ -2,12 +2,16 @@
 //! in the slice.
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::thread::sleep;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const OVER_THE_70_PERCENT_GATE: u64 = 75;
+/// Long enough for a check on a loaded machine; only a failing test waits it out.
+const LOADED: Duration = Duration::from_secs(20);
 const RUN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bin/shhtack-run");
 
 fn has_user_systemd() -> bool {
@@ -36,6 +40,11 @@ fn fake_an_idle_machine() {
         fs::write(proc.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
         std::env::set_var("SHHTACK_PROC_ROOT", proc);
     });
+}
+
+fn cores() -> f64 {
+    let out = Command::new("nproc").arg("--all").output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
 }
 
 fn now() -> u64 {
@@ -93,17 +102,60 @@ impl Admission {
         fs::write(self.scope.join("cgroup.procs"), content).unwrap();
     }
 
+    /// This test's MemAvailable and 1-min load, in place of the idle machine.
+    fn machine(&self, available_percent: u64, load: f64) {
+        let proc = self.root.join("proc");
+        fs::create_dir_all(&proc).unwrap();
+        let avail = mem_total_kb() * available_percent / 100;
+        fs::write(proc.join("meminfo"), format!("MemAvailable: {avail} kB\n")).unwrap();
+        fs::write(proc.join("loadavg"), format!("{load:.2} 0.00 0.00 1/100 1\n")).unwrap();
+    }
+
+    /// The wrapper's clock (`date`) reads `secs`, so a gap is measured in its own seconds, not
+    /// against how fast its loop runs here.
+    fn clock(&self, secs: u64) {
+        let bin = self.root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let clock = self.root.join("clock");
+        fs::write(&clock, format!("{secs}\n")).unwrap();
+        let date = bin.join("date");
+        fs::write(&date, format!("#!/bin/sh\nexec cat {}\n", clock.display())).unwrap();
+        Command::new("chmod").arg("+x").arg(&date).status().unwrap();
+    }
+
+    fn last_admission(&self) -> u64 {
+        let last = fs::read_to_string(self.state.join("admit.last")).unwrap();
+        last.split_whitespace().next().unwrap().parse().unwrap()
+    }
+
     fn command(&self) -> Command {
         let mut cmd = Command::new(RUN);
         cmd.arg("true")
             .env("SHHTACK_CGROUP_ROOT", self.root.join("cg"))
             .env("XDG_STATE_HOME", self.root.join("state"))
             .stderr(Stdio::piped());
+        if self.root.join("proc").exists() {
+            cmd.env("SHHTACK_PROC_ROOT", self.root.join("proc"));
+        }
+        if self.root.join("bin").exists() {
+            let path = std::env::var("PATH").unwrap_or_default();
+            cmd.env("PATH", format!("{}:{path}", self.root.join("bin").display()));
+        }
         cmd
     }
 
     fn start(&self) -> Started {
-        Started(self.command().spawn().unwrap())
+        let mut child = self.command().spawn().unwrap();
+        let stderr = BufReader::new(child.stderr.take().unwrap());
+        let (tx, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in stderr.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Started(child, lines)
     }
 }
 
@@ -114,9 +166,23 @@ impl Drop for Admission {
 }
 
 /// The wrapper's process, killed on drop so a failed assertion doesn't leave it waiting for room.
-struct Started(Child);
+struct Started(Child, Receiver<String>);
 
 impl Started {
+    /// Whether the wrapper checked for room and said it is waiting, rather than starting. Every
+    /// check that finds no room says so first, so this doesn't depend on how fast the loop runs.
+    fn says_it_waits(&mut self) -> bool {
+        let t0 = Instant::now();
+        loop {
+            match self.1.recv_timeout(LOADED.saturating_sub(t0.elapsed())) {
+                Ok(line) if line.contains("waiting for room") => return true,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => return false,
+                Err(RecvTimeoutError::Timeout) => panic!("neither waited nor started in {LOADED:?}"),
+            }
+        }
+    }
+
     fn still_waiting_after(&mut self, d: Duration) -> bool {
         sleep(d);
         self.0.try_wait().unwrap().is_none()
@@ -151,23 +217,85 @@ fn starts_at_once_when_the_last_job_has_finished() {
     assert!(t0.elapsed() < Duration::from_secs(3), "took {:?}", t0.elapsed());
 }
 
-fn sleep_until_just_past_a_second_boundary() {
-    let into = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_millis() as u64;
-    sleep(Duration::from_millis(1050 - into));
-}
-
 #[test]
 fn waits_10_s_after_the_last_job_even_with_headroom() {
     let Some(t) = Admission::setup("headroom") else { return };
     t.procs(&format!("{}\n", std::process::id()));
-    sleep_until_just_past_a_second_boundary();
-    t.admitted(&format!("{}\n", now()));
-    let t0 = Instant::now();
+    let at = now();
+    t.admitted(&format!("{at}\n"));
+    t.clock(at + 9);
     let mut proc = t.start();
-    assert!(proc.still_waiting_after(Duration::from_millis(9600)), "admitted inside the 10 s gap");
-    let status = proc.exits_within(Duration::from_secs(3));
+    assert!(proc.says_it_waits(), "admitted 9 s after the last job");
+    t.clock(at + 10);
+    let status = proc.exits_within(LOADED);
     assert!(status.success(), "exited {status}");
-    assert!(t0.elapsed() < Duration::from_secs(11), "took {:?}", t0.elapsed());
+    assert_eq!(t.last_admission(), at + 10);
+}
+
+#[test]
+fn admits_only_while_the_slice_holds_under_70_percent() {
+    let Some(t) = Admission::setup("slice") else { return };
+    t.procs("");
+    t.slice_holds(71);
+    let mut proc = t.start();
+    assert!(proc.says_it_waits(), "admitted with the slice at 71%");
+    t.slice_holds(69);
+    let status = proc.exits_within(LOADED);
+    assert!(status.success(), "exited {status}");
+}
+
+#[test]
+fn admits_only_while_memavailable_is_over_15_percent() {
+    let Some(t) = Admission::setup("avail") else { return };
+    t.procs("");
+    t.machine(14, 0.0);
+    let mut proc = t.start();
+    assert!(proc.says_it_waits(), "admitted with 14% of RAM available");
+    t.machine(16, 0.0);
+    let status = proc.exits_within(LOADED);
+    assert!(status.success(), "exited {status}");
+}
+
+#[test]
+fn admits_only_while_load_is_under_85_percent_of_cores() {
+    let Some(t) = Admission::setup("load") else { return };
+    t.procs("");
+    t.machine(90, cores() * 0.86);
+    let mut proc = t.start();
+    assert!(proc.says_it_waits(), "admitted at a load of 86% of cores");
+    t.machine(90, cores() * 0.84);
+    let status = proc.exits_within(LOADED);
+    assert!(status.success(), "exited {status}");
+}
+
+#[test]
+fn checks_and_claims_under_the_admission_lock() {
+    // admit.last is a pipe here, so the wrapper blocks on it twice: reading the last admission
+    // (before it checks for room) and writing its claim (after). The lock must be held throughout.
+    let Some(t) = Admission::setup("atomic") else { return };
+    t.procs("");
+    let last = t.state.join("admit.last");
+    fs::remove_file(&last).unwrap();
+    assert!(Command::new("mkfifo").arg(&last).status().unwrap().success());
+    let mut proc = t.start();
+    let (done, wrote) = mpsc::channel();
+    let pipe = last.clone();
+    thread::spawn(move || {
+        let r = fs::OpenOptions::new().write(true).open(pipe).and_then(|mut f| f.write_all(b"0\n"));
+        let _ = done.send(r.is_ok());
+    });
+    assert!(wrote.recv_timeout(LOADED).unwrap(), "the wrapper never read the last admission");
+    let lock = t.state.join("admit.lock");
+    for _ in 0..20 {
+        let free = Command::new("flock").arg("-n").arg(&lock).arg("true").status().unwrap().success();
+        assert!(!free, "the lock was free between the check and the claim");
+        sleep(Duration::from_millis(100));
+    }
+    let mut claim = String::new();
+    fs::File::open(&last).unwrap().read_to_string(&mut claim).unwrap();
+    assert!(!claim.trim().is_empty(), "no claim written");
+    let status = proc.exits_within(LOADED);
+    assert!(status.success(), "exited {status}");
 }
 
 #[test]
