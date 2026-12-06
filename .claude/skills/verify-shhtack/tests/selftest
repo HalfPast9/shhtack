@@ -258,6 +258,20 @@ corpus_counts_only_allow_and_deny() {
   [ "$got" = "MISMATCH #1 cand want=allow got=ASK MISMATCH #2 cand want=allow got=NONJSON MISMATCH #3 cand want=allow got=crash(rc=3) MISMATCH #4 cand want=deny got=crash(rc=3) : 2/6 as" ] \
     || { echo "  $got"; return 1; }
 }
+corpus_lines_are_checked() {
+  local bad got
+  printf '{"want":"allow","cmd":"a"}\n{"want":"deny","cmd":"deny"}' > "$tmp/no-final-newline.jsonl"
+  shook heavy_commands --corpus "$tmp/no-final-newline.jsonl" | grep -q ': 2/2 as wanted' || { echo "  last line without a newline"; return 1; }
+  for bad in '2 is blank|{"want":"allow","cmd":"a"}\n\n{"want":"allow","cmd":"b"}' '1 is blank|  ' \
+      '1 is not JSON|nope' '1 is not a JSON object|[1]' '1 has no "want"|{"cmd":"a"}' '1 has no "cmd"|{"want":"deny"}' \
+      '1: "want" must be|{"want":"ask","cmd":"a"}' '2: "cmd" must be|{"want":"allow","cmd":"a"}\n{"want":"allow","cmd":1}'; do
+    printf "${bad#*|}\n" > "$tmp/bad.jsonl"
+    helper_refuses "line ${bad%%|*}" hook heavy_commands --corpus "$tmp/bad.jsonl" || return 1
+  done
+  printf '{"want":"allow","cmd":"two lines\\n"}\n' > "$tmp/newline.jsonl"
+  got=$(shook heavy_commands --corpus "$tmp/newline.jsonl" | sed -n 's/.*(evidence: \(.*\))$/\1/p')
+  [ "$(jq -c .tool_input.command "$got/cand/events.jsonl")" = '"two lines\n"' ] || { echo "  cmd not sent exactly"; return 1; }
+}
 call_dir() { grep -o 'chat=call-[0-9]*' <<< "$1" | head -1 | sed "s|^chat=|$sev/hook/|"; }
 a_call_skips_a_taken_call_dir() {
   local n taken
@@ -444,6 +458,7 @@ check "each --corpus call is its own chat" corpus_calls_are_separate_chats
 check "--corpus runs the --side it is given, and --fresh makes each line a new chat" corpus_honours_side_and_fresh
 check "--corpus counts only ALLOW as allow and DENY as deny" corpus_counts_only_allow_and_deny
 check "--corpus on a hook that doesn't allow or deny is refused" helper_refuses "--corpus" hook prompt_nudges --corpus "$tmp/two.jsonl"
+check "--corpus reads a last line without a newline, refuses a bad line by number, and sends cmd exactly" corpus_lines_are_checked
 check "--corpus with --event is refused" helper_refuses "--corpus" hook heavy_commands --event --corpus "$tmp/two.jsonl"
 check "--corpus with case files is refused" helper_refuses "--corpus" hook heavy_commands --corpus "$tmp/two.jsonl" "$cases/hello"
 check "--said with --event is refused" refuses "--said" prompt_nudges --event --said hi "$cases/at-1000.json"
