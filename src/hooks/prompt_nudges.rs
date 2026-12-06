@@ -137,10 +137,14 @@ const INJECTED_TAGS: [&str; 21] = [
     "bash-exit-code",
     "artifact-content-authored-by-others",
 ];
-const INJECTED_TEXTS: [&str; 3] = [
+const INJECTED_TEXTS: [&str; 7] = [
     "Another Claude session sent a message",
     "A peer session sent a message",
     "This session is being continued from a previous conversation",
+    "# Autonomous loop check",
+    "# Autonomous loop tick",
+    "# /loop tick \u{2014}",
+    "[SCHEDULED TASK - AUTOMATED FIRING OF A CONFIGURED PROMPT]",
 ];
 
 /// A literal matched the way Python's re.IGNORECASE matches it: each ASCII letter also matches its
