@@ -1,7 +1,8 @@
 //! Shell reading for the guards: the simple commands bash would run for a command line (read with
-//! brush-parser, a bash-compatible parser), heredoc bodies dropped from the text, and Python's shlex.split.
+//! brush-parser, a bash-compatible parser) and the directory and variables each runs with, heredoc bodies
+//! dropped from the text, and Python's shlex.split.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -22,11 +23,36 @@ pub struct Word {
 /// A command substitution's text in a word: its output is unknown, and its source isn't the word.
 const SUBSTITUTION_OUTPUT: &str = "$(…)";
 
-/// A simple command bash may run: its `NAME=value` assignments and its words.
-#[derive(Debug, Default)]
+/// What the guards follow through a command line: where it runs and the variables it set. Where bash
+/// may take more than one path (a branch, `a || cd x`), it holds what every path could leave.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    /// Every directory the command may be in. `None` stands for a working directory the event didn't
+    /// give as text.
+    pub cwds: BTreeSet<Option<String>>,
+    /// Variables every path assigned the same text, unexpanded (`$HOME/bin/shhtack-run`). A variable
+    /// bash may not have set this way is missing.
+    pub vars: BTreeMap<String, String>,
+}
+
+impl State {
+    pub fn at(cwd: Option<String>) -> Self {
+        State { cwds: BTreeSet::from([cwd]), vars: BTreeMap::new() }
+    }
+
+    /// What either of two paths may leave.
+    fn or(mut self, other: &State) -> State {
+        self.cwds.extend(other.cwds.iter().cloned());
+        self.vars.retain(|name, text| other.vars.get(name) == Some(text));
+        self
+    }
+}
+
+/// A simple command bash may run, and the state it runs in.
+#[derive(Debug)]
 pub struct SimpleCommand {
-    pub assignments: Vec<(String, Word)>,
     pub words: Vec<Word>,
+    pub state: State,
 }
 
 /// How long reading may take: brush-parser backtracks exponentially on some malformed input (30 unclosed
@@ -38,9 +64,12 @@ const READ_TIME: Duration = Duration::from_secs(2);
 /// command); test builds need more.
 const STACK_PER_OPENER: usize = 16 << 10;
 const MAX_STACK: usize = 1 << 30;
+/// Directories to follow at most: each is a git call for no_merge.
+const MAX_CWDS: usize = 64;
 
-/// Every simple command bash would run for `script`, in order. Err says why it couldn't be read.
-pub fn commands(script: &str) -> Result<Vec<SimpleCommand>, String> {
+/// Every simple command bash would run for `script`, in order, starting in `start`. Err says why it
+/// couldn't be read.
+pub fn commands(script: &str, start: State) -> Result<Vec<SimpleCommand>, String> {
     if script.contains('\0') {
         return Err("it has a NUL byte, which no shell can be handed".into());
     }
@@ -61,7 +90,7 @@ pub fn commands(script: &str) -> Result<Vec<SimpleCommand>, String> {
         .stack_size(stack)
         .spawn(move || {
             let mut walk = Walk::default();
-            let _ = send.send(walk.script(&script).map(|()| walk.out));
+            let _ = send.send(walk.script(&script, start).map(|_| walk.out));
         })
         .map_err(|e| format!("it couldn't start reading it ({e})"))?;
     receive.recv_timeout(READ_TIME).unwrap_or_else(|_| Err("it took too long to read".into()))
@@ -71,13 +100,15 @@ fn options() -> ParserOptions {
     ParserOptions::default()
 }
 
+/// Walks the parsed command the way bash runs it: each method takes the state its part starts in and
+/// returns the state it leaves, which is the one it started in where bash runs the part in a subshell.
 #[derive(Default)]
 struct Walk {
     out: Vec<SimpleCommand>,
 }
 
 impl Walk {
-    fn script(&mut self, script: &str) -> Result<(), String> {
+    fn script(&mut self, script: &str, state: State) -> Result<State, String> {
         let program = match brush_parser::Parser::new(script.as_bytes(), &options()).parse_program() {
             // bash reads an unterminated heredoc to the end of the input (with a warning): end it there.
             Err(ParseError::Tokenizing { inner: TokenizerError::UnterminatedHereDocuments(tags, _), .. }) => {
@@ -88,177 +119,275 @@ impl Walk {
             parsed => parsed,
         }
         .map_err(|e| e.to_string())?;
-        program.complete_commands.iter().try_for_each(|list| self.list(list))
+        program.complete_commands.iter().try_fold(state, |state, list| self.list(list, state))
     }
 
-    fn list(&mut self, list: &ast::CompoundList) -> Result<(), String> {
-        for ast::CompoundListItem(and_or, _) in &list.0 {
-            self.pipeline(&and_or.first)?;
-            for next in &and_or.additional {
-                let (ast::AndOr::And(p) | ast::AndOr::Or(p)) = next;
-                self.pipeline(p)?;
+    /// A subshell, `$(...)` or `<(...)`: what runs in it can't change the caller's state.
+    fn subshell(&mut self, script: &str, state: &State) -> Result<(), String> {
+        self.script(script, state.clone()).map(drop)
+    }
+
+    fn list(&mut self, list: &ast::CompoundList, mut state: State) -> Result<State, String> {
+        for ast::CompoundListItem(and_or, separator) in &list.0 {
+            match separator {
+                ast::SeparatorOperator::Async => drop(self.and_or(and_or, state.clone())?),
+                ast::SeparatorOperator::Sequence => state = self.and_or(and_or, state)?,
             }
         }
-        Ok(())
+        Ok(state)
     }
 
-    fn pipeline(&mut self, p: &ast::Pipeline) -> Result<(), String> {
-        p.seq.iter().try_for_each(|c| self.command(c))
+    /// `a && b || c`: each part runs only where the status before it lets it.
+    fn and_or(&mut self, and_or: &ast::AndOrList, state: State) -> Result<State, String> {
+        let first = self.pipeline(&and_or.first, state)?;
+        let (mut succeeded, mut failed) = (first.clone(), first);
+        for next in &and_or.additional {
+            match next {
+                ast::AndOr::And(p) => {
+                    let ran = self.pipeline(p, succeeded)?;
+                    failed = failed.or(&ran);
+                    succeeded = ran;
+                }
+                ast::AndOr::Or(p) => {
+                    let ran = self.pipeline(p, failed)?;
+                    succeeded = succeeded.or(&ran);
+                    failed = ran;
+                }
+            }
+        }
+        let state = succeeded.or(&failed);
+        if state.cwds.len() > MAX_CWDS {
+            return Err("it changes directory too many ways to follow".into());
+        }
+        Ok(state)
     }
 
-    fn command(&mut self, c: &ast::Command) -> Result<(), String> {
+    /// Each command of `a | b` runs in a subshell.
+    fn pipeline(&mut self, p: &ast::Pipeline, state: State) -> Result<State, String> {
+        match p.seq.as_slice() {
+            [c] => self.command(c, state),
+            seq => {
+                for c in seq {
+                    self.command(c, state.clone())?;
+                }
+                Ok(state)
+            }
+        }
+    }
+
+    fn command(&mut self, c: &ast::Command, state: State) -> Result<State, String> {
         match c {
-            ast::Command::Simple(s) => self.simple(s),
+            ast::Command::Simple(s) => self.simple(s, state),
             ast::Command::Compound(cc, redirects) => {
-                redirects.iter().flat_map(|r| &r.0).try_for_each(|io| self.redirect(io))?;
-                self.compound(cc)
+                redirects.iter().flat_map(|r| &r.0).try_for_each(|io| self.redirect(io, &state))?;
+                self.compound(cc, state)
             }
+            // The body runs when the function is called, which the walk doesn't follow.
             ast::Command::Function(f) => {
-                f.body.1.iter().flat_map(|r| &r.0).try_for_each(|io| self.redirect(io))?;
-                self.compound(&f.body.0)
+                f.body.1.iter().flat_map(|r| &r.0).try_for_each(|io| self.redirect(io, &state))?;
+                self.compound(&f.body.0, state.clone())?;
+                Ok(state)
             }
         }
     }
 
-    fn compound(&mut self, cc: &ast::CompoundCommand) -> Result<(), String> {
+    fn compound(&mut self, cc: &ast::CompoundCommand, state: State) -> Result<State, String> {
         use ast::CompoundCommand as C;
         match cc {
-            C::Arithmetic(a) => self.arithmetic(&a.expr),
+            C::Arithmetic(a) => {
+                self.arithmetic(&a.expr, &state)?;
+                Ok(state)
+            }
             C::ArithmeticForClause(f) => {
                 for e in [&f.initializer, &f.condition, &f.updater].into_iter().flatten() {
-                    self.arithmetic(e)?;
+                    self.arithmetic(e, &state)?;
                 }
-                self.list(&f.body.list)
+                self.repeat(&f.body.list, state)
             }
-            C::BraceGroup(b) => self.list(&b.list),
-            C::Subshell(s) => self.list(&s.list),
+            C::BraceGroup(b) => self.list(&b.list, state),
+            C::Subshell(s) => {
+                self.list(&s.list, state.clone())?;
+                Ok(state)
+            }
             C::ForClause(f) => {
                 for w in f.values.iter().flatten() {
-                    self.word(w)?;
+                    self.word(w, &state)?;
                 }
-                self.list(&f.body.list)
+                let mut state = state;
+                state.vars.remove(&f.variable_name);
+                self.repeat(&f.body.list, state)
             }
             C::CaseClause(c) => {
-                self.word(&c.value)?;
+                self.word(&c.value, &state)?;
+                let mut after = state.clone();
                 for item in &c.cases {
                     for p in &item.patterns {
-                        self.word(p)?;
+                        self.word(p, &state)?;
                     }
                     if let Some(cmd) = &item.cmd {
-                        self.list(cmd)?;
+                        after = after.or(&self.list(cmd, state.clone())?);
                     }
                 }
-                Ok(())
+                Ok(after)
             }
             C::IfClause(i) => {
-                self.list(&i.condition)?;
-                self.list(&i.then)?;
+                let mut tested = self.list(&i.condition, state)?;
+                let mut after = self.list(&i.then, tested.clone())?;
+                let mut has_else = false;
                 for e in i.elses.iter().flatten() {
-                    if let Some(c) = &e.condition {
-                        self.list(c)?;
+                    match &e.condition {
+                        Some(c) => tested = self.list(c, tested)?,
+                        None => has_else = true,
                     }
-                    self.list(&e.body)?;
+                    after = after.or(&self.list(&e.body, tested.clone())?);
                 }
-                Ok(())
+                Ok(if has_else { after } else { after.or(&tested) })
             }
             C::WhileClause(w) | C::UntilClause(w) => {
-                self.list(&w.0)?;
-                self.list(&w.1.list)
+                let tested = self.list(&w.0, state)?;
+                self.repeat(&w.1.list, tested)
             }
-            C::Coprocess(c) => self.command(&c.body),
-            C::ExtendedTest(t) => self.test(&t.expr),
+            C::Coprocess(c) => {
+                self.command(&c.body, state.clone())?;
+                Ok(state)
+            }
+            C::ExtendedTest(t) => {
+                self.test(&t.expr, &state)?;
+                Ok(state)
+            }
         }
     }
 
-    fn test(&mut self, e: &ast::ExtendedTestExpr) -> Result<(), String> {
+    /// A loop body runs zero or more times.
+    fn repeat(&mut self, body: &ast::CompoundList, state: State) -> Result<State, String> {
+        let after = self.list(body, state.clone())?;
+        Ok(state.or(&after))
+    }
+
+    fn test(&mut self, e: &ast::ExtendedTestExpr, state: &State) -> Result<(), String> {
         use ast::ExtendedTestExpr as E;
         match e {
             E::And(a, b) | E::Or(a, b) => {
-                self.test(a)?;
-                self.test(b)
+                self.test(a, state)?;
+                self.test(b, state)
             }
-            E::Not(a) | E::Parenthesized(a) => self.test(a),
-            E::UnaryTest(_, w) => self.word(w).map(drop),
+            E::Not(a) | E::Parenthesized(a) => self.test(a, state),
+            E::UnaryTest(_, w) => self.word(w, state).map(drop),
             E::BinaryTest(_, a, b) => {
-                self.word(a)?;
-                self.word(b).map(drop)
+                self.word(a, state)?;
+                self.word(b, state).map(drop)
             }
         }
     }
 
-    fn redirect(&mut self, io: &ast::IoRedirect) -> Result<(), String> {
+    fn redirect(&mut self, io: &ast::IoRedirect, state: &State) -> Result<(), String> {
         match io {
             ast::IoRedirect::File(_, _, target) => match target {
-                ast::IoFileRedirectTarget::Filename(w) | ast::IoFileRedirectTarget::Duplicate(w) => self.word(w).map(drop),
-                ast::IoFileRedirectTarget::ProcessSubstitution(_, s) => self.list(&s.list),
+                ast::IoFileRedirectTarget::Filename(w) | ast::IoFileRedirectTarget::Duplicate(w) => self.word(w, state).map(drop),
+                ast::IoFileRedirectTarget::ProcessSubstitution(_, s) => self.list(&s.list, state.clone()).map(drop),
                 ast::IoFileRedirectTarget::Fd(_) => Ok(()),
             },
             // A body whose delimiter was quoted is data; otherwise its expansions run.
             ast::IoRedirect::HereDocument(_, doc) if doc.requires_expansion => {
                 let pieces = brush_parser::word::parse_heredoc(&doc.doc.value, &options()).map_err(|e| e.to_string())?;
-                self.pieces(&pieces, &doc.doc.value, &mut Word::default())
+                self.pieces(&pieces, &doc.doc.value, &mut Word::default(), state)
             }
             ast::IoRedirect::HereDocument(..) => Ok(()),
-            ast::IoRedirect::HereString(_, w) | ast::IoRedirect::OutputAndError(w, _) => self.word(w).map(drop),
+            ast::IoRedirect::HereString(_, w) | ast::IoRedirect::OutputAndError(w, _) => self.word(w, state).map(drop),
         }
     }
 
-    fn simple(&mut self, s: &ast::SimpleCommand) -> Result<(), String> {
-        let mut simple = SimpleCommand::default();
+    fn simple(&mut self, s: &ast::SimpleCommand, state: State) -> Result<State, String> {
+        let mut words = Vec::new();
+        // `NAME=value` before a command name sets it for that command only; alone, or after `export` and
+        // the other declaration builtins, it sets a shell variable.
+        let (mut assigned, mut prefix_assigned) = (Vec::new(), Vec::new());
         for item in s.prefix.iter().flat_map(|p| &p.0) {
-            self.item(item, &mut simple, true)?;
+            self.item(item, &mut words, &mut prefix_assigned, &state)?;
         }
         if let Some(w) = &s.word_or_name {
-            let word = self.word(w)?;
-            simple.words.push(word);
+            words.push(self.word(w, &state)?);
         }
         for item in s.suffix.iter().flat_map(|p| &p.0) {
-            self.item(item, &mut simple, false)?;
+            self.item(item, &mut words, &mut assigned, &state)?;
         }
-        self.out.push(simple);
-        Ok(())
+        let mut after = state.clone();
+        let assigned = match words.first().filter(|w| w.lone_var.is_none()).map(|w| w.text.as_str()) {
+            None => prefix_assigned,
+            Some("export" | "declare" | "typeset" | "local" | "readonly") => assigned,
+            _ => Vec::new(),
+        };
+        match words.first().filter(|w| w.lone_var.is_none()).map(|w| w.text.as_str()) {
+            Some("cd") if words.len() <= 2 => {
+                let target = words.get(1).map_or("~", |w| w.text.as_str());
+                // `cd -` and a target bash expands (`cd "$(git rev-parse --show-toplevel)"`) aren't followed.
+                if target != "-" && !target.contains(['$', '`']) {
+                    after.cwds = after.cwds.into_iter().map(|cwd| cwd.map(|cwd| join(&cwd, &expanduser(target)))).collect();
+                }
+            }
+            Some("unset" | "read" | "mapfile" | "readarray") => {
+                for w in &words[1..] {
+                    after.vars.remove(&w.text);
+                }
+            }
+            _ => {}
+        }
+        for (name, value) in assigned {
+            match value {
+                Some(text) => after.vars.insert(name, text),
+                None => after.vars.remove(&name),
+            };
+        }
+        self.out.push(SimpleCommand { words, state });
+        Ok(after)
     }
 
-    /// An assignment before the command name sets a variable; after it (`export W=...`) it's also an
-    /// argument.
-    fn item(&mut self, item: &ast::CommandPrefixOrSuffixItem, simple: &mut SimpleCommand, before_name: bool) -> Result<(), String> {
+    /// One prefix or suffix item: a word, a redirect, a process substitution, or an assignment (its
+    /// text, or None for an array).
+    fn item(
+        &mut self,
+        item: &ast::CommandPrefixOrSuffixItem,
+        words: &mut Vec<Word>,
+        assigned: &mut Vec<(String, Option<String>)>,
+        state: &State,
+    ) -> Result<(), String> {
         use ast::CommandPrefixOrSuffixItem as I;
         match item {
-            I::IoRedirect(io) => self.redirect(io),
+            I::IoRedirect(io) => self.redirect(io, state),
             I::Word(w) => {
-                let word = self.word(w)?;
-                simple.words.push(word);
+                words.push(self.word(w, state)?);
                 Ok(())
             }
             I::AssignmentWord(a, w) => {
                 let value = match &a.value {
-                    ast::AssignmentValue::Scalar(v) => self.word(v)?,
+                    ast::AssignmentValue::Scalar(v) => Some(self.word(v, state)?.text),
                     ast::AssignmentValue::Array(items) => {
                         for (k, v) in items {
                             if let Some(k) = k {
-                                self.word(k)?;
+                                self.word(k, state)?;
                             }
-                            self.word(v)?;
+                            self.word(v, state)?;
                         }
-                        Word::default()
+                        None
                     }
                 };
                 let (ast::AssignmentName::VariableName(name) | ast::AssignmentName::ArrayElementName(name, _)) = &a.name;
-                if !before_name {
-                    let arg = self.word(w)?;
-                    simple.words.push(Word { lone_var: None, ..arg });
+                if !words.is_empty() {
+                    let arg = self.word(w, state)?;
+                    words.push(Word { lone_var: None, ..arg });
                 }
-                simple.assignments.push((name.clone(), value));
+                let value = value.filter(|_| matches!(a.name, ast::AssignmentName::VariableName(_)) && !a.append);
+                assigned.push((name.clone(), value));
                 Ok(())
             }
-            I::ProcessSubstitution(_, sub) => self.list(&sub.list),
+            I::ProcessSubstitution(_, sub) => self.list(&sub.list, state.clone()).map(drop),
         }
     }
 
-    fn word(&mut self, w: &ast::Word) -> Result<Word, String> {
+    fn word(&mut self, w: &ast::Word, state: &State) -> Result<Word, String> {
         let pieces = brush_parser::word::parse(&w.value, &options()).map_err(|e| e.to_string())?;
         let mut word = Word::default();
-        self.pieces(&pieces, &w.value, &mut word)?;
+        self.pieces(&pieces, &w.value, &mut word, state)?;
         let inner = match pieces.as_slice() {
             [p] => match &p.piece {
                 WordPiece::DoubleQuotedSequence(inner) => inner.as_slice(),
@@ -276,7 +405,7 @@ impl Walk {
         Ok(word)
     }
 
-        fn pieces(&mut self, pieces: &[WordPieceWithSource], src: &str, word: &mut Word) -> Result<(), String> {
+    fn pieces(&mut self, pieces: &[WordPieceWithSource], src: &str, word: &mut Word, state: &State) -> Result<(), String> {
         for p in pieces {
             let source = src.get(p.start_index..p.end_index).unwrap_or("");
             match &p.piece {
@@ -287,23 +416,23 @@ impl Walk {
                 }
                 WordPiece::DoubleQuotedSequence(inner) | WordPiece::GettextDoubleQuotedSequence(inner) => {
                     word.has_quotes = true;
-                    self.pieces(inner, src, word)?;
+                    self.pieces(inner, src, word, state)?;
                 }
                 WordPiece::EscapeSequence(e) => word.text.push_str(e.strip_prefix('\\').unwrap_or(e)),
                 WordPiece::CommandSubstitution(s) | WordPiece::BackquotedCommandSubstitution(s) => {
                     word.text.push_str(SUBSTITUTION_OUTPUT);
-                    self.script(s)?;
+                    self.subshell(s, state)?;
                 }
                 WordPiece::ParameterExpansion(e) => {
                     word.text.push_str(source);
                     if let Some(v) = default_or_alternative(e) {
                         let pieces = brush_parser::word::parse(v, &options()).map_err(|e| e.to_string())?;
-                        self.pieces(&pieces, v, &mut Word::default())?;
+                        self.pieces(&pieces, v, &mut Word::default(), state)?;
                     }
                 }
                 WordPiece::ArithmeticExpression(e) => {
                     word.text.push_str(source);
-                    self.arithmetic(e)?;
+                    self.arithmetic(e, state)?;
                 }
                 WordPiece::TildeExpansion(_) => word.text.push_str(source),
             }
@@ -312,9 +441,9 @@ impl Walk {
     }
 
     /// Arithmetic is data (`$((make+1))`), except the substitutions in it.
-    fn arithmetic(&mut self, e: &ast::UnexpandedArithmeticExpr) -> Result<(), String> {
+    fn arithmetic(&mut self, e: &ast::UnexpandedArithmeticExpr, state: &State) -> Result<(), String> {
         let pieces = brush_parser::word::parse_heredoc(&e.value, &options()).map_err(|e| e.to_string())?;
-        self.pieces(&pieces, &e.value, &mut Word::default())
+        self.pieces(&pieces, &e.value, &mut Word::default(), state)
     }
 }
 
@@ -325,6 +454,57 @@ fn default_or_alternative(e: &ParameterExpr) -> Option<&str> {
         | ParameterExpr::AssignDefaultValues { default_value: v, .. }
         | ParameterExpr::UseAlternativeValue { alternative_value: v, .. } => v.as_deref(),
         _ => None,
+    }
+}
+
+/// `os.path.join(a, b)`.
+pub fn join(a: &str, b: &str) -> String {
+    if b.starts_with('/') || a.is_empty() {
+        b.to_string()
+    } else if a.ends_with('/') {
+        format!("{a}{b}")
+    } else {
+        format!("{a}/{b}")
+    }
+}
+
+/// The home directory /etc/passwd gives for the entry whose `field` (0 = name, 2 = uid) is `value`.
+fn passwd_home(field: usize, value: &str) -> Option<String> {
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|line| {
+        let parts: Vec<&str> = line.split(':').collect();
+        (parts.len() >= 7 && parts[field] == value).then(|| parts[5].to_string())
+    })
+}
+
+fn own_uid() -> Option<String> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("Uid:"))?;
+    line.split_whitespace().nth(1).map(str::to_string)
+}
+
+/// `os.path.expanduser(path)`.
+pub fn expanduser(path: &str) -> String {
+    if !path.starts_with('~') {
+        return path.to_string();
+    }
+    let i = path[1..].find('/').map_or(path.len(), |n| n + 1);
+    let home = if i == 1 {
+        match std::env::var_os("HOME") {
+            Some(home) => Some(home.to_string_lossy().into_owned()),
+            None => own_uid().and_then(|uid| passwd_home(2, &uid)),
+        }
+    } else {
+        passwd_home(0, &path[1..i])
+    };
+    let Some(home) = home else {
+        return path.to_string();
+    };
+    let joined = format!("{}{}", home.trim_end_matches('/'), &path[i..]);
+    if joined.is_empty() {
+        "/".into()
+    } else {
+        joined
     }
 }
 
