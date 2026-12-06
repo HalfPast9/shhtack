@@ -41,17 +41,20 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" no_attribution",
-            "timeout": 600
+            "timeout": 600,
+            "onFailure": "block"
           },
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" no_merge",
-            "timeout": 600
+            "timeout": 600,
+            "onFailure": "block"
           },
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/shhtack-hook\" heavy_commands",
-            "timeout": 600
+            "timeout": 600,
+            "onFailure": "block"
           }
         ]
       }
