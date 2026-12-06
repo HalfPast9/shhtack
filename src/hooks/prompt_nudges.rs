@@ -88,6 +88,9 @@ const PHRASES: [Phrase; 7] = [
     },
 ];
 
+/// shhri-mode's "Skills agents run themselves": a nudge for one asks the agent to run it, not to offer it.
+const AGENT_RUNS: [&str; 5] = ["architect", "blast-radius", "interrogate", "show-me-your-work", "no-comments"];
+
 struct Nudge {
     skill: &'static str,
     context: String,
@@ -313,11 +316,12 @@ pub fn run(event: &Value) -> Option<Value> {
     write_json(&state_path, &Json::Obj(sessions));
 
     let Nudge { skill, context, why } = nudge?;
-    let context = format!(
-        "shhtack nudge: {context} End your reply with this line, unless it plainly doesn't fit: \
-         Skill: /pstack:{skill} \u{2014} {why}"
-    );
-    Some(out::context("UserPromptSubmit", &context))
+    let ask = if AGENT_RUNS.contains(&skill) {
+        format!("shhri-mode has you run /pstack:{skill} yourself rather than offer it: read its SKILL.md and follow it.")
+    } else {
+        format!("End your reply with this line, unless it plainly doesn't fit: Skill: /pstack:{skill} \u{2014} {why}")
+    };
+    Some(out::context("UserPromptSubmit", &format!("shhtack nudge: {context} {ask}")))
 }
 
 fn worked_while_away(transcript: Option<&Value>, since: f64, now: f64) -> Option<bool> {

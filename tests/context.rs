@@ -378,6 +378,15 @@ fn phrase_nudge_is_one_skill_line() {
 }
 
 #[test]
+fn a_skill_agents_run_themselves_is_run_not_offered() {
+    let t = Nudges::new();
+    t.prompt("look at the merge guard");
+    let nudge = t.prompt_at("tear this apart", "s1", 1_000_010);
+    assert!(nudge.contains("run /pstack:interrogate yourself"), "{nudge}");
+    assert!(!nudge.contains("Skill: "), "{nudge}");
+}
+
+#[test]
 fn each_skill_once_per_chat() {
     let t = Nudges::new();
     t.prompt_at("look at the planner", "a", 1_000_000);
