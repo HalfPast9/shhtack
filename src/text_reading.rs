@@ -1,6 +1,5 @@
 //! How the guards read a command before brush-parser (0.11's regexes over text), kept for a command
 //! bash accepts but brush-parser 0.5 can't read (`[[ $l =~ ^(#|$) ]]`, `$(case ... esac)`, `select`).
-//! Deciding those the way 0.11 did is never weaker than 0.11, and doesn't deny all of them.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -17,15 +16,11 @@ fn py_regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     })
 }
 
-/// Split on `&&`, `||`, `;`, `|` and newlines: each piece is one simple command. Quotes aren't
-/// respected, so number them first (`number_quotes`) when that matters.
 fn segments(command: &str) -> Vec<&str> {
     static SEGMENT: OnceLock<Regex> = OnceLock::new();
     SEGMENT.get_or_init(|| Regex::new(r"&&|\|\||;|\||\n").expect("valid regex")).split(command).collect()
 }
 
-/// Replace the Nth quoted string ('...' or "..." with backslash escapes) with `'N'`, and return its
-/// text, unquoted the way the shell would, as the Nth item of the list.
 fn number_quotes(command: &str) -> (String, Vec<String>) {
     static QUOTED: OnceLock<Regex> = OnceLock::new();
     static ESCAPE: OnceLock<Regex> = OnceLock::new();
@@ -40,11 +35,6 @@ fn number_quotes(command: &str) -> (String, Vec<String>) {
     (stripped.into_owned(), texts)
 }
 
-// --- heavy_commands -------------------------------------------------------------------------------
-
-/// What can stand before the command's name: `(`, `{`, `!`, the keywords that open a branch or loop
-/// body, variable assignments, `time`, `nice`, `timeout`, `xargs` and its flags, and `$VAR` (the wrapper
-/// when VAR holds its path, else skipped).
 const PREFIX: &str = r"^\s*(?:\(\s*|(?:[{!]|do|then|else|elif|if|while|until|time)\s+|(?:env\s+)?[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nice\s+(?:-n\s*-?\d+\s+)?|timeout\s+\S+\s+|xargs\s+(?:-[0-9A-Za-z]*[adEILnPs]\s+\S+\s+|-\S+\s+)*|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\s+)*";
 const HEAVY: &str = r"(
     (npx\s+|pnpm\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
@@ -64,16 +54,11 @@ const HEAVY: &str = r"(
   | ros2\s+launch\b | gz\s+sim\b
   | next\s+build\b | tsc\b | gradle\b | mvn\b
 )";
-/// Heavy work launched through another runner (uv run, poetry run, xargs), matched anywhere in a segment.
 const ANYWHERE: &str = r"\bpython3?(\.\d+)?\s+-m\s+pytest\b|\b(uv|poetry|pdm|hatch)\s+run\b.*\bpytest\b";
 const LIGHT: &str = r"\s--(version|help)\b|\s-h\s*$";
-/// `W=/path/bin/shhtack-run; $W docker run ...`: the wrapper behind a shell variable set in the same
-/// command.
 const WRAPPER_VAR: &str = r#"\b([A-Za-z_][A-Za-z0-9_]*)=["']?\S*shhtack-run["']?(?:\s|;|&|$)"#;
 const VAR: &str = r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?";
-/// `"$W"` and `"${W}"`: one variable in double quotes, the same command word as `$W`.
 const QUOTED_VAR: &str = r#""\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?""#;
-/// `bash -c '<N>'` once `number_quotes` has run: N numbers the command string.
 const SHELL_C: &str = r"(?:\S*/)?(?:ba|z)?sh\s+(?:-\S+\s+)*-[A-Za-z]*c[A-Za-z]*\s+'(\d+)'";
 
 /// The first segment of `command` that is heavy work not run through the wrapper, stripped.
@@ -87,8 +72,6 @@ pub fn unwrapped_heavy(command: &str) -> Option<String> {
     Some(py_regex(&NUMBERED_RE, r"'\d+'").replace_all(&segment, "''").into_owned())
 }
 
-/// The first segment of `command`, or of a `bash -c` command string in it, that is heavy work not run
-/// through the wrapper. `wrappers` are the variables that hold the wrapper's path.
 fn first_unwrapped(command: &str, wrappers: &HashSet<&str>) -> Option<String> {
     static QUOTED_VAR_RE: OnceLock<Regex> = OnceLock::new();
     static PREFIX_RE: OnceLock<Regex> = OnceLock::new();
@@ -100,7 +83,6 @@ fn first_unwrapped(command: &str, wrappers: &HashSet<&str>) -> Option<String> {
 
     let command = strip_heredocs(command);
     let command = py_regex(&QUOTED_VAR_RE, QUOTED_VAR).replace_all(&command, "$${${1}}");
-    // Text inside heredocs and quotes is data, except the command string of `bash -c`.
     let (command, quoted) = number_quotes(&command);
     let heavy = py_regex(&HEAVY_RE, &format!("(?x){PREFIX}{HEAVY}"));
     for segment in segments(&command) {
@@ -120,8 +102,6 @@ fn first_unwrapped(command: &str, wrappers: &HashSet<&str>) -> Option<String> {
     }
     None
 }
-
-// --- no_merge -------------------------------------------------------------------------------------
 
 /// Whether a segment of `command` pushes, by `pushes(words, cwd)`, from the directory the cds before it
 /// left. A quoted word with a space (`bash -c "..."`) is read as a command too.

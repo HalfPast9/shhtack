@@ -47,8 +47,7 @@ impl State {
         State { cwds: BTreeSet::from([cwd]), vars: BTreeMap::new() }
     }
 
-    /// What either of two paths may leave.
-    fn or(mut self, other: &State) -> State {
+    fn either(mut self, other: &State) -> State {
         self.cwds.extend(other.cwds.iter().cloned());
         self.vars.retain(|name, text| other.vars.get(name) == Some(text));
         self
@@ -58,7 +57,6 @@ impl State {
 /// A program bash may run, with the runners in front of it (`sudo`, `timeout 60`, `bash -c`) peeled off.
 #[derive(Debug)]
 pub struct Program {
-    /// Its name and arguments.
     pub words: Vec<Word>,
     /// The file names of the runners it runs under, outermost first.
     pub runners: Vec<String>,
@@ -74,10 +72,7 @@ const READ_TIME: Duration = Duration::from_secs(2);
 /// command); test builds need more.
 const STACK_PER_OPENER: usize = 16 << 10;
 const MAX_STACK: usize = 1 << 30;
-/// Directories to follow at most: each is a git call for no_merge.
 const MAX_CWDS: usize = 64;
-/// Scripts inside scripts (`eval`, `bash -c`) to follow at most. Each reads the rest of the command
-/// again, so thousands of `eval eval ...` would run the reading out of time.
 const MAX_NESTED_SCRIPTS: usize = 32;
 
 /// Why a command couldn't be read.
@@ -157,17 +152,12 @@ fn options() -> ParserOptions {
     ParserOptions::default()
 }
 
-/// Walks the parsed command the way bash runs it: each method takes the state its part starts in and
-/// returns the state it leaves, which is the one it started in where bash runs the part in a subshell.
 #[derive(Default)]
 struct Walk {
     out: Vec<Program>,
-    /// The runners of the script being walked: `bash` in `sudo bash -c '...'`.
-    runners: Vec<String>,
-    /// What the command before this one in a pipeline prints, when that's known.
-    piped: Option<String>,
-    /// What the simple command just walked prints, when that's known.
-    printed: Option<String>,
+    enclosing_runners: Vec<String>,
+    piped_stdin: Option<String>,
+    last_printed: Option<String>,
     nested: usize,
     too_deep: bool,
 }
@@ -187,7 +177,6 @@ impl Walk {
         program.complete_commands.iter().try_fold(state, |state, list| self.list(list, state))
     }
 
-    /// A subshell, `$(...)` or `<(...)`: what runs in it can't change the caller's state.
     fn subshell(&mut self, script: &str, state: &State) -> Result<(), String> {
         self.script(script, state.clone()).map(drop)
     }
@@ -202,7 +191,6 @@ impl Walk {
         Ok(state)
     }
 
-    /// `a && b || c`: each part runs only where the status before it lets it.
     fn and_or(&mut self, and_or: &ast::AndOrList, state: State) -> Result<State, String> {
         let first = self.pipeline(&and_or.first, state)?;
         let (mut succeeded, mut failed) = (first.clone(), first);
@@ -210,17 +198,17 @@ impl Walk {
             match next {
                 ast::AndOr::And(p) => {
                     let ran = self.pipeline(p, succeeded)?;
-                    failed = failed.or(&ran);
+                    failed = failed.either(&ran);
                     succeeded = ran;
                 }
                 ast::AndOr::Or(p) => {
                     let ran = self.pipeline(p, failed)?;
-                    succeeded = succeeded.or(&ran);
+                    succeeded = succeeded.either(&ran);
                     failed = ran;
                 }
             }
         }
-        let state = succeeded.or(&failed);
+        let state = succeeded.either(&failed);
         if state.cwds.len() > MAX_CWDS {
             return Err("it changes directory too many ways to follow".into());
         }
@@ -234,26 +222,25 @@ impl Walk {
             seq => {
                 for c in seq {
                     self.command(c, state.clone())?;
-                    self.piped = self.printed.take();
+                    self.piped_stdin = self.last_printed.take();
                 }
-                self.piped = None;
+                self.piped_stdin = None;
                 Ok(state)
             }
         }
     }
 
-    /// What `list` prints, when it's one simple command whose output is known (`echo make`).
     fn printed_by(&mut self, list: &ast::CompoundList, state: &State) -> Result<Option<String>, String> {
-        self.printed = None;
+        self.last_printed = None;
         self.list(list, state.clone())?;
         let simple = matches!(list.0.as_slice(), [ast::CompoundListItem(and_or, _)]
             if and_or.additional.is_empty() && matches!(and_or.first.seq.as_slice(), [ast::Command::Simple(_)]));
-        Ok(self.printed.take().filter(|_| simple))
+        Ok(self.last_printed.take().filter(|_| simple))
     }
 
     fn command(&mut self, c: &ast::Command, state: State) -> Result<State, String> {
-        self.printed = None;
-        let piped = self.piped.take();
+        self.last_printed = None;
+        let piped = self.piped_stdin.take();
         let after = match c {
             ast::Command::Simple(s) => return self.simple(s, state, piped),
             ast::Command::Compound(cc, redirects) => {
@@ -262,7 +249,6 @@ impl Walk {
                 }
                 self.compound(cc, state)
             }
-            // The body runs when the function is called, which the walk doesn't follow.
             ast::Command::Function(f) => {
                 for io in f.body.1.iter().flat_map(|r| &r.0) {
                     self.redirect(io, &state)?;
@@ -271,8 +257,7 @@ impl Walk {
                 Ok(state)
             }
         };
-        // What a compound command prints isn't followed.
-        self.printed = None;
+        self.last_printed = None;
         after
     }
 
@@ -310,7 +295,7 @@ impl Walk {
                         self.word(p, &state)?;
                     }
                     if let Some(cmd) = &item.cmd {
-                        after = after.or(&self.list(cmd, state.clone())?);
+                        after = after.either(&self.list(cmd, state.clone())?);
                     }
                 }
                 Ok(after)
@@ -324,9 +309,9 @@ impl Walk {
                         Some(c) => tested = self.list(c, tested)?,
                         None => has_else = true,
                     }
-                    after = after.or(&self.list(&e.body, tested.clone())?);
+                    after = after.either(&self.list(&e.body, tested.clone())?);
                 }
-                Ok(if has_else { after } else { after.or(&tested) })
+                Ok(if has_else { after } else { after.either(&tested) })
             }
             C::WhileClause(w) | C::UntilClause(w) => {
                 let tested = self.list(&w.0, state)?;
@@ -343,10 +328,9 @@ impl Walk {
         }
     }
 
-    /// A loop body runs zero or more times.
     fn repeat(&mut self, body: &ast::CompoundList, state: State) -> Result<State, String> {
         let after = self.list(body, state.clone())?;
-        Ok(state.or(&after))
+        Ok(state.either(&after))
     }
 
     fn test(&mut self, e: &ast::ExtendedTestExpr, state: &State) -> Result<(), String> {
@@ -365,8 +349,6 @@ impl Walk {
         }
     }
 
-    /// Walk a redirect. When it feeds stdin text that's known (a heredoc, `<<< word`, `< <(echo x)`), that
-    /// text; else None.
     fn redirect(&mut self, io: &ast::IoRedirect, state: &State) -> Result<Option<String>, String> {
         let stdin = |fd: &Option<ast::IoFd>| matches!(fd, None | Some(0));
         match io {
@@ -418,7 +400,6 @@ impl Walk {
         match words.first().filter(|w| w.lone_var.is_none()).map(|w| w.text.as_str()) {
             Some("cd") if words.len() <= 2 => {
                 let target = words.get(1).map_or("~", |w| w.text.as_str());
-                // `cd -` and a target bash expands (`cd "$(git rev-parse --show-toplevel)"`) aren't followed.
                 if target != "-" && !target.contains(['$', '`']) {
                     after.cwds = after.cwds.into_iter().map(|cwd| cwd.map(|cwd| join(&cwd, &expanduser(target)))).collect();
                 }
@@ -439,21 +420,20 @@ impl Walk {
         Ok(self.run(&words, &state, stdin.as_deref())?.unwrap_or(after))
     }
 
-    /// Record what `words` runs; the state it leaves when it reads a script in this shell (`eval`).
     fn run(&mut self, words: &[Word], state: &State, stdin: Option<&str>) -> Result<Option<State>, String> {
         let (peeled, runs) = runners::peel(words, &state.vars, stdin);
-        let runners: Vec<String> = self.runners.iter().cloned().chain(peeled).collect();
+        let runners: Vec<String> = self.enclosing_runners.iter().cloned().chain(peeled).collect();
         let (text, same_shell) = match runs {
             Runs::Program(words) => {
-                self.printed = runners::printed(&words, stdin);
+                self.last_printed = runners::printed(&words, stdin);
                 self.out.push(Program { words, runners, state: state.clone() });
                 return Ok(None);
             }
             Runs::Unknown => return Ok(None),
             Runs::Commands(commands) => {
-                let outer = std::mem::replace(&mut self.runners, runners);
+                let outer = std::mem::replace(&mut self.enclosing_runners, runners);
                 let walked = commands.iter().try_for_each(|words| self.run(words, state, None).map(drop));
-                self.runners = outer;
+                self.enclosing_runners = outer;
                 return walked.map(|()| None);
             }
             Runs::Script(text) => (text, false),
@@ -464,16 +444,14 @@ impl Walk {
             return Err(format!("it runs scripts inside scripts more than {MAX_NESTED_SCRIPTS} deep"));
         }
         self.nested += 1;
-        let outer = std::mem::replace(&mut self.runners, runners);
+        let outer = std::mem::replace(&mut self.enclosing_runners, runners);
         let walked = self.script(&text, state.clone());
-        self.runners = outer;
+        self.enclosing_runners = outer;
         self.nested -= 1;
         let after = walked?;
         Ok(same_shell.then_some(after))
     }
 
-    /// One prefix or suffix item: a word, a redirect, a process substitution, or an assignment (its
-    /// text, or None for an array).
     fn item(
         &mut self,
         item: &ast::CommandPrefixOrSuffixItem,
@@ -588,13 +566,11 @@ impl Walk {
         self.index(&e.value, state)
     }
 
-    /// An array index or arithmetic: only its substitutions run.
     fn index(&mut self, text: &str, state: &State) -> Result<(), String> {
         let pieces = brush_parser::word::parse_heredoc(text, &options()).map_err(|e| e.to_string())?;
         self.pieces(&pieces, text, &mut Word::default(), state)
     }
 
-    /// The parts of `${...}` bash expands: `${x:-$(cmd)}`, `${x#$(cmd)}`, `${x:$(cmd)}`, `${a[$(cmd)]}`.
     fn expansion(&mut self, e: &ParameterExpr, state: &State) -> Result<(), String> {
         use ParameterExpr as E;
         let (parameter, texts, arithmetic): (Option<&Parameter>, Vec<&String>, Vec<&ast::UnexpandedArithmeticExpr>) = match e {
@@ -641,7 +617,6 @@ pub fn join(a: &str, b: &str) -> String {
     }
 }
 
-/// The home directory /etc/passwd gives for the entry whose `field` (0 = name, 2 = uid) is `value`.
 fn passwd_home(field: usize, value: &str) -> Option<String> {
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
     passwd.lines().find_map(|line| {
@@ -707,8 +682,6 @@ fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Where each line starts, and where each word that starts a line (after indentation) is: a heredoc's
-/// terminator is found by lookup, not by rescanning the rest of the command for every `<<`.
 struct Lines<'a> {
     newlines: Vec<usize>,
     leading_words: HashMap<&'a str, Vec<usize>>,
@@ -730,13 +703,11 @@ impl<'a> Lines<'a> {
         Lines { newlines, leading_words }
     }
 
-    /// The start of the line after the one holding byte `i`.
     fn next_line(&self, i: usize) -> Option<usize> {
         let n = self.newlines.partition_point(|&n| n < i);
         self.newlines.get(n).map(|n| n + 1)
     }
 
-    /// The first line from byte `from` on that starts with `word`, as the byte index just past it.
     fn terminator(&self, word: &str, from: usize) -> Option<usize> {
         let starts = self.leading_words.get(word)?;
         starts.get(starts.partition_point(|&at| at < from)).map(|at| at + word.len())

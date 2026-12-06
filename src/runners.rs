@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use crate::shell::Word;
 
-/// A program that runs the command given after its options (`sudo -u bob make`).
 struct Runner {
     names: &'static [&'static str],
     short_with_value: &'static str,
@@ -36,7 +35,6 @@ const RUNNERS: &[Runner] = &[
     Runner { names: &["command"], short_with_value: "", long_with_value: &[], operands: 0 },
     // `taskset 0x3 make`, `taskset -c 0-3 make`: the CPU mask or list is the operand.
     Runner { names: &["taskset"], short_with_value: "", long_with_value: &[], operands: 1 },
-    // `flock /tmp/lock make`, and `flock /tmp/lock -c 'make'` (read in `peel`).
     Runner { names: &["flock"], short_with_value: "wE", long_with_value: &["timeout", "conflict-exit-code"], operands: 1 },
     Runner { names: &["shhtack-run"], short_with_value: "", long_with_value: &[], operands: 0 },
 ];
@@ -44,7 +42,6 @@ const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
 
 /// What a simple command runs once the runners in front of it are peeled off.
 pub enum Runs {
-    /// A program and its arguments.
     Program(Vec<Word>),
     /// A script another shell reads: `bash -c '...'`.
     Script(String),
@@ -70,8 +67,6 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
                 words = &words[1..];
                 continue;
             }
-            // `c=cargo; $c test` runs what the variable was set to, when that's text with no expansions.
-            // The words after it are still read on their own: `W=/x/bin/foo; $W cargo test` may run them.
             if let Some(text) = vars.get(var).filter(|text| !text.contains(['$', '`'])) {
                 let named: Vec<Word> = if first.has_quotes {
                     vec![Word { text: text.clone(), ..Word::default() }]
@@ -84,7 +79,6 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
                 }
                 return (runners, Runs::Commands(commands));
             }
-            // `$X make` runs make when X is empty; a quoted word after it may be an argument.
             words = &words[1..];
             match words.first() {
                 Some(next) if !next.has_quotes => continue,
@@ -142,9 +136,6 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
     }
 }
 
-/// The programs that hand their arguments to a shell, or run several commands: `watch 'make'`,
-/// `script -c 'make'`, `nix-shell --run 'make'`, `env -S 'make -j8'`, `parallel 'make' ::: a`,
-/// `find . -exec make {} +`, `flock -c 'make' /tmp/lock`, `ssh host 'make'`, `su -c 'make'`.
 fn runs_a_script(name: &str, args: &[Word]) -> Option<Runs> {
     let text = |words: &[Word]| words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
     match name {
@@ -219,7 +210,6 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// The words after a runner's options and operands.
 fn after_options<'a>(words: &'a [Word], runner: &Runner) -> &'a [Word] {
     let mut i = 0;
     while let Some(word) = words.get(i) {
@@ -236,7 +226,6 @@ fn after_options<'a>(words: &'a [Word], runner: &Runner) -> &'a [Word] {
     words.get(i + runner.operands..).unwrap_or_default()
 }
 
-/// `-u bob` and `--user bob`, not `-ubob` or `--user=bob`.
 fn takes_next_word(option: &str, runner: &Runner) -> bool {
     match option.strip_prefix("--") {
         Some(long) => runner.long_with_value.contains(&long),
@@ -248,13 +237,9 @@ fn is_assignment(text: &str) -> bool {
     text.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
-/// Where a shell reads its script from.
 enum ShellScript<'a> {
-    /// `bash -c 'make'`
     Command(&'a Word),
-    /// `bash script.sh`, `bash <(echo make)`
     File(&'a Word),
-    /// `bash`, `bash -s`
     Stdin,
 }
 
