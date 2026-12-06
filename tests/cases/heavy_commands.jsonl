@@ -211,3 +211,16 @@
 {"want": "allow", "from": "r3", "cmd": "npx nx test ros --help"}
 {"want": "allow", "from": "r3", "cmd": "docker compose --version"}
 {"want": "allow", "from": "r3", "cmd": "make --version"}
+{"want": "deny", "from": "r3", "cmd": "tmux send-keys \"cargo build\" Enter"}
+{"want": "deny", "from": "r3", "cmd": "tmux send-keys -t build:0 'make -j8' C-m"}
+{"want": "deny", "from": "r3", "cmd": "tmux send -t x cargo Space build Enter"}
+{"want": "deny", "from": "r3", "cmd": "tmux new -d -s x \\; send-keys -t x 'cargo test' Enter"}
+{"want": "deny", "from": "r3", "cmd": "tmux -L sock send-keys -l 'cargo build'"}
+{"want": "deny", "from": "r3", "cmd": "tmux send-keys -H 6d 61 6b 65 0a"}
+{"want": "deny", "from": "r3", "cmd": "tmux send-keys -X copy-pipe-and-cancel 'make all'"}
+{"want": "deny", "from": "r3", "cmd": "screen -S work -X stuff 'cargo build^M'"}
+{"want": "deny", "from": "r3", "cmd": "screen -dr work -X stuff \"make -j8\\n\""}
+{"want": "allow", "from": "r3", "cmd": "tmux send-keys -t x 'git status' Enter"}
+{"want": "allow", "from": "r3", "cmd": "tmux send-keys -t x C-c"}
+{"want": "allow", "from": "r3", "cmd": "tmux ls && screen -ls"}
+{"want": "allow", "from": "r3", "cmd": "screen -S work -X stuff 'ls^M'"}
