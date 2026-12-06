@@ -165,8 +165,13 @@ fn phrases(text: &str, first_prompt: bool) -> impl Iterator<Item = &'static Phra
     })
 }
 
-fn is_slash_command(prompt: &str) -> bool {
-    prompt.trim_start_matches(py::is_space).starts_with('/')
+/// The command a prompt runs, such as `pstack:teach` for `/pstack:teach the planner`. A first word
+/// with a second `/` is a path, which Shri typed.
+fn slash_command(prompt: &str) -> Option<&str> {
+    let name = prompt.strip_prefix('/')?.split(char::is_whitespace).next()?;
+    let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-'));
+    is_name.then_some(name)
 }
 
 fn without_pastes_or_quotes(prompt: &str) -> String {
@@ -210,7 +215,7 @@ pub fn run(event: &Value) -> Option<Value> {
     };
     let now_f = py::num(&now);
     let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
-    let typed = (!is_slash_command(prompt)).then(|| normalize(&without_pastes_or_quotes(prompt)));
+    let typed = slash_command(prompt).is_none().then(|| normalize(&without_pastes_or_quotes(prompt)));
     let cwd = match str_field(event, "cwd") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir().expect("cwd"),
