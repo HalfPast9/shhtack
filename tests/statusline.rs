@@ -26,8 +26,12 @@ fn strip_ansi(s: &str) -> String {
 
 /// Render `input` with a fresh /context cache for its folder, so the script never starts `claude`.
 fn render(name: &str, input: serde_json::Value, env: &[(&str, &str)]) -> String {
+    render_in(name, "project", input, env)
+}
+
+fn render_in(name: &str, folder: &str, input: serde_json::Value, env: &[(&str, &str)]) -> String {
     let tmp = scratch(name);
-    let cwd = tmp.join("project");
+    let cwd = tmp.join(folder);
     std::fs::create_dir_all(&cwd).unwrap();
     let cache = tmp.join("cache/claude-statusline");
     std::fs::create_dir_all(&cache).unwrap();
@@ -43,7 +47,10 @@ fn render(name: &str, input: serde_json::Value, env: &[(&str, &str)]) -> String 
     std::fs::write(cache.join(format!("ctx-{}", hash.trim())), "3000 12000 2000 0 0 1000 4000 33000\n").unwrap();
 
     let mut input = input;
-    input["workspace"]["current_dir"] = cwd.to_str().unwrap().into();
+    input["cwd"] = cwd.to_str().unwrap().into();
+    if input["workspace"].is_object() || input["workspace"].is_null() {
+        input["workspace"]["current_dir"] = cwd.to_str().unwrap().into();
+    }
     let mut cmd = Command::new(script("statusline.sh"));
     cmd.env("XDG_CACHE_HOME", tmp.join("cache"))
         .env_remove("SHHTACK_STATUSLINE_LABEL")
@@ -120,6 +127,32 @@ fn an_empty_display_name_falls_back_to_the_model_id() {
     input["effort"] = serde_json::json!({ "level": "high" });
     let line = render("noname", input, &[]).lines().next().unwrap().to_string();
     assert!(line.starts_with(" CLAUDE  claude-test high  "), "{line}");
+}
+
+#[test]
+fn a_fractional_context_percent_reads_whole_and_sizes_the_window() {
+    let mut input = session();
+    input["context_window"]["used_percentage"] = serde_json::json!(12.7);
+    let out = render("fraction", input, &[]);
+    assert!(out.lines().next().unwrap().contains(" 13% 84k"), "{out}");
+    assert!(out.lines().nth(1).unwrap().contains("free 544k"), "{out}");
+}
+
+#[test]
+fn a_model_or_workspace_that_is_not_an_object_still_draws_the_line() {
+    let mut input = session();
+    input["model"] = "claude-plain".into();
+    input["workspace"] = "elsewhere".into();
+    let line = render("shapes", input, &[]).lines().next().unwrap_or_default().to_string();
+    assert!(line.starts_with(" CLAUDE  claude-plain  "), "{line}");
+    assert!(line.contains("/project │"), "{line}");
+}
+
+#[test]
+fn a_unit_separator_in_the_folder_name_keeps_the_fields_apart() {
+    let line = render_in("unitsep", "a\u{1f}b", session(), &[]).lines().next().unwrap_or_default().to_string();
+    assert!(line.starts_with(" CLAUDE  Test Model  "), "{line}");
+    assert!(line.contains("a\u{1f}b │") && line.contains(" 42% 84k"), "{line}");
 }
 
 #[test]

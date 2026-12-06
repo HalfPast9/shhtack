@@ -414,3 +414,68 @@ test('an agent with no effort set whose request carried a null one shows no effo
   const [top] = await rowsOf($)
   expect(top).toStartWith(' Explore  Haiku 5.5  find the flaky test │')
 })
+
+for (const [what, sep] of [
+  ['dim spaces', '\x1b[2m │ \x1b[0m'],
+  ['bold spaces', '\x1b[1m │ \x1b[0m'],
+  ['a background', '\x1b[44m │ \x1b[0m'],
+  ['no-break spaces', ' │ '],
+  ['tabs', '\t│\t'],
+] as const) {
+  test(`a status line whose separators have ${what} parses as the main session's`, async ($, on) => {
+    agents(on, [EXPLORER])
+    const text = SCRIPT_OUTPUT.replaceAll(' \x1b[2m│\x1b[0m ', sep)
+    await view($)
+    await rowsOf($, { text })
+    const cards = await cardLines($)
+    expect(cards).toContain('Working folder: ~/code/app')
+    expect(cards).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
+
+    await view($, 'a1')
+    const [top] = await rowsOf($, { text })
+    expect(top).toContain('5h 67%')
+  })
+}
+
+test('a row whose clusters fit is drawn whole, and a cut never splits a cluster', async ($, on) => {
+  agents(on, [])
+  await view($)
+  const family = '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}'
+  const nfd = 'cafe\u0301'
+  const text = SCRIPT_OUTPUT.replace('~/code/app', `~/${family}${nfd}`)
+  const row = MAIN_ROWS[0]?.replace('~/code/app', `~/${family}${nfd}`) ?? ''
+  const width = [...row].length - 4
+  const before = row.slice(0, row.indexOf(family))
+
+  expect((await rowsOf($, { text, columns: width }))[0]).toBe(row)
+  expect((await rowsOf($, { text, columns: before.length + 2 }))[0]).toBe(`${before}…`)
+})
+
+test("the statusLine setting's padding sits and cuts the row as Claude Code's own line does", async ($, on) => {
+  agents(on, [])
+  on('settings.read', () => ({ value: { statusLine: { type: 'command', command: 'x', padding: 4 } } }))
+  await view($)
+
+  const ui = await $.ui.mount({ ...STATUS, props: { ...STATUS_PROPS, columns: 40 } })
+  expect((await ui.find({ key: 'statusline' }))?.props.paddingX).toBe(4)
+  expect((await ui.find({ key: 'row-0' }))?.text).toBe(`${MAIN_ROWS[0]?.slice(0, 31)}…`)
+  await ui.unmount()
+})
+
+test("control characters in an agent's fields are drawn as spaces", async ($, on) => {
+  agents(on, [{ ...EXPLORER, description: 'line one\nline two\x07' }])
+  await view($, 'a1')
+
+  const [top] = await rowsOf($)
+  expect(top).toContain(' line one line two  │')
+  expect(await cardLines($)).toContain('Task: line one line two ')
+})
+
+test('a 256-colour index or RGB value out of range draws no invalid colour', async ($, on) => {
+  agents(on, [])
+  await view($)
+
+  const { texts } = await textsOf($, '\x1b[38;5;300mA\x1b[0m \x1b[38;2;300;0;0mB')
+  expect(texts.find(t => t.text === 'A')?.props.color).toBeUndefined()
+  expect(texts.find(t => t.text === 'B')?.props.color).toBe('#ff0000')
+})
