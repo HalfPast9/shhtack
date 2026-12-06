@@ -1213,6 +1213,10 @@ fn fold(path: &str) -> String {
 /// worktree add`, `git init`, `git submodule add`, `gh repo clone|fork|create`.
 pub fn makes_repositories(script: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
+    // Building the pattern costs more than most commands take to read: only for a command that may match.
+    if !["clone", "worktree", "init", "submodule", "fork", "create"].iter().any(|word| script.contains(word)) {
+        return false;
+    }
     let r = R.get_or_init(|| {
         Regex::new(r"\bgit(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+(?:clone|worktree|init|submodule)\b|\bgh\s+repo\s+(?:clone|fork|create)\b").expect("valid regex")
     });
