@@ -165,9 +165,17 @@ fn repeated_correction_nudges_correct_once() {
     assert!(nudge.contains("/pstack:correct"));
     assert!(nudge.contains("acted before go"));
     assert_eq!(t.prompt_at("i didnt say go", "b", 1_100_200), "");
-    // Once nudged, the class stays quiet in this repo for the rest of the 14-day window, in any chat.
-    t.prompt_at("check the estimator", "c", 1_200_000);
-    assert_eq!(t.prompt_at("dont touch that", "c", 1_200_100), "");
+}
+
+#[test]
+fn correct_nudge_stays_quiet_for_the_window_in_any_chat() {
+    let t = Nudges::new();
+    t.prompt_at("look", "a", 1_000_000);
+    t.prompt_at("dont touch that", "a", 1_000_100);
+    t.prompt_at("look", "b", 1_000_200);
+    assert!(t.prompt_at("dont edit that", "b", 1_000_300).contains("/pstack:correct"));
+    t.prompt_at("look", "c", 1_200_000);
+    assert_eq!(t.prompt_at("dont touch it", "c", 1_200_100), "");
 }
 
 #[test]
@@ -240,7 +248,6 @@ fn data_files_keep_the_python_format() {
     );
 }
 
-/// The `Skill:` line at the end of a nudge, which the agent copies to the end of its reply.
 fn skill_line(nudge: &str) -> &str {
     let line = &nudge[nudge.find("Skill: ").expect("nudge has a Skill: line")..];
     assert_eq!(nudge.matches("Skill: ").count(), 1, "{nudge}");
@@ -271,17 +278,16 @@ fn each_skill_once_per_chat() {
 fn one_nudge_per_prompt_and_the_rest_wait() {
     let t = Nudges::new();
     t.prompt("start the sim run");
-    // Back after 4h with a how question: the question wins, ketchup waits for the next long gap.
     let nudge = t.prompt_at("how does the sim work", "s1", 1_000_000 + 4 * 3600);
     assert!(skill_line(&nudge).starts_with("Skill: /pstack:how "), "{nudge}");
     assert!(t.prompt_at("ok", "s1", 1_000_000 + 8 * 3600).contains("/pstack:ketchup"));
 }
 
-/// A transcript with one assistant record at each time (seconds since the epoch, under a day).
 fn transcript_at(dir: &Path, times: &[i64]) -> PathBuf {
     let lines: Vec<String> = times
         .iter()
         .map(|t| {
+            assert!(*t < 31 * 86_400, "stamps are built for January 1970");
             let stamp = format!("1970-01-{:02}T{:02}:{:02}:{:02}.000Z", 1 + t / 86_400, t % 86_400 / 3600, t % 3600 / 60, t % 60);
             json!({"type": "assistant", "timestamp": stamp, "message": {"model": "claude", "role": "assistant"}}).to_string()
         })
