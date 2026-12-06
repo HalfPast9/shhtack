@@ -40,6 +40,9 @@ const MAX_STACK: usize = 1 << 30;
 
 /// Every simple command bash would run for `script`, in order. Err says why it couldn't be read.
 pub fn commands(script: &str) -> Result<Vec<SimpleCommand>, String> {
+    if script.contains('\0') {
+        return Err("it has a NUL byte, which no shell can be handed".into());
+    }
     let openers = script.bytes().filter(|b| b"({[`!".contains(b)).count()
         + script.matches("&&").count()
         + script.matches("||").count()
