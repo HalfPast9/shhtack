@@ -3,17 +3,64 @@ set -eu
 bin=$(cd -- "$(dirname -- "$0")/../bin" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-selftest.XXXX")
 export XDG_STATE_HOME=$tmp/state
-fails=0 run=
+fails=0 runs=()
 finish() {
-  [ -z "$run" ] || SHHTACK_VERIFY_RUN=$run "$bin/cleanup" > /dev/null || true
+  local r
+  for r in "${runs[@]}"; do SHHTACK_VERIFY_RUN=$r "$bin/cleanup" > /dev/null 2>&1 || true; done
   if [ "$fails" = 0 ]; then rm -rf -- "$tmp"; else echo "kept $tmp"; fi
 }
 trap finish EXIT
+prep() {
+  local out
+  out=$("$bin/prep" "$@") || return 1
+  runs+=("${out#SHHTACK_VERIFY_RUN=}")
+}
 
-out=$("$bin/prep" live)
-run=${out#SHHTACK_VERIFY_RUN=}
+prep live
+run=${runs[0]}
 export SHHTACK_VERIFY_RUN=$run
 base_root=$(. "$run/run.env" && printf '%s' "$BASE_ROOT")
+
+# A stub plugin whose two sides differ: its hook logs each event to its data dir and prints its side
+# (from the file `side`), the event's session_id, how many events its data dir has seen and the
+# event's clock. A guard case denies when the command says "deny". The candidate is a local commit.
+stub=$tmp/stub
+g() { git -c user.name=selftest -c user.email=selftest@example.invalid -c init.defaultBranch=main "$@"; }
+g init -q --bare "$stub.git"
+g clone -q "$stub.git" "$stub" 2> /dev/null
+mkdir -p "$stub/bin"
+cat > "$stub/bin/shhtack-hook" <<'EOF'
+#!/bin/sh
+stale() {
+  return 1
+}
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+event=$(cat)
+printf '%s\n' "$event" >> "$CLAUDE_PLUGIN_DATA/events.jsonl"
+seen=$(wc -l < "$CLAUDE_PLUGIN_DATA/events.jsonl")
+printf '%s' "$event" | jq -c --arg side "$(cat "$root/side")" --argjson seen "$seen" '
+  "\($side) chat=\(.session_id) seen=\($seen) now=\(.now // "-")" as $r
+  | if .tool_input then {hookSpecificOutput: {permissionDecisionReason: $r,
+      permissionDecision: (if (.tool_input.command | test("deny")) then "deny" else "allow" end)}}
+    else {hookSpecificOutput: {additionalContext: $r}} end'
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$stub/bin/shhtack-run"
+chmod +x "$stub/bin/shhtack-hook" "$stub/bin/shhtack-run"
+echo base > "$stub/side"
+g -C "$stub" add -A
+g -C "$stub" commit -q -m base
+g -C "$stub" push -q origin HEAD:main
+g -C "$stub" switch -q -c cand
+echo cand > "$stub/side"
+g -C "$stub" commit -q -am cand
+cand_sha=$(g -C "$stub" rev-parse HEAD)
+g -C "$stub" switch -q main
+SHHTACK_VERIFY_BASELINE=$stub prep "$cand_sha" 2> /dev/null
+srun=${runs[1]}
+unset SHHTACK_VERIFY_BASELINE
+other=$tmp/other
+git init -q "$other"
 
 cases=$tmp/cases
 mkdir -p "$cases"
@@ -32,8 +79,7 @@ check() {
 decisions() { "$bin/hook" "$@" | awk '{print $2 "=" $3}' | paste -sd' '; }
 
 other_baseline_refused() {
-  local other=$tmp/other err
-  git init -q "$other"
+  local err
   if err=$(SHHTACK_VERIFY_BASELINE=$other "$bin/hook" prompt_nudges "$cases/hello" 2>&1 > /dev/null); then return 1; fi
   case $err in *"$base_root"*) ;; *) return 1 ;; esac
 }
@@ -65,6 +111,55 @@ refuses() {
   case $err in *"$want"*) ;; *) return 1 ;; esac
 }
 
+
+s() { SHHTACK_VERIFY_RUN=$srun "$@"; }
+shook() { s "$bin/hook" "$@"; }
+sev=$srun/evidence
+scratch=$(. "$srun/run.env" && printf '%s' "$SCRATCH")
+
+side_picks_the_checkout() {
+  [ "$(shook prompt_nudges --side base "$cases/hello" | cut -d' ' -f2,7)" = "base 'base" ] \
+    && [ "$(shook prompt_nudges --side cand "$cases/hello" | cut -d' ' -f2,7)" = "cand 'cand" ] \
+    && [ "$(shook prompt_nudges "$cases/hello" | cut -d' ' -f2,7 | paste -sd' ')" = "cand 'cand base 'base" ]
+}
+doctor_reports_the_runs_baseline() {
+  s "$bin/doctor" 2> /dev/null | grep -qxF "ok    baseline $stub at $(git -C "$stub" rev-parse --short main) on main"
+}
+fresh_cases_are_separate_chats() {
+  local got
+  got=$(shook prompt_nudges --fresh --side cand "$cases/hello" "$cases/hello")
+  [ "$(grep -c ' seen=1 ' <<< "$got")" = 2 ] && [ "$(grep -o 'chat=[^ ]*' <<< "$got" | sort -u | wc -l)" = 2 ]
+}
+corpus_calls_are_separate_chats() {
+  printf '{"want":"allow","cmd":"corpus-marker a"}\n{"want":"deny","cmd":"corpus-marker deny b"}\n' > "$tmp/corpus.jsonl"
+  shook heavy_commands --corpus "$tmp/corpus.jsonl" | grep -q ': 2/2 as wanted' || return 1
+  shook heavy_commands --corpus "$tmp/corpus.jsonl" | grep -q ': 2/2 as wanted' || return 1
+  local logs
+  logs=$(grep -rl --include=events.jsonl corpus-marker "$sev/hook")
+  [ "$(wc -l <<< "$logs")" = 2 ] && [ "$(cat $logs | wc -l)" = 4 ]
+}
+baseline_spellings_accepted() {
+  ln -s "$stub" "$tmp/stub-link"
+  SHHTACK_VERIFY_BASELINE=$stub/./ shook prompt_nudges --side cand "$cases/hello" > /dev/null \
+    && SHHTACK_VERIFY_BASELINE=$tmp/stub-link shook prompt_nudges --side cand "$cases/hello" > /dev/null
+}
+every_helper_refuses_another_baseline() {
+  local helper err
+  for helper in doctor oracle live cleanup hook; do
+    if err=$(SHHTACK_VERIFY_BASELINE=$other s "$bin/$helper" prompt_nudges "$tmp/no-such-case" 2>&1); then return 1; fi
+    case $err in *"prep fixed this run's baseline as $stub"*) ;; *) echo "  $helper: ${err%%$'\n'*}"; return 1 ;; esac
+  done
+  [ -d "$scratch" ]
+}
+cleanup_keeps_the_evidence() {
+  shook prompt_nudges --session keep --side cand "$cases/hello" > /dev/null
+  local chat
+  chat=$(shook prompt_nudges --side cand "$cases/hello" | grep -o 'chat=[^ ]*')
+  s "$bin/cleanup" > /dev/null
+  [ ! -e "$scratch" ] && [ -s "$sev/results.txt" ] \
+    && [ -s "$sev/hook/sessions/keep/cand/events.jsonl" ] && [ -s "$sev/hook/${chat#chat=}/cand/events.jsonl" ]
+}
+
 check "SHHTACK_VERIFY_BASELINE naming another checkout makes hook refuse" other_baseline_refused
 check "SHHTACK_VERIFY_BASELINE naming the run's baseline is accepted" same_baseline_accepted
 check "each hook call is a new chat by default" calls_are_separate_chats
@@ -74,4 +169,14 @@ check "--fresh makes each case a new chat" fresh_gives_each_case_a_new_chat
 check "--fresh with --session is refused" refuses "--fresh" prompt_nudges --fresh --session s2 "$cases/hello"
 check "--now on a guard hook is refused" refuses "--now" no_merge --now 1000 "$cases/hello"
 check "--now that is not a number is refused" refuses "--now" prompt_nudges --now soon "$cases/hello"
+check "--now with two dots is refused" refuses "--now" prompt_nudges --now 1.2.3 "$cases/hello"
+check "--now with --event is refused" refuses "--now" prompt_nudges --event --now 1000 "$cases/at-1000.json"
+check "--session outside letters, digits, _ and - is refused" refuses "--session" prompt_nudges --session ../../../escape "$cases/hello"
+check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
+check "doctor checks the run's baseline, not the default one" doctor_reports_the_runs_baseline
+check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats
+check "each --corpus call is its own chat" corpus_calls_are_separate_chats
+check "the run's baseline spelled with ./ or through a symlink is accepted" baseline_spellings_accepted
+check "every helper refuses a baseline other than the run's" every_helper_refuses_another_baseline
+check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
 [ "$fails" = 0 ]
