@@ -1107,6 +1107,12 @@ fn cd(words: &[Word], state: &State) -> Option<Cwds> {
             target
         }
     };
+    // `~+` is $PWD, `~-` $OLDPWD, and `~N`, `~+N`, `~-N` entries of the directory stack.
+    let user = target.split('/').next().and_then(|t| t.strip_prefix('~')).unwrap_or("x");
+    let index = user.strip_prefix(['+', '-']).unwrap_or(user);
+    if (index.len() < user.len() || !index.is_empty()) && index.bytes().all(|b| b.is_ascii_digit()) {
+        return unknown();
+    }
     let target = expanduser(&target);
     let relative = !target.starts_with('/') && !target.starts_with("./") && !target.starts_with("../") && target != "." && target != "..";
     let cdpath: Vec<String> = match state.vars.get("CDPATH") {
@@ -1572,5 +1578,22 @@ mod tests {
         assert!(!runs(top, "git push origin main") && runs(top, "ls"));
         assert_eq!(strip_heredocs(top), "cat \nls");
         assert!(runs("y=$(cat <<EOF\nEOFabc\nEOF\n); ls", "ls"));
+    }
+
+    fn cwds_of(script: &str, program: &str) -> Vec<Option<String>> {
+        let programs = programs(script, Some("/r".into())).unwrap_or_else(|e| panic!("{script:?}: {}", e.why));
+        let found = programs.iter().find(|p| p.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") == program);
+        found.unwrap_or_else(|| panic!("{script:?} runs no {program}")).cwds.iter().cloned().collect()
+    }
+
+    #[test]
+    fn a_cd_to_the_directory_stack_goes_somewhere_unknown() {
+        // `~+` is $PWD, `~-` $OLDPWD and `~N`, `~+N`, `~-N` entries of the directory stack.
+        for target in ["~-", "~+", "~1", "~+1", "~-2", "~-/x", "~+/x"] {
+            for cd in ["cd", "pushd"] {
+                assert_eq!(cwds_of(&format!("{cd} {target}; git push"), "git push"), [Some(UNKNOWN_DIR.into())], "{cd} {target}");
+            }
+        }
+        assert_eq!(cwds_of("cd ~root; git push", "git push"), [Some(passwd_home(0, "root").unwrap())]);
     }
 }
