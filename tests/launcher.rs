@@ -246,6 +246,20 @@ fn a_binary_that_never_answers_is_rebuilt_once() {
 }
 
 #[test]
+fn a_binary_repaired_in_place_runs() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::cached("repaired in place");
+    let silent = plugin.root.join("silent");
+    executable(&silent, "#!/bin/sh\nexit 0\n");
+    plugin.cargo_builds_when_missing(&silent);
+    assert_launcher_denies("before the repair", &plugin);
+    let calls = plugin.cargo_calls();
+    fs::write(plugin.bin(), fs::read(HOOKS).unwrap()).unwrap();
+    assert_guard_runs("after the repair", &plugin);
+    assert_eq!(plugin.cargo_calls(), calls, "cargo ran for a binary that answers");
+}
+
+#[test]
 fn a_hanging_binary_is_denied_and_frees_the_lock() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::cached("hang");
