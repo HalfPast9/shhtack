@@ -506,6 +506,29 @@ fn a_command_line_file_that_cant_be_written_still_updates_the_chat() {
 }
 
 #[test]
+fn a_new_chats_first_command_stays_fast_with_many_stored_chats() {
+    let t = Nudges::new();
+    let chats = 5_000;
+    let fnv1a = |text: &str| text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    fs::create_dir_all(t.tmp.0.join("commands")).unwrap();
+    let mut store = serde_json::Map::new();
+    for n in 0..chats {
+        let chat = format!("c{n}");
+        fs::write(t.tmp.0.join(format!("commands/{:016x}.json", fnv1a(&chat))), "[]").unwrap();
+        store.insert(chat, json!({"last": 1_000, "prompts": 1, "nudged": []}));
+    }
+    fs::write(t.tmp.0.join("sessions.json"), Value::Object(store).to_string()).unwrap();
+    let ordinary = std::time::Instant::now();
+    t.prompt_at("look at the planner", "x", 2_000);
+    let ordinary = ordinary.elapsed();
+    let first_command = std::time::Instant::now();
+    t.prompt_at("/pstack:interrogate the planner", "y", 2_000);
+    let first_command = first_command.elapsed();
+    assert_eq!(fs::read_dir(t.tmp.0.join("commands")).unwrap().count(), chats + 1);
+    assert!(first_command < ordinary * 2, "{first_command:?} vs an ordinary prompt's {ordinary:?}");
+}
+
+#[test]
 fn a_stored_record_without_command_lines_still_loads() {
     let t = Nudges::new();
     let state = t.tmp.0.join("sessions.json");
