@@ -298,34 +298,86 @@ fn config_sets(args: &[String], wanted: fn(&str, Option<&str>) -> bool) -> bool 
     !args.iter().any(|a| READS.contains(&a.as_str())) && (0..args.len()).any(|i| wanted(&args[i], args.get(i + 1).map(String::as_str)))
 }
 
+/// `git checkout -h` and `git switch -h` (git 2.51.0): short letters that take a value, long names that
+/// take one (`--name value` or `--name=value`), and flags. `-t`/`--track` and `--recurse-submodules` take
+/// a value only after `=`; each long name may also be given as `--no-NAME`.
+const CHECKOUT_SHORT_VALUES: &str = "bBUcC";
+const CHECKOUT_SHORT_FLAGS: &str = "lqmdftp23";
+const CHECKOUT_LONG_VALUES: &[&str] = &["conflict", "orphan", "unified", "inter-hunk-context", "pathspec-from-file", "create", "force-create"];
+const CHECKOUT_LONG_FLAGS: &[&str] = &[
+    "guess", "overlay", "quiet", "recurse-submodules", "progress", "merge", "detach", "track", "force", "overwrite-ignore",
+    "ignore-other-worktrees", "ours", "theirs", "patch", "ignore-skip-worktree-bits", "pathspec-file-nul", "discard-changes",
+];
+
+/// `git checkout` or `git switch` arguments as its option table reads them: the options (short letters as
+/// `-X`, long names in full) with their values, and the operands before and after `--`. None for an
+/// option the table doesn't know.
+type CheckoutArgs = (Vec<(String, Option<String>)>, Vec<String>, Option<Vec<String>>);
+
+fn checkout_args(args: &[String]) -> Option<CheckoutArgs> {
+    let (mut options, mut operands) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        i += 1;
+        if arg == "--" {
+            return Some((options, operands, Some(args[i..].to_vec())));
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = long.split_once('=').map_or((long, None), |(n, v)| (n, Some(v.to_string())));
+            let name = name.strip_prefix("no-").filter(|n| CHECKOUT_LONG_VALUES.contains(n) || CHECKOUT_LONG_FLAGS.contains(n)).unwrap_or(name);
+            let value = match value {
+                None if CHECKOUT_LONG_VALUES.contains(&name) => {
+                    i += 1;
+                    Some(args.get(i - 1)?.clone())
+                }
+                _ if CHECKOUT_LONG_VALUES.contains(&name) || CHECKOUT_LONG_FLAGS.contains(&name) => value,
+                _ => return None,
+            };
+            options.push((format!("--{name}"), value));
+        } else if arg.len() > 1 && arg.starts_with('-') {
+            for (at, c) in arg[1..].char_indices() {
+                let rest = &arg[1 + at + c.len_utf8()..];
+                if CHECKOUT_SHORT_VALUES.contains(c) {
+                    let value = if rest.is_empty() {
+                        i += 1;
+                        args.get(i - 1)?.clone()
+                    } else {
+                        rest.to_string()
+                    };
+                    options.push((format!("-{c}"), Some(value)));
+                    break;
+                }
+                if !CHECKOUT_SHORT_FLAGS.contains(c) || (c == 't' && !rest.is_empty()) {
+                    return None;
+                }
+                options.push((format!("-{c}"), None));
+            }
+        } else {
+            operands.push(arg.clone());
+        }
+    }
+    Some((options, operands, None))
+}
+
 fn moves_head(command: &[String]) -> bool {
     let unknown = |w: &str| runners::unresolved(w) || w == "-" || w.starts_with("@{") || PROTECTED.contains(&w.rsplit('/').next().unwrap_or(w));
     let args = &command[1..];
     let operands = || args.iter().filter(|a| !a.starts_with('-'));
     match command[0].as_str() {
         "checkout" | "switch" => {
-            // `checkout [<tree-ish>] [--] <pathspec>...`, `-p` and `--pathspec-from-file` update files, not HEAD.
-            let paths = command[0] == "checkout"
-                && args.iter().any(|a| matches!(a.as_str(), "-p" | "--patch") || a.starts_with("--pathspec-from-file"));
-            let mut i = 0;
-            while let Some(arg) = args.get(i) {
-                match arg.as_str() {
-                    "--" => return false, // paths follow
-                    "-" => return true, // the branch it was on before
-                    "-b" | "-B" | "-c" | "-C" | "--create" | "--force-create" | "--orphan" => return args.get(i + 1).is_none_or(|b| unknown(b)),
-                    a if a.starts_with('-') => i += 1,
-                    _ if paths => return false,
-                    _ if command[0] == "checkout" && {
-                        let rest = &args[i + 1..];
-                        rest.iter().position(|a| a == "--").map_or(rest.iter().any(|a| !a.starts_with('-')), |at| at + 1 < rest.len())
-                    } =>
-                    {
-                        return false
-                    }
-                    target => return unknown(target),
-                }
+            // Rule D: paths that leave HEAD alone count only when every option is in git's own table.
+            let Some((options, before, paths)) = checkout_args(args) else { return true };
+            let has = |names: &[&str]| options.iter().any(|(o, _)| names.contains(&o.as_str()));
+            let created = ["-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan"];
+            if let Some((_, branch)) = options.iter().rev().find(|(o, _)| created.contains(&o.as_str())) {
+                return branch.as_deref().is_none_or(unknown);
             }
-            false
+            let checkout = command[0] == "checkout";
+            // `checkout [<tree-ish>] [--] <pathspec>...`, `-p` and `--pathspec-from-file` update files, not HEAD.
+            if checkout && (has(&["-p", "--patch", "--pathspec-from-file"]) || paths.as_ref().is_some_and(|p| !p.is_empty()) || before.len() > 1) {
+                return false;
+            }
+            before.first().is_some_and(|target| unknown(target))
         }
         "branch" => args.iter().any(|a| matches!(a.as_str(), "-m" | "-M" | "--move")) && operands().next_back().is_none_or(|b| unknown(b)),
         "symbolic-ref" => operands().nth(1).is_some_and(|r| unknown(r)),
