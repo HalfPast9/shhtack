@@ -155,6 +155,29 @@ unreadable_event_is_not_silent() {
   printf 'not json\n' > "$cases/not-json"
   [ "$(shook prompt_nudges --event --side cand "$cases/not-json" | cut -d' ' -f3)" = NOEVENT ]
 }
+helper_refuses() {
+  local want=$1 helper=$2 err
+  shift 2
+  if err=$(s "$bin/$helper" "$@" 2>&1 > /dev/null); then return 1; fi
+  case $err in *"$want"*) ;; *) echo "  $helper $*: ${err%%$'\n'*}"; return 1 ;; esac
+}
+options_need_a_value() {
+  local opt
+  for opt in --cwd --said --session --now --side --corpus; do
+    helper_refuses "$opt takes a value" hook prompt_nudges "$cases/hello" "$opt" || return 1
+    helper_refuses "$opt takes a value" hook prompt_nudges "$opt" '' "$cases/hello" || return 1
+    helper_refuses "$opt takes a value" hook prompt_nudges "$opt" --fresh "$cases/hello" || return 1
+  done
+  for opt in --cwd --model; do
+    helper_refuses "$opt takes a value" live "$tmp/no-such-case" "$opt" || return 1
+    helper_refuses "$opt takes a value" live "$opt" '' "$tmp/no-such-case" || return 1
+    helper_refuses "$opt takes a value" live "$opt" --full "$tmp/no-such-case" || return 1
+  done
+  helper_refuses "--cwd takes a value" oracle "$cases/hello" --cwd \
+    && helper_refuses "--cwd takes a value" oracle --cwd '' "$cases/hello" \
+    && helper_refuses "--cwd takes a value" oracle --cwd --run "$cases/hello" \
+    && helper_refuses "--side takes cand, base or both" hook prompt_nudges --side bogus "$cases/hello"
+}
 parallel_calls_are_separate_chats() {
   local k out=$tmp/parallel
   mkdir -p "$out"
@@ -192,6 +215,7 @@ check "--now that is not a number is refused" refuses "--now" prompt_nudges --no
 check "--now with two dots is refused" refuses "--now" prompt_nudges --now 1.2.3 "$cases/hello"
 check "--now takes only Unix seconds without a leading zero, up to 12 digits" now_needs_usable_unix_seconds
 check "an event the hook can't parse reads NOEVENT, not SILENT" unreadable_event_is_not_silent
+check "every option that takes a value refuses a missing, empty or dash-prefixed one" options_need_a_value
 check "--now with --event is refused" refuses "--now" prompt_nudges --event --now 1000 "$cases/at-1000.json"
 check "--session outside letters, digits, _ and - is refused" refuses "--session" prompt_nudges --session ../../../escape "$cases/hello"
 check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
