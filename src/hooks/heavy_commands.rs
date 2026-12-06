@@ -101,7 +101,7 @@ pub fn run(event: &Value) -> Option<Value> {
     Some(out::deny(&format!(
         "shhtack: `{shown}` is heavy work, so it runs through the capped wrapper: prefix that command \
          with {run} (for example `cd ros && {run} npx nx test ros`). The wrapper caps all agent work at 85% of \
-         RAM and CPU and waits for room before starting. Run one heavy job at a time. If a job is Killed \
+         RAM and CPU and waits for room before starting. If a job is Killed \
          (exit 137), rerun it smaller (fewer workers, seeds or targets); never remove the cap."
     )))
 }
@@ -165,6 +165,8 @@ mod tests {
         let reason = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
         assert!(reason.starts_with("shhtack: `npx nx test ros` is heavy work"));
         assert!(reason.contains("bin/shhtack-run npx nx test ros`"));
+        // The cap limits compute, not how many agents run heavy work.
+        assert!(reason.contains("waits for room before starting. If a job is Killed"), "{reason}");
     }
 
     #[test]
