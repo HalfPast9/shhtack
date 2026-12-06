@@ -310,6 +310,9 @@ fn moves_head(command: &[String]) -> bool {
     let operands = || args.iter().filter(|a| !a.starts_with('-'));
     match command[0].as_str() {
         "checkout" | "switch" => {
+            // `checkout [<tree-ish>] [--] <pathspec>...`, `-p` and `--pathspec-from-file` update files, not HEAD.
+            let paths = command[0] == "checkout"
+                && args.iter().any(|a| matches!(a.as_str(), "-p" | "--patch") || a.starts_with("--pathspec-from-file"));
             let mut i = 0;
             while let Some(arg) = args.get(i) {
                 match arg.as_str() {
@@ -317,6 +320,14 @@ fn moves_head(command: &[String]) -> bool {
                     "-" => return true, // the branch it was on before
                     "-b" | "-B" | "-c" | "-C" | "--create" | "--force-create" | "--orphan" => return args.get(i + 1).is_none_or(|b| unknown(b)),
                     a if a.starts_with('-') => i += 1,
+                    _ if paths => return false,
+                    _ if command[0] == "checkout" && {
+                        let rest = &args[i + 1..];
+                        rest.iter().position(|a| a == "--").map_or(rest.iter().any(|a| !a.starts_with('-')), |at| at + 1 < rest.len())
+                    } =>
+                    {
+                        return false
+                    }
                     target => return unknown(target),
                 }
             }
@@ -1344,6 +1355,8 @@ mod tests {
         let fx = Fixture::new();
         for command in [
             "git checkout main && git push",
+            "git checkout main -- && git push",
+            "git checkout -q main && git push",
             "git switch main; git push -u origin HEAD",
             "git checkout -B main origin/main; git push",
             "git switch -C master; git push origin @",
