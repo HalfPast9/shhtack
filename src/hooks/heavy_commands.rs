@@ -416,6 +416,11 @@ mod tests {
     }
 
     #[test]
+    fn substitutions_nested_past_brush_parsers_limit_are_denied() {
+        assert!(denied(&format!("x={}cargo test{}", "$(".repeat(40), ")".repeat(40))));
+    }
+
+    #[test]
     fn deep_nesting_without_heavy_work_is_allowed() {
         assert_eq!(decision(&format!("{}echo hi; {}", "if true; then ".repeat(3000), "fi; ".repeat(3000))), None);
     }

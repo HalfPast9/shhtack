@@ -74,6 +74,9 @@ const STACK_PER_OPENER: usize = 16 << 10;
 const MAX_STACK: usize = 1 << 30;
 const MAX_CWDS: usize = 64;
 const MAX_NESTED_SCRIPTS: usize = 32;
+/// brush-parser 0.5's error for `$(`, `${` or `$((` nested past 32: bash reads deeper nesting, but main's
+/// text reading would miss what runs inside, so it's a deny rather than a fallback.
+const BRUSH_NESTING_LIMIT: &str = "expansions nested too deeply";
 
 /// Why a command couldn't be read.
 pub struct Unread {
@@ -107,7 +110,7 @@ pub fn programs(script: &str, start: State) -> Result<Vec<Program>, Unread> {
         .spawn(move || {
             let mut walk = Walk::default();
             let read = walk.script(&script, start);
-            let parser_failed = !walk.too_deep;
+            let parser_failed = !walk.too_deep && !matches!(&read, Err(why) if why.contains(BRUSH_NESTING_LIMIT));
             let _ = send.send(read.map(|_| walk.out).map_err(|why| Unread { why, parser_failed }));
         })
         .map_err(|e| unread(&format!("it couldn't start reading it ({e})")))?;
