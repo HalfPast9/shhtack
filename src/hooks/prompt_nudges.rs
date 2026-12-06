@@ -180,11 +180,13 @@ fn phrases(text: &str, first_prompt: bool) -> impl Iterator<Item = &'static Phra
     })
 }
 
-fn slash_command(prompt: &str) -> Option<&str> {
-    let name = prompt.strip_prefix('/')?.split(char::is_whitespace).next()?;
+/// The command's name and its arguments.
+fn slash_command(prompt: &str) -> Option<(&str, &str)> {
+    let line = prompt.strip_prefix('/')?;
+    let (name, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic())
         && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-'));
-    is_name.then_some(name)
+    is_name.then_some((name, args))
 }
 
 /// Claude Code puts a collapsed paste between a `<pasted_content id="…">` line and a
@@ -248,7 +250,10 @@ pub fn run(event: &Value) -> Option<Value> {
     let now_f = py::num(&now);
     let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
     let command = slash_command(prompt);
-    let typed = command.is_none().then(|| normalize(&without_pastes_or_quotes(prompt)));
+    // A command's arguments are Shri's words too, but a request to that command, never a trigger.
+    let words = normalize(&without_pastes_or_quotes(command.map_or(prompt, |(_, args)| args)));
+    let has_words = !words.is_empty();
+    let typed = command.is_none().then_some(words);
     let cwd = match str_field(event, "cwd") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir().expect("cwd"),
@@ -321,7 +326,7 @@ pub fn run(event: &Value) -> Option<Value> {
     let Some(Json::Arr(nudged)) = session.get_mut("nudged") else { panic!("session has no nudged list") };
     let had = |nudged: &[Json], skill: &str| nudged.iter().any(|n| matches!(n, Json::Leaf(Value::String(s)) if s == skill));
     let nudge = by_priority.into_iter().find(|n| !had(nudged, n.skill)).filter(|_| typed.is_some());
-    let ran = command.and_then(|c| c.strip_prefix("pstack:"));
+    let ran = command.and_then(|(name, _)| name.strip_prefix("pstack:"));
     if let Some(skill) = nudge.as_ref().map(|n| n.skill).or(ran).filter(|skill| !had(nudged, skill)) {
         nudged.push(Json::Leaf(Value::String(skill.into())));
     }
@@ -343,7 +348,7 @@ pub fn run(event: &Value) -> Option<Value> {
     if typed.is_some() {
         session.set("last", Json::Leaf(now));
     }
-    if typed.as_deref().is_some_and(|text| !text.is_empty()) {
+    if has_words {
         session.remove("awaiting_first_words");
     } else if first_prompt {
         session.set("awaiting_first_words", awaiting_first_words);
