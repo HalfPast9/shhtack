@@ -31,4 +31,4 @@ Each was found in #19's rounds 3 to 5 or by its owner's self-attack. Disguised f
   - `make -vj4` and `make -v test` are heavy: only a bare `make -v` is read as light.
   - A heredoc inside backquotes, at any depth: `` msg=`cat <<'EOF' ... EOF` `` denies.
   - A command whose text names an API client the walk doesn't read as a program, with a merge-shaped API path (an inline PR body quoting `curl -X PUT .../merge`).
-- **Mutant only the integration test catches:** removing the heredoc cost cap (src/shell.rs `too_costly_to_strip`) survives the unit tests; tests/guards.rs `many_heredocs_answer_in_time` kills it.
+- **Mutants the unit tests don't catch.** Removing the heredoc cost cap (src/shell.rs `too_costly_to_strip`): tests/guards.rs `many_heredocs_answer_in_time` kills it. Letting the text backstop skip one more client mention than the walk read (src/hooks/no_merge.rs `violation`): it changes only text bash doesn't run (`X="curl -X PUT ..."`, a here-string), so it lets nothing through and no test pins that over-block.
