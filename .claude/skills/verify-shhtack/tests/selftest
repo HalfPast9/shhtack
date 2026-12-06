@@ -250,6 +250,14 @@ parallel_calls_are_separate_chats() {
   [ "$(cat "$out"/* | wc -l)" = 40 ] && [ "$(cat "$out"/* | grep -c " seen=1 ")" = 20 ] \
     && [ "$(cat "$out"/* | grep -c " seen=2 ")" = 20 ] && [ "$(cat "$out"/* | grep -o 'chat=[^ ]*' | sort -u | wc -l)" = 10 ]
 }
+corpus_counts_only_allow_and_deny() {
+  local got
+  printf '%s\n' '{"want":"allow","cmd":"ask"}' '{"want":"allow","cmd":"garbage"}' '{"want":"allow","cmd":"crash"}' \
+    '{"want":"deny","cmd":"crash deny"}' '{"want":"allow","cmd":"quiet"}' '{"want":"deny","cmd":"deny"}' > "$tmp/outcomes.jsonl"
+  got=$(shook heavy_commands --corpus "$tmp/outcomes.jsonl" | grep -oE '^MISMATCH #[0-9]+ cand want=[a-z]+ got=[^ ]+|: [0-9/]+ as' | paste -sd' ')
+  [ "$got" = "MISMATCH #1 cand want=allow got=ASK MISMATCH #2 cand want=allow got=NONJSON MISMATCH #3 cand want=allow got=crash(rc=3) MISMATCH #4 cand want=deny got=crash(rc=3) : 2/6 as" ] \
+    || { echo "  $got"; return 1; }
+}
 call_dir() { grep -o 'chat=call-[0-9]*' <<< "$1" | head -1 | sed "s|^chat=|$sev/hook/|"; }
 a_call_skips_a_taken_call_dir() {
   local n taken
@@ -434,6 +442,8 @@ check "doctor checks the run's baseline, not the default one" doctor_reports_the
 check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats
 check "each --corpus call is its own chat" corpus_calls_are_separate_chats
 check "--corpus runs the --side it is given, and --fresh makes each line a new chat" corpus_honours_side_and_fresh
+check "--corpus counts only ALLOW as allow and DENY as deny" corpus_counts_only_allow_and_deny
+check "--corpus on a hook that doesn't allow or deny is refused" helper_refuses "--corpus" hook prompt_nudges --corpus "$tmp/two.jsonl"
 check "--corpus with --event is refused" helper_refuses "--corpus" hook heavy_commands --event --corpus "$tmp/two.jsonl"
 check "--corpus with case files is refused" helper_refuses "--corpus" hook heavy_commands --corpus "$tmp/two.jsonl" "$cases/hello"
 check "--said with --event is refused" refuses "--said" prompt_nudges --event --said hi "$cases/at-1000.json"
