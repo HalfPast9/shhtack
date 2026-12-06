@@ -52,29 +52,31 @@ const PHRASES: [Phrase; 7] = [
     Phrase {
         skill: "teach",
         scope: Scope::AnyPrompt,
-        when: r"\bteach me\b|\bhelp me (really )?understand\b|\bexplain (this|it|that|everything|the \w+)( \w+)? to me\b|\bi (dont|didnt|barely|still dont) (really |fully )?(understand|get) (it|this|that|ts|slide|the|how|why|\d)|\b(need|want|give me) a mental model\b|\bi need to (be able to )?(explain|understand)\b|\bwalk me through\b",
+        when: r"\bteach me\b|\bhelp me (really )?understand\b|\bexplain (this|it|that|everything|the \w+)( \w+)? to me\b|\bi (dont|didnt|barely|still dont) (really |fully )?(understand (it|this|that|ts|slide|the|how|why|\d)|get (it|this|that|ts)(\W*$|[,.!?])|get (how|why|what)\b)|\b(need|want|give me) a mental model\b|\bi need to (be able to )?(explain|understand)\b|\bwalk me through\b",
         unless: None,
         why: "explains what this is, how it works and why, at your pace",
     },
     Phrase {
         skill: "how",
         scope: Scope::AnyPrompt,
-        when: r"\bhow (does|do|is|are) (the|this|that|our|a|an|these|those|it)\b.{0,50}?\bwork(s|ing)?\b|\bhow (is|are) .{1,40}? (decided|handled|implemented|wired|structured)\b|\bwhere should (this|it|that) live\b|\bwhich (package|module|crate|layer|file) owns\b|\bis (this|it) the right layer\b",
+        when: r"\bhow (does|do) (it|this|that|these|those) work\b|\bhow (does|do) (the|this|that|our|a|an|these|those) \S.{0,50}? work\b|\bhow (is|are) .{1,40}? (decided|handled|implemented|wired|structured)\b|\bwhere should (this|it|that) live\b|\bwhich (package|module|crate|layer|file) owns\b|\bis (this|it) the right layer\b",
         unless: None,
         why: "walks through how this works in the code, for a solid mental model",
     },
     Phrase {
         skill: "why",
         scope: Scope::AnyPrompt,
-        when: r"\bwhy (does|do|is|are|was|were) .{1,40}? (this way|like this|that way)\b|\bwhy (do|did|does) (we|it|this|the \w+) (need|use|pick|choose|go with|have)\b|\bwhy (did )?we (pick|picked|chose|choose|went with|go with)\b|\bwhy (is|are|was|were) .{1,40}? (written|built|designed|chosen|structured|done) (in|this|that|like)\b|\b(was|is) there a (specific )?(reason|rationale)\b",
+        when: r"\bwhy (does|do|is|are|was|were) .{1,40}? (this|that) way\b|\bwhy (does|do) .{1,40}? work like (this|that)\b|\bwhy (do|did|does) (we|it|this|the \w+) (need|use|pick|choose|go with|have)\b|\bwhy (did )?we (pick|picked|chose|choose|went with|go with)\b|\bwhy (is|are|was|were) .{1,40}? (written|built|designed|chosen|structured|done) (in|this|that|like)\b|\b(was|is) there a (specific )?(reason|rationale) (we|for|behind|the|this)\b",
         unless: None,
         why: "finds why it was built this way, from the commits and PR discussions",
     },
     Phrase {
         skill: "reframe",
         scope: Scope::AnyPrompt,
-        when: r"\bnew project\b|\bstart(ing)? (a )?new (project|repo|build)\b|\blets start working on \w{3,}|\bi (want|wanna) (to )?(build|design|make) (a|an|my|our|the) |\bwhat (the )?(field|industry|others|pros) (alr|already) (does|do)\b",
-        unless: Some(r"\blets start working on (it|this|that|them)\b"),
+        when: r"^new project\b|\b(a|my|our|another) new project\b|\bstart(ing)? (a )?new (project|repo|build)\b|\blets start working on \w{3,}|\bi (want|wanna) (to )?(build|design) (a|an|my|our) |\bwhat (the )?(field|industry|others|pros) (alr|already) (does|do)\b",
+        unless: Some(
+            r"\blets start working on (it|this|that|them|the (tests?|fix(es)?|bugs?|prs?|reviews?|comments?|docs|issues?|ci|todos?|tasks?|next \w+|rest|feedback|findings?))\b|\bnew project (board|tab|view|column|card|field|page|settings)s?\b",
+        ),
         why: "gives you the expert words for what you're building, so agents build the right thing",
     },
     Phrase {
@@ -873,6 +875,7 @@ mod tests {
     #[test]
     fn phrases_pick_the_skill_that_fits() {
         let fits = |prompt: &str, first: bool| phrase(&normalize(prompt), first).map(|p| p.skill);
+        let mut misses = Vec::new();
         for (prompt, want) in [
             ("Whats waiting on me?", Some("ketchup")),
             ("catch me up", Some("ketchup")),
@@ -894,9 +897,29 @@ mod tests {
             ("stress test the code", Some("interrogate")),
             ("stress test the chassis", None),
             ("add a watchdog test", None),
+            ("i dont get it", Some("teach")),
+            ("i dont get how the estimator works", Some("teach")),
+            ("how does it work", Some("how")),
+            ("why does it work like this", Some("why")),
+            ("is there a reason we use CAN here", Some("why")),
+            ("im starting a new project", Some("reframe")),
+            ("i have a new project idea", Some("reframe")),
+            ("new project: ground station", Some("reframe")),
+            ("i want to make a PR for this", None),
+            ("i want to make the button blue", None),
+            ("lets start working on the tests", None),
+            ("add it to the new project board", None),
+            ("i didnt get the email from github", None),
+            ("how is the work going", None),
+            ("how are the agents working on it", None),
+            ("why is CI red like this", None),
+            ("is there a reason u deleted that file", None),
         ] {
-            assert_eq!(fits(prompt, false), want, "{prompt}");
+            if fits(prompt, false) != want {
+                misses.push(format!("{prompt}: got {:?}, want {want:?}", fits(prompt, false)));
+            }
         }
+        assert!(misses.is_empty(), "{misses:#?}");
         assert_eq!(fits("picking up where we left off", true), Some("recall"));
         assert_eq!(fits("picking up where we left off", false), None);
         assert_eq!(fits("been a while, resume the prev chat's tasks", true), Some("recall"));
