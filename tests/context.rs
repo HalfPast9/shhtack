@@ -363,6 +363,51 @@ fn a_command_with_arguments_resets_the_away_clock() {
     }
 }
 
+/// A self-pacing `/loop check the build` fires its own command line, so a repeat isn't Shri.
+fn loop_fired_while_away(t: &Nudges, chat: &str) {
+    for now in [1_000, 5_000, 9_000, 13_000] {
+        assert_eq!(t.prompt_at("/loop check the build", chat, now), "", "{now}");
+    }
+}
+
+#[test]
+fn a_command_line_that_already_ran_leaves_the_away_clock() {
+    let t = Nudges::new();
+    loop_fired_while_away(&t, "a");
+    assert!(t.prompt_at("ok", "a", 15_000).contains("/pstack:ketchup"));
+    assert!(!t.log().exists(), "a repeated command is not a correction");
+}
+
+#[test]
+fn a_different_command_line_or_typed_text_resets_the_away_clock() {
+    let t = Nudges::new();
+    loop_fired_while_away(&t, "a");
+    t.prompt_at("/loop check the deploy", "a", 14_800);
+    assert_eq!(t.prompt_at("ok", "a", 15_000), "");
+    for now in [1_000, 5_000, 9_000, 13_000] {
+        t.prompt_at("check the build", "b", now);
+    }
+    assert_eq!(t.prompt_at("ok", "b", 15_000), "", "typed text always counts");
+}
+
+#[test]
+fn a_stored_record_without_command_lines_still_loads() {
+    let t = Nudges::new();
+    let state = t.tmp.0.join("sessions.json");
+    fs::write(
+        &state,
+        r#"{"main": {"last": 1000, "prompts": 1, "nudged": []},
+            "branch": {"last": 1000, "prompts": 1, "nudged": [], "awaiting_first_words": true},
+            "bad": {"last": 1000, "prompts": 1, "nudged": [], "commands": 7}}"#,
+    )
+    .unwrap();
+    for chat in ["main", "branch", "bad"] {
+        t.prompt_at("/loop check the build", chat, 5_000);
+        assert_eq!(t.prompt_at("/loop check the build", chat, 13_000), "", "{chat}");
+        assert!(t.prompt_at("ok", chat, 16_000).contains("/pstack:ketchup"), "{chat}");
+    }
+}
+
 #[test]
 fn a_prompt_is_first_for_both_phrases_and_corrections_or_neither() {
     let t = Nudges::new();
