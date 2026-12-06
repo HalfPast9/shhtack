@@ -334,6 +334,32 @@ fn a_read_only_plugin_with_a_leftover_lock_runs_a_binary_that_answers() {
     }
 }
 
+fn unwritable(plugin: &Plugin, how: &str) {
+    let _ = fs::remove_file(plugin.root.join(".build.lock"));
+    let _ = fs::remove_file(plugin.root.join("build.log"));
+    match how {
+        "the lock is a directory" => fs::create_dir(plugin.root.join(".build.lock")).unwrap(),
+        "build.log is a directory" => fs::create_dir(plugin.root.join("build.log")).unwrap(),
+        _ => fs::set_permissions(&plugin.root, fs::Permissions::from_mode(0o555)).unwrap(),
+    }
+}
+
+const UNWRITABLE: [&str; 3] = ["the lock is a directory", "build.log is a directory", "a read-only root"];
+
+#[test]
+fn a_root_that_cant_be_written_denies_a_binary_older_than_a_source() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for how in UNWRITABLE {
+        let plugin = Plugin::checkout(how);
+        plugin.install_hooks();
+        assert_guard_runs(how, &plugin);
+        unwritable(&plugin, how);
+        assert_guard_runs(&format!("{how}, sources older"), &plugin);
+        fs::File::options().write(true).open(plugin.root.join("src/main.rs")).unwrap().set_modified(SystemTime::now()).unwrap();
+        denial(how, &plugin.run("no_merge", "ls"));
+    }
+}
+
 #[test]
 fn the_repair_command_runs_from_a_path_with_spaces() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
