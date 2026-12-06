@@ -319,7 +319,12 @@ pub fn run(event: &Value) -> Option<Value> {
 
 fn worked_while_away(transcript: Option<&Value>, since: f64, now: f64) -> Option<bool> {
     let file = fs::File::open(transcript?.as_str()?).ok()?;
-    let worked = BufReader::new(file).lines().map_while(Result::ok).filter(|l| l.contains(r#""type":"assistant""#)).any(|line| {
+    // A line that isn't UTF-8 is read lossily rather than ending the scan.
+    let worked = BufReader::new(file).split(b'\n').map_while(Result::ok).any(|bytes| {
+        let line = String::from_utf8_lossy(&bytes);
+        if !line.contains(r#""type":"assistant""#) {
+            return false;
+        }
         let Ok(entry) = serde_json::from_str::<Value>(&line) else { return false };
         let assistant = entry.get("type").and_then(Value::as_str) == Some("assistant");
         let synthetic = entry.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>");

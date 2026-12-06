@@ -356,6 +356,18 @@ fn ketchup_only_when_the_agent_worked_while_shri_was_away() {
 }
 
 #[test]
+fn a_bad_transcript_line_does_not_hide_later_work() {
+    let t = Nudges::new();
+    let start = 1_000_000;
+    t.prompt_at("start the sim run", "s1", start);
+    let worked = transcript_at(&t.tmp.0, &[start + 4 * 3600]);
+    let mut bytes = b"{\"type\":\"user\",\"message\":{\"content\":\"bad \xff byte\"}}\n".to_vec();
+    bytes.extend(fs::read(&worked).unwrap());
+    fs::write(&worked, bytes).unwrap();
+    assert!(t.prompt_with_transcript("ok", "s1", start + 8 * 3600, &worked).contains("/pstack:ketchup"));
+}
+
+#[test]
 fn reflect_once_a_long_chat_has_corrections() {
     let t = Nudges::new();
     let mut nudges = Vec::new();
