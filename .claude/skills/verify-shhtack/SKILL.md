@@ -48,8 +48,8 @@ The feature map in `features/` gives the cases and proofs for each feature. Star
 
 Everything goes to `$SHHTACK_VERIFY_RUN/evidence/` under `~/.local/state`, which survives cleanup and a reboot (a reboot has wiped `/tmp` twice):
 - `results.txt`: every result line;
-- `hook/<n>-<case>/`: the event, each side's stdout, stderr, time and memory, and with `--fresh` the case's data dirs;
-- `hook/call-<n>/` and `hook/sessions/<NAME>/`: each chat's data dirs (`cand/`, `base/`), such as `sessions.json` and `corrections.jsonl`;
+- `hook/call-<n>/`: one dir per `hook` call, which the call claims for itself, so calls can run at once. It holds `<i>-<case>/` per case (the event, each side's stdout, stderr, time and memory, and with `--fresh` the case's data dirs), the call's chat data dirs (`cand/`, `base/`, such as `sessions.json` and `corrections.jsonl`), the `--said` transcript, and a `--corpus` call's cases;
+- `hook/sessions/<NAME>/`: the data dirs of a `--session` chat;
 - `live/<time>-<case>/`: `stream.jsonl`, `debug.log`, `hooks.json` and `summary.txt`;
 - `fakes.log`: every fake call with its cwd;
 - `build.log` and `run.env`.
