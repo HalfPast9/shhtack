@@ -17,3 +17,13 @@ Non-blocking findings that were recorded instead of fixed. Each entry says where
 - **A NUL inside a JSON field shifts the later statusline.sh fields.** The fields are read NUL-separated, so an escaped `\u0000` in a value splits it.
 - **A non-numeric `used_percentage` loses the context bar.**
 - **`columns` at or below twice the padding gives a lone `…` one cell too wide.**
+
+## verify-shhtack (from #28)
+
+- **An unknown `hook` option is read as a case file.** `--sied cand` is refused as "no such case file: --sied", not by name. Every refusal still fires. Left out of #28 as not needed for its Done when.
+- **A raw CR inside a `--corpus` line reads as a line break.** The line is then refused as bad JSON, so nothing runs wrongly. A CR inside a `cmd` (escaped as `\r`) reaches the event exactly. Left out of #28 as not needed for its Done when.
+- **A side that ignores SIGTERM holds `hook` past its 60 s timeout.** `timeout` sends TERM only, so such a hook runs until it exits. The Rust hook exits on TERM.
+- **`--session call-43` shares a `session_id` with call 43's own chat.** The data dirs stay separate. Found in #28's round 2.
+- **`want: ask` in a corpus is refused rather than defined.** The only corpus found, on the guards-bash-parser branch, uses just allow and deny.
+- **The selftest's scratch HOME has no cargo toolchain** unless RUSTUP_HOME and CARGO_HOME are passed, so `doctor` always FAILs on cargo there and its checks test only that its exit code matches its FAIL lines.
+- **The selftest catches a session side that the second of two racing first calls overwrites only when the calls overlap.** Mutant O8 (os.replace in place of link) was killed in one full mutant run and survived the next.

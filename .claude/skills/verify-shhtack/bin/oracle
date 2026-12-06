@@ -37,7 +37,6 @@ for case in "${abs[@]}"; do
     printf '%s bash -n %s\n' "$name" "$parse" | tee -a "$RUN/evidence/results.txt"
     continue
   fi
-  # A case can move or swap the cwd for the next one, so check where this one would run.
   cd -- "$cwd" 2> /dev/null && [ "$(pwd -P)" = "$cwd" ] \
     || die "--run only inside the run's scratch dir ($SCRATCH): $cwd no longer leads there, so $name did not run"
   before=$(wc -l < "$log")

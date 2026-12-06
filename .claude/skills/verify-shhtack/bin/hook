@@ -25,10 +25,8 @@ GUARDS="no_merge heavy_commands no_attribution"
 HOOKS="$GUARDS prompt_nudges session_start subagent_start after_search"
 TIMEOUT_SECS=60
 
-# Each option: whether it takes a value, and the hooks it applies to (none listed: every hook).
 declare -A TAKES_VALUE=([--cwd]=1 [--said]=1 [--event]=0 [--fresh]=0 [--session]=1 [--now]=1 [--side]=1 [--corpus]=1)
 declare -A APPLIES_TO=([--said]="no_merge prompt_nudges" [--now]=prompt_nudges [--corpus]=$GUARDS)
-# Options that can't apply together, and why.
 CONFLICTS=(
   "--event --said|the event's own transcript_path counts: put it in the event"
   "--event --now|the event's own \"now\" counts: put it in the event"
@@ -79,8 +77,6 @@ case $session in *[!A-Za-z0-9_-]*) die "--session takes letters, digits, _ and -
 [ -z "$now" ] || [[ $now =~ ^(0|[1-9][0-9]{0,11})(\.[0-9]+)?$ ]] || die "--now takes Unix seconds, without a leading zero: $now"
 cwd=$(resolve_cwd "$cwd")
 
-# Reads every input before anything is written: each case file whole (UTF-8 text unless --event), and each
-# --corpus line by its number. "write DIR" then writes each corpus cmd to DIR/<n> and prints its want.
 read_inputs() {
   python3 -I - "$@" <<'PY'
 import json, os, sys
@@ -162,7 +158,6 @@ session_side_clashes() {
 }
 [ -z "$session" ] || session_side_clashes
 
-# Every input is checked. From here on, the call writes.
 mkdir -p "$ev"
 # os.mkdir, not mkdir(1): uutils' mkdir 0.2.2 lets several racers create the same dir.
 k=$(python3 -I - "$ev" <<'PY'
@@ -197,7 +192,7 @@ fi
 if [ -n "$session" ]; then chat=$session data=$ev/sessions/$session; else chat=call-$k data=$call; fi
 mkdir -p "$data/cand" "$data/base"
 if [ -n "$session" ]; then
-  # Last, and atomic: link(2) puts a whole sides file in place or fails, so two first calls agree on one side.
+  # link(2) puts a whole sides file in place or fails, so two first calls agree on one side.
   printf '%s\n' "$side" > "$call/sides"
   python3 -I -c 'import os, sys
 try:
