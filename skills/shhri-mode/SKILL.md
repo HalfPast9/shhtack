@@ -184,4 +184,4 @@ When a task produces a deliverable or makes a quality claim ("comprehensive", "p
   | A long chat with corrections winds down | reflect |
   | Agent rules files grew | no-prose |
 
-<!-- Playbook routing, the principles index, the working triggers and the per-role models are adapted from pstack 0.15.51 skills/poteto-mode/SKILL.md. Copyright (c) 2026 Lauren Tan, MIT License; see NOTICE. -->
+<!-- Playbook routing, the principles index, the working triggers, the per-role models and the candor line ("No is an acceptable answer", from poteto-mode's Autonomy section) are adapted from pstack 0.15.51 skills/poteto-mode/SKILL.md. Copyright (c) 2026 Lauren Tan, MIT License; see NOTICE. -->

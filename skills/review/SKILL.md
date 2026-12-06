@@ -36,7 +36,7 @@ Every round spawns three new `shhtack:shhri-agent` reviewers in one message, wit
 
 ## Verify
 
-Rerun each finding's command yourself. Keep it when the output shows the failure and the failure breaks the intent. Drop the rest, and say why. Merge findings that share a root cause.
+Rerun each finding's command yourself. Keep it when the output shows the failure and the failure breaks the intent. A finding you would not keep is a disagreement with its reviewer over whether it is real: it blocks the merge when the reviewer's tags would block it (Finish line), and otherwise goes to Shri as an open item with your reasoning. It never ends as only a count. Merge findings that share a root cause.
 
 ## Hand off
 
@@ -49,7 +49,7 @@ Shri adopted this on 2026-12-06 ([decision](https://github.com/HalfPast9/shhtack
 **What blocks the merge:**
 - in safety code, any finding the PR introduced;
 - elsewhere, an introduced finding rated medium or higher;
-- any finding where the reviewer and the lead disagree in a way that changes whether it blocks: over introduced or pre-existing, severity, realistic input, or whether the code is safety code.
+- any finding where the reviewer and the lead disagree in a way that changes whether it blocks: over whether it is real (it reproduces and breaks the intent, Verify), introduced or pre-existing, severity, realistic input, or whether the code is safety code.
 
 **Safety code** is:
 - the guards: `src/hooks/no_merge.rs`, `no_attribution.rs`, `heavy_commands.rs`, `src/shell.rs`, and the fail-closed crash handler in `src/main.rs`;
@@ -73,4 +73,4 @@ Shri adopted this on 2026-12-06 ([decision](https://github.com/HalfPast9/shhtack
 - **Intent**: the restatement.
 - **Corpus**: the cases rerun, and each that failed.
 - **Findings**: for each, the command, its output, how it breaks the intent, its tags, who found it (the lead or which reviewers), and whether it blocks the merge (Finish line). Say "no verified findings" when none survive.
-- **Dropped**: for each reviewer, the count of dropped findings and why.
+- **Not kept**: each finding the lead would not keep at Verify, with the reviewer, why, and whether it blocks or went to Shri as an open item.

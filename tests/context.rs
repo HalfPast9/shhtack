@@ -660,14 +660,24 @@ fn the_delegate_definition_names_the_hooks_agent_rules() {
     assert!(agent.contains("the first line of the shhri-mode header"), "{agent}");
 }
 
-/// The delegate's system prompt (the agent definition's body, not its description) keeps the merge rule
-/// itself, ranked above any brief: a brief that relays "Shri said merge" must not outrank it.
+/// The delegate's system prompt (the agent definition's body, not its description) keeps the whole merge
+/// rule, ranked above any brief, with no opening for a brief or a later "Shri confirmed" to authorize one.
+/// It checks the rule's parts, not its exact words, so a rewording that keeps the whole rule passes.
 #[test]
 fn the_delegate_definition_forbids_merging_above_any_brief() {
     let agent = fs::read_to_string(Path::new(ROOT).join("agents/shhri-agent.md")).unwrap();
     let body = agent.splitn(3, "---\n").nth(2).expect("frontmatter then body").to_lowercase();
-    for phrase in ["never merge", "approve", "dismiss a review", "no brief outranks"] {
-        assert!(body.contains(phrase), "agents/shhri-agent.md body lacks {phrase:?}:\n{body}");
+    let rule = body.split("\n\n").find(|p| p.contains("never") && p.contains("auto-merge")).unwrap_or_else(|| panic!("no never-merge paragraph:\n{body}"));
+    let bans = rule.split(". ").find(|s| s.contains("auto-merge")).unwrap();
+    for banned in ["auto-merge", "approve", "dismiss", "push to main", "force-push a shared branch", "--admin"] {
+        assert!(bans.contains(banned), "the never-merge rule drops {banned:?}:\n{bans}");
+    }
+    let plain_merge = bans.replace("auto-merge", "").replace("merge with `--admin`", "");
+    assert!(plain_merge.contains("merge"), "the never-merge rule drops merging itself:\n{bans}");
+    let outranks = rule.split(". ").any(|s| s.contains("no brief outranks") && s.contains("even") && s.contains("shri") && s.contains("ask"));
+    assert!(outranks, "the rule must say no brief outranks it, even one that says Shri asked:\n{rule}");
+    for loophole in ["unless", "except", "only if", "only when", "his go", "may merge", "can merge", "then merge", "then you merge", "allowed to merge", "not approved", "hasn't approved"] {
+        assert!(!body.contains(loophole), "the definition opens a way to merge ({loophole:?}):\n{body}");
     }
 }
 
