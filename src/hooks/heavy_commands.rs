@@ -26,6 +26,11 @@ const NPM_OPTION: &str = r"(-\S+(\s+[^-\s]\S*)?)";
 /// Options before a pnpm command that pick where it runs (https://pnpm.io/pnpm-cli#options); yarn 1.22's
 /// `--cwd` and go's `-C` (https://pkg.go.dev/cmd/go, which must come first) are inline below.
 const PNPM_OPTION: &str = r"(-C\s*\S+ | --dir(\s+|=)\S+ | -w | --workspace-root)";
+/// npm's install, ci, run, test, install-test and install-ci-test with their aliases (`npm help <command>`,
+/// npm 11.19.0). Docker's run and create are also `container run|create`, and build is also `image
+/// build`, `builder build` and `buildx b` (`docker <command> --help`, Docker 29.7.2).
+const NPM_COMMAND: &str = "install|add|i|in|ins|inst|insta|instal|isnt|isnta|isntal|isntall|ci|clean-install|ic|install-clean|isntall-clean\
+    |run|run-script|rum|urn|test|tst|t|install-test|it|install-ci-test|cit|clean-install-test|sit";
 
 fn heavy() -> String {
     HEAVY
@@ -34,14 +39,15 @@ fn heavy() -> String {
         .replace("COMPOSE_OPTION", COMPOSE_OPTION)
         .replace("PNPM_OPTION", PNPM_OPTION)
         .replace("NPM_OPTION", NPM_OPTION)
+        .replace("NPM_COMMAND", NPM_COMMAND)
 }
 
 const HEAVY: &str = r"^(?x)(
     (npx\s+|pnpm(\s+PNPM_OPTION)*\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
   | pnpm(\s+PNPM_OPTION)*\s+(install|i|add|build|test|run|dlx|-r|--recursive|--filter)\b
   | (corepack\s+)?pnpm(\s+PNPM_OPTION)*\s+install\b
-  | npm(\s+NPM_OPTION)*\s+(install|ci|i|run|test)\b
-  | yarn(\s+--cwd(\s+|=)\S+)?(\s+(install|build|test))?\s*$
+  | npm(\s+NPM_OPTION)*\s+(NPM_COMMAND)\b
+  | yarn(\s+--cwd(\s+|=)\S+)?(\s+(install|build|test)\b|\s*$)
   | colcon\s+(build|test)\b
   | west\s+(build|twister)\b | twister(\s|$)
   | cmake\s+--build\b | make(\s|$) | ninja(\s|$)
@@ -49,8 +55,8 @@ const HEAVY: &str = r"^(?x)(
   | go(\s+-C(\s+|=)?\S+)?\s+(build|test)\b
   | (python3?(\.\d+)?\s+-m\s+|uv\s+run\s+)?pytest(\s|$)
   | uv\s+(sync|pip\s+install)\b | pip3?\s+install\b
-  | docker(\s+DOCKER_OPTION)*(\s+compose(\s+COMPOSE_OPTION)*)?\s+(build|run|create|up)\b
-  | docker-compose(\s+COMPOSE_OPTION)*\s+(build|run|create|up)\b | docker(\s+DOCKER_OPTION)*\s+buildx\s+build\b
+  | docker(\s+DOCKER_OPTION)*(\s+compose(\s+COMPOSE_OPTION)*|\s+(container|image|builder))?\s+(build|run|create|up)\b
+  | docker-compose(\s+COMPOSE_OPTION)*\s+(build|run|create|up)\b | docker(\s+DOCKER_OPTION)*\s+buildx\s+(build|b)\b
   | podman\s+(build|run)\b
   | ros2\s+launch\b | gz\s+sim\b
   | next\s+build\b | tsc(\s|$) | gradle(\s|$) | mvn(\s|$)
