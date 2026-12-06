@@ -1,0 +1,143 @@
+//! Programs that run another command: `sudo make`, `timeout 60 cargo test`, `bash -c '...'`. The shell
+//! walk peels them off a simple command to find what it runs.
+
+use std::collections::BTreeMap;
+
+use crate::shell::Word;
+
+/// A program that runs the command given after its options (`sudo -u bob make`).
+struct Runner {
+    names: &'static [&'static str],
+    short_with_value: &'static str,
+    long_with_value: &'static [&'static str],
+    operands: usize,
+}
+
+const RUNNERS: &[Runner] = &[
+    Runner { names: &["nohup", "setsid", "exec", "builtin"], short_with_value: "a", long_with_value: &[], operands: 0 },
+    Runner { names: &["time"], short_with_value: "fo", long_with_value: &["format", "output"], operands: 0 },
+    Runner {
+        names: &["sudo", "doas"],
+        short_with_value: "ughpCDrtTUR",
+        long_with_value: &["user", "group", "host", "prompt", "close-from", "chdir", "role", "type", "command-timeout", "other-user", "chroot"],
+        operands: 0,
+    },
+    Runner { names: &["env"], short_with_value: "uCSP", long_with_value: &["unset", "chdir", "split-string"], operands: 0 },
+    Runner { names: &["stdbuf"], short_with_value: "ioe", long_with_value: &["input", "output", "error"], operands: 0 },
+    Runner { names: &["ionice"], short_with_value: "cnpPu", long_with_value: &["class", "classdata", "pid", "pgid", "uid"], operands: 0 },
+    Runner { names: &["nice"], short_with_value: "n", long_with_value: &["adjustment"], operands: 0 },
+    Runner { names: &["timeout"], short_with_value: "sk", long_with_value: &["signal", "kill-after"], operands: 1 },
+    Runner {
+        names: &["xargs"],
+        short_with_value: "adEILnPs",
+        long_with_value: &["arg-file", "delimiter", "eof", "replace", "max-lines", "max-args", "max-procs", "max-chars"],
+        operands: 0,
+    },
+    Runner { names: &["command"], short_with_value: "", long_with_value: &[], operands: 0 },
+    Runner { names: &["shhtack-run"], short_with_value: "", long_with_value: &[], operands: 0 },
+];
+const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
+
+/// What a simple command runs once the runners in front of it are peeled off.
+pub enum Runs {
+    /// A program and its arguments.
+    Program(Vec<Word>),
+    /// A script a shell reads: `bash -c '...'`.
+    Script(String),
+    /// Nothing known: `command -v make`, or a variable that may be empty.
+    Unknown,
+}
+
+/// `words`, run in a shell whose known variables are `vars`: the runners peeled off it (their file names,
+/// outermost first) and what it runs.
+pub fn peel(words: &[Word], vars: &BTreeMap<String, String>) -> (Vec<String>, Runs) {
+    let mut runners = Vec::new();
+    let mut words = words;
+    loop {
+        let Some(first) = words.first() else { return (runners, Runs::Unknown) };
+        if let Some(var) = &first.lone_var {
+            if vars.get(var).is_some_and(|text| file_name(text) == "shhtack-run") {
+                runners.push("shhtack-run".into());
+                words = &words[1..];
+                continue;
+            }
+            // `$X make` runs make when X is empty; a quoted word after it may be an argument.
+            words = &words[1..];
+            match words.first() {
+                Some(next) if !next.has_quotes => continue,
+                _ => return (runners, Runs::Unknown),
+            }
+        }
+        let name = file_name(&first.text);
+        if let Some(runner) = RUNNERS.iter().find(|r| r.names.contains(&name)) {
+            if name == "command" && words[1..].iter().take_while(|w| w.text.starts_with('-')).any(|w| w.text.contains(['v', 'V'])) {
+                return (runners, Runs::Unknown);
+            }
+            runners.push(name.to_string());
+            let mut rest = after_options(&words[1..], runner);
+            if name == "env" {
+                while rest.first().is_some_and(|w| w.lone_var.is_none() && is_assignment(&w.text)) {
+                    rest = &rest[1..];
+                }
+            }
+            words = rest;
+            continue;
+        }
+        if SHELLS.contains(&name) {
+            if let Some(script) = shell_command_string(&words[1..]) {
+                runners.push(name.to_string());
+                return (runners, Runs::Script(script.text.clone()));
+            }
+        }
+        return (runners, Runs::Program(words.to_vec()));
+    }
+}
+
+pub fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The words after a runner's options and operands.
+fn after_options<'a>(words: &'a [Word], runner: &Runner) -> &'a [Word] {
+    let mut i = 0;
+    while let Some(word) = words.get(i) {
+        let text = word.text.as_str();
+        if word.lone_var.is_some() || !text.starts_with('-') || text == "-" {
+            break;
+        }
+        if text == "--" {
+            i += 1;
+            break;
+        }
+        i += if takes_next_word(text, runner) { 2 } else { 1 };
+    }
+    words.get(i + runner.operands..).unwrap_or_default()
+}
+
+/// `-u bob` and `--user bob`, not `-ubob` or `--user=bob`.
+fn takes_next_word(option: &str, runner: &Runner) -> bool {
+    match option.strip_prefix("--") {
+        Some(long) => runner.long_with_value.contains(&long),
+        None => option[1..].char_indices().find(|(_, c)| runner.short_with_value.contains(*c)).is_some_and(|(at, c)| 1 + at + c.len_utf8() == option.len()),
+    }
+}
+
+fn is_assignment(text: &str) -> bool {
+    text.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+fn shell_command_string(args: &[Word]) -> Option<&Word> {
+    let mut has_c = false;
+    let mut i = 0;
+    while let Some(text) = args.get(i).map(|w| w.text.as_str()) {
+        if text.starts_with("--") {
+            i += if text == "--rcfile" || text == "--init-file" { 2 } else { 1 };
+        } else if text.len() > 1 && (text.starts_with('-') || text.starts_with('+')) {
+            has_c |= text.contains('c');
+            i += if text.ends_with(['o', 'O']) { 2 } else { 1 };
+        } else {
+            break;
+        }
+    }
+    args.get(i).filter(|_| has_c)
+}

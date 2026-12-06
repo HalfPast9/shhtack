@@ -3,6 +3,7 @@
 
 mod hooks;
 mod out;
+mod runners;
 mod shell;
 mod text_reading;
 

@@ -10,7 +10,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::shell::{self, SimpleCommand, State, Word};
+use crate::runners::file_name;
+use crate::shell::{self, State};
 use crate::{out, text_reading};
 
 const HEAVY: &str = r"^(?x)(
@@ -38,149 +39,26 @@ fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("valid regex"))
 }
 
-/// A program that runs the command given after its options (`sudo -u bob make`).
-struct Runner {
-    names: &'static [&'static str],
-    short_with_value: &'static str,
-    long_with_value: &'static [&'static str],
-    operands: usize,
-}
-
-const RUNNERS: &[Runner] = &[
-    Runner { names: &["nohup", "setsid", "exec", "builtin"], short_with_value: "a", long_with_value: &[], operands: 0 },
-    Runner { names: &["time"], short_with_value: "fo", long_with_value: &["format", "output"], operands: 0 },
-    Runner {
-        names: &["sudo", "doas"],
-        short_with_value: "ughpCDrtTUR",
-        long_with_value: &["user", "group", "host", "prompt", "close-from", "chdir", "role", "type", "command-timeout", "other-user", "chroot"],
-        operands: 0,
-    },
-    Runner { names: &["env"], short_with_value: "uCSP", long_with_value: &["unset", "chdir", "split-string"], operands: 0 },
-    Runner { names: &["stdbuf"], short_with_value: "ioe", long_with_value: &["input", "output", "error"], operands: 0 },
-    Runner { names: &["ionice"], short_with_value: "cnpPu", long_with_value: &["class", "classdata", "pid", "pgid", "uid"], operands: 0 },
-    Runner { names: &["nice"], short_with_value: "n", long_with_value: &["adjustment"], operands: 0 },
-    Runner { names: &["timeout"], short_with_value: "sk", long_with_value: &["signal", "kill-after"], operands: 1 },
-    Runner {
-        names: &["xargs"],
-        short_with_value: "adEILnPs",
-        long_with_value: &["arg-file", "delimiter", "eof", "replace", "max-lines", "max-args", "max-procs", "max-chars"],
-        operands: 0,
-    },
-    Runner { names: &["command"], short_with_value: "", long_with_value: &[], operands: 0 },
-];
-const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
-
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
-/// The words after a runner's options and operands.
-fn after_options<'a>(words: &'a [Word], runner: &Runner) -> &'a [Word] {
-    let mut i = 0;
-    while let Some(word) = words.get(i) {
-        let text = word.text.as_str();
-        if word.lone_var.is_some() || !text.starts_with('-') || text == "-" {
-            break;
-        }
-        if text == "--" {
-            i += 1;
-            break;
-        }
-        i += if takes_next_word(text, runner) { 2 } else { 1 };
-    }
-    words.get(i + runner.operands..).unwrap_or_default()
-}
-
-/// `-u bob` and `--user bob`, not `-ubob` or `--user=bob`.
-fn takes_next_word(option: &str, runner: &Runner) -> bool {
-    match option.strip_prefix("--") {
-        Some(long) => runner.long_with_value.contains(&long),
-        None => option[1..].char_indices().find(|(_, c)| runner.short_with_value.contains(*c)).is_some_and(|(at, c)| 1 + at + c.len_utf8() == option.len()),
-    }
-}
-
 fn unwrapped_heavy(script: &str) -> Result<Option<String>, String> {
-    check_script(script, State::at(None))
-}
-
-fn check_script(script: &str, start: State) -> Result<Option<String>, String> {
-    for command in shell::commands(script, start)? {
-        if let Some(found) = check_command(&command)? {
-            return Ok(Some(found));
-        }
-    }
-    Ok(None)
-}
-
-fn check_command(command: &SimpleCommand) -> Result<Option<String>, String> {
     static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
     static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
     static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
 
-    let mut words: &[Word] = &command.words;
-    loop {
-        let Some(first) = words.first() else { return Ok(None) };
-        if let Some(var) = &first.lone_var {
-            if command.state.vars.get(var).is_some_and(|text| file_name(text) == "shhtack-run") {
-                return Ok(None);
-            }
-            words = &words[1..];
-            match words.first() {
-                Some(next) if !next.has_quotes => continue,
-                _ => return Ok(None),
-            }
-        }
-        let name = file_name(&first.text);
-        if name == "shhtack-run" {
-            return Ok(None);
-        }
-        if let Some(runner) = RUNNERS.iter().find(|r| r.names.contains(&name)) {
-            if name == "command" && words[1..].iter().take_while(|w| w.text.starts_with('-')).any(|w| w.text.contains(['v', 'V'])) {
-                return Ok(None);
-            }
-            let mut rest = after_options(&words[1..], runner);
-            if name == "env" {
-                while rest.first().is_some_and(|w| w.lone_var.is_none() && is_assignment(&w.text)) {
-                    rest = &rest[1..];
-                }
-            }
-            words = rest;
+    for program in shell::programs(script, State::at(None))? {
+        if program.runners.iter().any(|r| r == "shhtack-run") {
             continue;
         }
-        if SHELLS.contains(&name) {
-            return match shell_command_string(&words[1..]) {
-                Some(script) => check_script(&script.text, command.state.clone()),
-                None => Ok(None),
-            };
+        let words = &program.words;
+        let line: Vec<&str> = std::iter::once(file_name(&words[0].text)).chain(words[1..].iter().map(|w| w.text.as_str())).collect();
+        let line = line.join(" ");
+        if regex(&LIGHT_RE, LIGHT).is_match(&line) {
+            continue;
         }
-        break;
-    }
-    let line: Vec<&str> = std::iter::once(file_name(&words[0].text)).chain(words[1..].iter().map(|w| w.text.as_str())).collect();
-    let line = line.join(" ");
-    if regex(&LIGHT_RE, LIGHT).is_match(&line) {
-        return Ok(None);
-    }
-    Ok((regex(&HEAVY_RE, HEAVY).is_match(&line) || regex(&ANYWHERE_RE, ANYWHERE).is_match(&line)).then_some(line))
-}
-
-fn is_assignment(text: &str) -> bool {
-    text.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-}
-
-fn shell_command_string(args: &[Word]) -> Option<&Word> {
-    let mut has_c = false;
-    let mut i = 0;
-    while let Some(text) = args.get(i).map(|w| w.text.as_str()) {
-        if text.starts_with("--") {
-            i += if text == "--rcfile" || text == "--init-file" { 2 } else { 1 };
-        } else if text.len() > 1 && (text.starts_with('-') || text.starts_with('+')) {
-            has_c |= text.contains('c');
-            i += if text.ends_with(['o', 'O']) { 2 } else { 1 };
-        } else {
-            break;
+        if regex(&HEAVY_RE, HEAVY).is_match(&line) || regex(&ANYWHERE_RE, ANYWHERE).is_match(&line) {
+            return Ok(Some(line));
         }
     }
-    args.get(i).filter(|_| has_c)
+    Ok(None)
 }
 
 /// The wrapper's path: under $CLAUDE_PLUGIN_ROOT, else under the nearest ancestor of this binary that
