@@ -208,7 +208,7 @@ fn subagent_handbacks_are_not_corrections() {
     assert!(!t.log().exists());
 }
 
-const MACHINE_PROMPTS: [&str; 12] = [
+const MACHINE_PROMPTS: [&str; 20] = [
     "This session is being continued from a previous conversation that ran out of context. The summary below \
      covers the earlier portion.\nShri: where were we? dont touch that, how does the planner work",
     "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>where were we</command-args>",
@@ -223,6 +223,18 @@ const MACHINE_PROMPTS: [&str; 12] = [
     "<bash-exit-code>1</bash-exit-code>\nwhere were we: how does the planner work",
     "<local-command-stderr>error: dont touch that, how does the planner work</local-command-stderr>",
     "<artifact-content id=\"a1\">\nwhere were we: how does the planner work\n</artifact-content>",
+    "<teammate-message teammate_id=\"researcher\" color=\"blue\">\nwhere were we: dont touch that, how does the planner work\n\
+     </teammate-message>",
+    "<cross-session-message from=\"s-2\">\nwhere were we: dont touch that, how does the planner work\n</cross-session-message>",
+    "A peer session sent a message while you were working:\n<cross-session-message from=\"s-2\">\nwhere were we: dont \
+     touch that, how does the planner work\n</cross-session-message>",
+    "<channel source=\"telegram\" chat_id=\"1\">\nwhere were we: dont touch that, how does the planner work\n</channel>",
+    "<tick>2:41:07 PM</tick>\nwhere were we: dont touch that, how does the planner work",
+    "<mcp-resource-update server=\"docs\" uri=\"file:///plan.md\">\n<reason>where were we: dont touch that, how does \
+     the planner work</reason>\n</mcp-resource-update>",
+    "<mcp-polling-update type=\"tool\" server=\"ci\" tool=\"status\">\n<reason>where were we: dont touch that, how \
+     does the planner work</reason>\n</mcp-polling-update>",
+    "<fork-boilerplate>\nYou are a worker fork. where were we: dont touch that, how does the planner work\n</fork-boilerplate>",
 ];
 
 #[test]
@@ -293,6 +305,17 @@ fn a_command_with_arguments_is_the_chats_first_words() {
         assert!(chat("whats waiting on me?").contains("/pstack:ketchup"), "{opener}");
         assert!(chat("catch me up").contains("/pstack:ketchup"), "{opener}");
         assert_eq!(chat("keep going"), "", "{opener}");
+    }
+}
+
+#[test]
+fn a_command_with_arguments_resets_the_away_clock() {
+    let t = Nudges::new();
+    for (n, cmd) in ["/loop 5m check the build", "/pstack:poteto-mode build the gimbal tracker"].iter().enumerate() {
+        let chat = format!("c{n}");
+        t.prompt_at("fix the build", &chat, 1_000_000);
+        assert_eq!(t.prompt_at(cmd, &chat, 1_000_000 + 3 * 3600 + 50 * 60), "", "{cmd}");
+        assert_eq!(t.prompt_at("ok thanks", &chat, 1_000_000 + 4 * 3600), "", "{cmd}: Shri typed the command 10 minutes ago");
     }
 }
 
