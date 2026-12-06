@@ -62,7 +62,12 @@ refresh() {
   retry || return 1
   : > "$root/build.log"
   mkdir -p "${bin%/*}" && touch "$bin.started"
-  build build || { command -v cargo > /dev/null && mv -f "$bin.started" "$bin.build-failed"; return 1; }
+  build build || {
+    # Only a binary that doesn't answer waits for a change: a stale one still answers, and a kill can pass.
+    [ $? -lt 128 ] && [ -z "${stale_but_answers:-}" ] && command -v cargo > /dev/null \
+      && mv -f "$bin.started" "$bin.build-failed"
+    return 1
+  }
   stale_but_answers=
   # Date the binary when its build started. cargo leaves it alone when no real input changed (an editor's
   # swap file, a touched Cargo.toml), and a source saved during the build stays newer, so it's built next.
