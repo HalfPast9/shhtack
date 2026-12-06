@@ -179,6 +179,25 @@ fn correct_nudge_stays_quiet_for_the_window_in_any_chat() {
 }
 
 #[test]
+fn a_worktree_shares_its_repos_corrections() {
+    let t = Nudges::new();
+    let gitdir = t.repo.join(".git/worktrees/wt");
+    fs::create_dir_all(&gitdir).unwrap();
+    fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+    let worktree = t.tmp.0.join("repo-wt");
+    fs::create_dir_all(worktree.join("src")).unwrap();
+    fs::write(worktree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+    let in_worktree = |text: &str, session: &str, now: i64| {
+        let event = json!({"session_id": session, "prompt": text, "cwd": worktree.join("src").to_str().unwrap(), "now": now});
+        run_hook("prompt_nudges", &event, &[("CLAUDE_PLUGIN_DATA", &t.tmp.0)]).map_or(String::new(), |out| context(&out).to_string())
+    };
+    t.prompt_at("look", "a", 1_000_000);
+    t.prompt_at("dont touch that", "a", 1_000_100);
+    in_worktree("look", "b", 1_000_200);
+    assert!(in_worktree("dont edit that", "b", 1_000_300).contains("/pstack:correct"));
+}
+
+#[test]
 fn subagent_handbacks_are_not_corrections() {
     let t = Nudges::new();
     let handback = "<agent-message from=\"a090946bd92abba6e\">\n[Subagent hand-back] dont make changes, no one said to";
