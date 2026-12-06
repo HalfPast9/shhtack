@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 bin=$(cd -- "$(dirname -- "$0")/../bin" && pwd)
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-selftest.XXXX")
+tmp=$(cd -- "$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-selftest.XXXX")" && pwd -P)
 export XDG_STATE_HOME=$tmp/state
 fails=0 runs=()
 finish() {
@@ -56,6 +56,7 @@ g -C "$stub" switch -q main
 SHHTACK_VERIFY_BASELINE=$stub prep "$cand_sha" 2> /dev/null
 srun=${runs[1]}
 unset SHHTACK_VERIFY_BASELINE
+ln -s "$stub" "$tmp/stub-link"
 other=$tmp/other
 git init -q "$other"
 
@@ -160,7 +161,6 @@ corpus_honours_side_and_fresh() {
     && [ "$(grep -o 'chat=[^ ]*' <<< "$got" | sort -u | wc -l)" = 2 ] || { echo "  --fresh: $got"; return 1; }
 }
 baseline_spellings_accepted() {
-  ln -s "$stub" "$tmp/stub-link"
   SHHTACK_VERIFY_BASELINE=$stub/./ shook prompt_nudges --side cand "$cases/hello" > /dev/null \
     && SHHTACK_VERIFY_BASELINE=$tmp/stub-link shook prompt_nudges --side cand "$cases/hello" > /dev/null
 }
@@ -170,11 +170,19 @@ now_needs_usable_unix_seconds() {
     refuses "--now" prompt_nudges --now "$v" "$cases/hello" || { echo "  accepted --now ${v:0:20}"; return 1; }
   done
   shook prompt_nudges --side cand --now 0 "$cases/hello" | grep -q " now=0'$" \
+    && shook prompt_nudges --side cand --now 999999999999 "$cases/hello" | grep -q " now=999999999999'$" \
     && shook prompt_nudges --side cand --now 1.5 "$cases/hello" | grep -q " now=1.5'$"
 }
-unreadable_event_is_not_silent() {
+unreadable_events_read_noevent() {
+  local f
   printf 'not json\n' > "$cases/not-json"
-  [ "$(shook prompt_nudges --event --side cand "$cases/not-json" | cut -d' ' -f3)" = NOEVENT ]
+  printf '[{"prompt": "catch me up"}]\n' > "$cases/array"
+  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up", "x": NaN}\n' > "$cases/nan"
+  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up", "x": 1e999}\n' > "$cases/huge"
+  for f in not-json array nan huge; do
+    [ "$("$bin/hook" prompt_nudges --event "$cases/$f" | cut -d' ' -f3 | paste -sd' ')" = "NOEVENT NOEVENT" ] \
+      || { echo "  $f"; return 1; }
+  done
 }
 helper_refuses() {
   local want=$1 helper=$2 err
@@ -225,6 +233,36 @@ parallel_calls_are_separate_chats() {
   [ "$(cat "$out"/* | wc -l)" = 40 ] && [ "$(cat "$out"/* | grep -c " seen=1 ")" = 20 ] \
     && [ "$(cat "$out"/* | grep -c " seen=2 ")" = 20 ] && [ "$(cat "$out"/* | grep -o 'chat=[^ ]*' | sort -u | wc -l)" = 10 ]
 }
+call_dir() { grep -o 'chat=call-[0-9]*' <<< "$1" | head -1 | sed "s|^chat=|$sev/hook/|"; }
+a_call_skips_a_taken_call_dir() {
+  local n taken
+  n=$(find "$sev/hook" -mindepth 1 -maxdepth 1 -name 'call-*' | wc -l)
+  taken=$sev/hook/call-$((n + 1))
+  mkdir "$taken"
+  touch "$taken/taken"
+  [ "$(call_dir "$(shook prompt_nudges --side cand "$cases/hello")")" != "$taken" ] && [ "$(ls -A "$taken")" = taken ]
+}
+hook_keeps_each_cases_evidence() {
+  local d f
+  d=$(call_dir "$(shook no_merge "$cases/hello")")
+  for f in case event.json cand.out cand.err cand.time base.out base.err base.time; do
+    [ -f "$d/1-hello/$f" ] || { echo "  no $f"; return 1; }
+  done
+  cmp -s "$d/1-hello/case" "$cases/hello" && [ -s "$d/1-hello/event.json" ] && [ -s "$d/1-hello/cand.out" ]
+}
+session_names_outside_the_charset_refused() {
+  local v
+  for v in ../escape a.b 'a b' 'a*'; do
+    refuses "--session" prompt_nudges --session "$v" "$cases/hello" || { echo "  accepted --session $v"; return 1; }
+  done
+}
+baseline_stored_physical() {
+  local out r
+  out=$(SHHTACK_VERIFY_BASELINE=$tmp/stub-link "$bin/prep" live 2> /dev/null) || return 1
+  r=${out#SHHTACK_VERIFY_RUN=}
+  runs+=("$r")
+  [ "$(. "$r/run.env" && printf '%s' "$BASE_ROOT")" = "$stub" ]
+}
 every_helper_refuses_another_baseline() {
   local helper err
   for helper in doctor oracle live cleanup hook; do
@@ -253,12 +291,12 @@ check "--now on a guard hook is refused" refuses "--now" no_merge --now 1000 "$c
 check "--now that is not a number is refused" refuses "--now" prompt_nudges --now soon "$cases/hello"
 check "--now with two dots is refused" refuses "--now" prompt_nudges --now 1.2.3 "$cases/hello"
 check "--now takes only Unix seconds without a leading zero, up to 12 digits" now_needs_usable_unix_seconds
-check "an event the hook can't parse reads NOEVENT, not SILENT" unreadable_event_is_not_silent
+check "an event the hook can't parse (not JSON, not an object, NaN, out of range) reads NOEVENT" unreadable_events_read_noevent
 check "every option that takes a value refuses a missing, empty or dash-prefixed one" options_need_a_value
 check "a relative SHHTACK_VERIFY_BASELINE is kept as an absolute path" relative_baseline_is_kept_absolute
 check "a --session chat keeps the sides it started with" session_keeps_its_sides
 check "--now with --event is refused" refuses "--now" prompt_nudges --event --now 1000 "$cases/at-1000.json"
-check "--session outside letters, digits, _ and - is refused" refuses "--session" prompt_nudges --session ../../../escape "$cases/hello"
+check "--session outside letters, digits, _ and - is refused" session_names_outside_the_charset_refused
 check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
 check "doctor checks the run's baseline, not the default one" doctor_reports_the_runs_baseline
 check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats
@@ -269,6 +307,9 @@ check "--said with --event is refused" refuses "--said" prompt_nudges --event --
 check "oracle --cwd without --run is refused" helper_refuses "--cwd" oracle --cwd main "$cases/hello"
 check "the run's baseline spelled with ./ or through a symlink is accepted" baseline_spellings_accepted
 check "10 hook calls at once are 10 chats with their own data dirs" parallel_calls_are_separate_chats
+check "each case keeps its event, outputs, stderr and time in its call's dir" hook_keeps_each_cases_evidence
+check "a hook call never reuses a call dir that is already taken" a_call_skips_a_taken_call_dir
+check "prep stores the baseline as a physical path" baseline_stored_physical
 check "every helper refuses a baseline other than the run's" every_helper_refuses_another_baseline
 check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
 [ "$fails" = 0 ]
