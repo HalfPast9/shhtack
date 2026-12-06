@@ -71,15 +71,15 @@ if command -v cargo > /dev/null; then
 else
   cause="cargo isn't on the hooks' PATH"
 fi
-fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR=$target }cargo"
-how="--release --manifest-path $root/Cargo.toml"
-why="the hook binary couldn't be built: $cause. Rebuild it with: $fix clean -p shhtack-hooks $how && $fix build $how"
+fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR='$target' }cargo"
+how="--release --manifest-path '$root/Cargo.toml'"
+why="the hook binary couldn't be built: $cause. Shri has to rebuild it in a terminal, because the guards block every agent's Bash command until it runs: $fix clean -p shhtack-hooks $how && $fix build $how"
 case "$name" in
   no_attribution|no_merge|heavy_commands)
-    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"shhtack: %s. Guards fail closed, so this command is blocked until then."}}\n' "$why"
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"shhtack: %s"}}\n' "$why"
     ;;
   session_start)
-    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"shhtack: shhri-mode did not load: %s. Tell Shri."}}\n' "$why"
+    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"shhtack: shhri-mode did not load: %s"}}\n' "$why"
     ;;
 esac
 exit 0
