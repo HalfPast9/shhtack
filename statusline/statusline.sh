@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Claude Code status line (shhtack). Set it up with /shhtack:statusline.
-#   badge · model · folder │ context bar % tokens │ 5h limit % ↻ reset
+#   badge · model effort · folder │ context bar % tokens │ 5h limit % ↻ reset  7d limit % ↻ reset
 #   legend: each context category, coloured like /context, with its tokens
 # Badge text/colour: SHHTACK_STATUSLINE_LABEL / SHHTACK_STATUSLINE_COLOR (an SGR background code,
 # such as 48;5;25 or 48;2;R;G;B). CLAUDE_ALT_LABEL / CLAUDE_ALT_COLOR are read as fallbacks.
@@ -8,14 +8,15 @@
 # "setup" = the session's first request (system prompt, tools, MCP, memory), read once from the
 # transcript and cached; the status line input has no per-category breakdown like /context.
 input=$(cat)
-IFS=$'\x1f' read -r model dir used_pct used_tok sid transcript h5 h5_reset d7 < <(jq -r '[
+IFS=$'\x1f' read -r model dir used_pct used_tok sid transcript h5 h5_reset d7 d7_reset effort < <(jq -r '[
   (.model.display_name // .model.id // "?"),
   (.workspace.current_dir // .cwd // ""),
   (.context_window.used_percentage // 0),
   (.context_window.total_input_tokens // 0),
   (.session_id // ""), (.transcript_path // ""),
   (.rate_limits.five_hour.used_percentage // ""), (.rate_limits.five_hour.resets_at // ""),
-  (.rate_limits.seven_day.used_percentage // "")
+  (.rate_limits.seven_day.used_percentage // ""), (.rate_limits.seven_day.resets_at // ""),
+  (.effort.level // "")
 ] | map(tostring) | join("\u001f")' <<<"$input")
 
 R=$'\033[0m'; DIM=$'\033[2m'
@@ -79,16 +80,20 @@ for i in "${!cats[@]}"; do
 done
 ctx="${bar}${R} $(level "$used_pct")${used_pct}%${R} ${DIM}$(short "$used_tok")${R}"
 
-# 5-hour limit with time to reset; the weekly limit shows only once it passes 50%.
+limit() {
+  local left=$(( ${3:-0} - $(date +%s) )); [ "$left" -lt 0 ] && left=0
+  if [ "$left" -ge 86400 ]; then left="$((left / 86400))d$(printf '%02d' $((left % 86400 / 3600)))h"
+  else left="$((left / 3600))h$(printf '%02d' $((left % 3600 / 60)))m"; fi
+  printf ' %s%s%s %s%s%%%s %s↻%s%s' "$DIM" "$1" "$R" "$(level "$2")" "${2%.*}" "$R" "$DIM" "$left" "$R"
+}
 limits=""
-if [ -n "$h5" ]; then
-  left=$(( ${h5_reset:-0} - $(date +%s) )); [ "$left" -lt 0 ] && left=0
-  limits=" ${DIM}│${R} ${DIM}5h${R} $(level "$h5")${h5%.*}%${R} ${DIM}↻$((left / 3600))h$(printf '%02d' $((left % 3600 / 60)))m${R}"
-  [ -n "$d7" ] && [ "${d7%.*}" -ge 50 ] && limits+=" ${DIM}7d${R} $(level "$d7")${d7%.*}%${R}"
-fi
+[ -n "$h5" ] && limits+=$(limit 5h "$h5" "$h5_reset")
+[ -n "$d7" ] && limits+=$(limit 7d "$d7" "$d7_reset")
+[ -n "$limits" ] && limits=" ${DIM}│${R}${limits}"
 
-printf '\033[1;97;%sm %s \033[0m \033[1m%s\033[0m  \033[2m%s\033[0m %s│%s %s%s' \
+[ -n "$effort" ] && effort=$' \033[1m'"$effort"$'\033[0m'
+printf '\033[1;97;%sm %s \033[0m \033[1m%s\033[0m%s  \033[2m%s\033[0m %s│%s %s%s' \
   "${SHHTACK_STATUSLINE_COLOR:-${CLAUDE_ALT_COLOR:-48;2;204;120;92}}" \
-  "${SHHTACK_STATUSLINE_LABEL:-${CLAUDE_ALT_LABEL:-CLAUDE}}" "$model" "${dir/#$HOME/\~}" \
+  "${SHHTACK_STATUSLINE_LABEL:-${CLAUDE_ALT_LABEL:-CLAUDE}}" "$model" "$effort" "${dir/#$HOME/\~}" \
   "$DIM" "$R" "$ctx" "$limits"
 printf '\n%s' "${legend%  }"

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+. "$(dirname -- "$0")/_lib.sh"
+load_run
+
+if [ -n "$WORKTREE" ] && [ -d "$WORKTREE" ]; then
+  git -C "$BASE_ROOT" worktree remove --force "$WORKTREE"
+fi
+git -C "$BASE_ROOT" worktree prune
+case $SCRATCH in
+  */shhtack-verify-"$RUN_ID".*) rm -rf -- "$SCRATCH" ;;
+  *) die "refusing to remove $SCRATCH: not this run's scratch dir" ;;
+esac
+echo "removed $SCRATCH; evidence kept in $RUN/evidence:"
+find "$RUN/evidence" -maxdepth 2 | sed "s|^$RUN/evidence|  .|" | sort | head -40

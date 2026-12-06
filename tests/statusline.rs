@@ -84,7 +84,7 @@ fn renders_a_20_cell_bar_the_percent_and_both_limits() {
     let cells = line.chars().filter(|c| *c == '▰' || *c == '▱').count();
     assert_eq!(cells, 20, "{line}");
     assert!(line.contains(" 42% 84k"), "{line}");
-    assert!(regex::Regex::new(r"│ 5h 67% ↻2h(09|10)m 7d 55%$").unwrap().is_match(line), "{line}");
+    assert!(regex::Regex::new(r"│ 5h 67% ↻2h(09|10)m 7d 55% ↻(3d23h|4d00h)$").unwrap().is_match(line), "{line}");
     assert!(line.starts_with(" CLAUDE  Test Model"), "{line}");
     let legend = out.lines().nth(1).unwrap();
     for cat in ["tools 12k", "sys 3.0k", "skills 4.0k", "msgs 62k", "buf 33k"] {
@@ -93,10 +93,37 @@ fn renders_a_20_cell_bar_the_percent_and_both_limits() {
 }
 
 #[test]
-fn hides_the_weekly_limit_under_half() {
+fn shows_the_effort_level_after_the_model_when_claude_code_sends_it() {
     let mut input = session();
-    input["rate_limits"]["seven_day"]["used_percentage"] = 49.9.into();
+    input["effort"] = serde_json::json!({ "level": "xhigh" });
+    let line = render("effort", input, &[]).lines().next().unwrap().to_string();
+    assert!(line.starts_with(" CLAUDE  Test Model xhigh  "), "{line}");
+
+    let line = render("noeffort", session(), &[]).lines().next().unwrap().to_string();
+    assert!(line.starts_with(" CLAUDE  Test Model  "), "{line}");
+}
+
+#[test]
+fn shows_the_weekly_limit_under_half() {
+    let mut input = session();
+    input["rate_limits"]["seven_day"]["used_percentage"] = 12.3.into();
     let line = render("weekly", input, &[]).lines().next().unwrap().to_string();
+    assert!(line.contains("5h 67%") && line.contains(" 7d 12% ↻"), "{line}");
+}
+
+#[test]
+fn a_weekly_reset_under_a_day_counts_hours_and_minutes() {
+    let mut input = session();
+    input["rate_limits"]["seven_day"]["resets_at"] = (now() + 5 * 3600).into();
+    let line = render("weekly-soon", input, &[]).lines().next().unwrap().to_string();
+    assert!(regex::Regex::new(r" 7d 55% ↻(4h59m|5h00m)$").unwrap().is_match(&line), "{line}");
+}
+
+#[test]
+fn an_absent_weekly_window_is_not_shown() {
+    let mut input = session();
+    input["rate_limits"].as_object_mut().unwrap().remove("seven_day");
+    let line = render("noweekly", input, &[]).lines().next().unwrap().to_string();
     assert!(line.contains("5h 67%") && !line.contains("7d"), "{line}");
 }
 
@@ -104,8 +131,9 @@ fn hides_the_weekly_limit_under_half() {
 fn an_absent_five_hour_window_is_not_shown_as_the_weekly_one() {
     let mut input = session();
     input["rate_limits"].as_object_mut().unwrap().remove("five_hour");
-    let line = render("no5h", input, &[]).lines().next().unwrap().to_string();
-    assert!(!line.contains("│ 5h"), "{line}");
+    let line = render("nofivehour", input, &[]).lines().next().unwrap().to_string();
+    assert!(!line.contains("5h"), "{line}");
+    assert!(regex::Regex::new(r"│ 7d 55% ↻(3d23h|4d00h)$").unwrap().is_match(&line), "{line}");
 }
 
 #[test]

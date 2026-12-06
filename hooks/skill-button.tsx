@@ -44,27 +44,31 @@ export const register: Register = on => {
     }
 
     const { Box, Button, Text } = $.ui.resolve(e)
+    const beneath = await next(e)
 
     return (
-      <Box>
-        <Text>
-          💡 /{shown.command} — {shown.why}{' '}
-        </Text>
-        <Button
-          key="run"
-          label="Run"
-          variant="primary"
-          onPress={async () => {
-            await update($, suggestion, () => null)
-            await $.command.run({ command: shown.command })
-          }}
-        />
-        <Button
-          key="dismiss"
-          label="Dismiss"
-          role="dismiss"
-          onPress={() => update($, suggestion, () => null)}
-        />
+      <Box flexDirection="column">
+        <Box>
+          <Text>
+            💡 /{shown.command} — {shown.why}{' '}
+          </Text>
+          <Button
+            key="run"
+            label="Run"
+            variant="primary"
+            onPress={async () => {
+              await update($, suggestion, () => null)
+              await $.command.run({ command: shown.command })
+            }}
+          />
+          <Button
+            key="dismiss"
+            label="Dismiss"
+            role="dismiss"
+            onPress={() => update($, suggestion, () => null)}
+          />
+        </Box>
+        {beneath}
       </Box>
     )
   })

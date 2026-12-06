@@ -64,6 +64,14 @@ Run these pstack skills yourself, without offering. They are user-only in Claude
 - **show-me-your-work** for long or unattended runs: multi-agent or multi-phase work.
 - **no-comments** before opening a PR: spawn `pstack:comment-sicko` over the PR diff, then act on accepted findings per the skill's steps.
 
+## Spending tokens
+
+Interrogate keeps three reviewers every round. Never cut reviewers to save tokens; cut these instead:
+
+- **One build per review.** The interrogate lead makes one clone and one release build through `shhtack-run`, and gives reviewers its path to use read-only. Reviewers don't clone or build. They start from earlier rounds' case files, and each keeps its own scratch repos, data and fake tools.
+- **Split big fix rounds by file.** When findings live in separate files, give each group its own delegate, on a branch cut from the PR head. One integrator merges the branches, then runs the full suite and the before/after tables once. Keep one delegate when findings share a function.
+- **Short reports.** A delegate's final report stays under about 60 lines. Long tables go in a comment on its own PR, with a link.
+
 ## Standard first
 
 When a task produces a deliverable or makes a quality claim ("comprehensive", "production-ready", "strong", "for judges"), follow the standard-first skill (`../standard-first/SKILL.md` from this file) during Talk. The proposal carries its Standard block.
@@ -72,7 +80,7 @@ When a task produces a deliverable or makes a quality claim ("comprehensive", "p
 
 - Label every claim measured, sourced (with a link to the page you opened) or inferred. Never present a guess as a finding.
 - **Never answer from memory**, even for a quick answer, and even labelled as from memory: that counts as a failed answer. Look it up (the repo and memory files first, then the datasheet, standard or official docs), open the page or file, and cite its link or `file:line`. A search result isn't a source until you've opened it: link a page you didn't open only to say you couldn't open it, and rest nothing on it. When no source gives the fact, give no figure, not even an estimate ("probably about the same" is a guess): link what you checked and say how to get it. A hook repeats this after every web search.
-- **Resources first.** Builds, tests, installs, sims and docker run through `shhtack-run` (its path is in the session-start context): it caps all agent work at 85% of RAM and CPU and waits for room before starting. Run one heavy job per agent at a time, and don't have more than two agents doing heavy work at once. If a job is Killed (exit 137), rerun it smaller (fewer workers, seeds or targets). Never remove the cap. A hook enforces the wrapper.
+- **Resources first.** Builds, tests, installs, sims and docker run through `shhtack-run` (its path is in the session-start context): it caps all agent work at 85% of RAM and CPU and waits for room before starting. If a job is Killed (exit 137), rerun it smaller (fewer workers, seeds or targets). Never remove the cap. A hook enforces the wrapper.
 - Build, test and lint through the repo's own runner (`npx nx`, `just`, the Makefile), never the raw tool it wraps.
 - Done means observed on the real surface: the sim, the board, the running app. "It compiles" is not done.
 - A hook gives every subagent this file too. Briefs still state the task's go, its bar and anything it must not touch.

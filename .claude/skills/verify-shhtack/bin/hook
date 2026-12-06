@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# hook <hook> [options] <case-file>...   run each case through the candidate's and the baseline's real hook launcher
+#   hooks: no_merge heavy_commands no_attribution prompt_nudges session_start subagent_start after_search
+#   A case file holds the exact text: the Bash command (guards), the prompt (prompt_nudges), the source
+#   (session_start), the agent type (subagent_start) or the search query (after_search).
+# Options:
+#   --cwd main|feature|DIR   the event's cwd and where the hook runs (default: feature, the repo on feat/x)
+#   --said TEXT              no_merge: the user's latest message, written to a scratch transcript
+#   --event                  the case files are whole event JSON, sent as is
+#   --fresh                  prompt_nudges: a new data dir for every case (default: one per side for the call)
+#   --side cand|base|both    default both
+#   --corpus FILE            a .jsonl of {"want": "allow"|"deny", "cmd": ...} lines (e.g. tests/cases/*.jsonl):
+#                            runs the candidate only and prints each case whose decision differs from want
+# Output: one line per case and side, "<case> <side> <DECISION> <secs>s <maxrss>kB rc=<n> <reason>", with
+# "<< differs" after a candidate line whose decision class differs from the baseline's. Every event, output and
+# stderr is kept under $SHHTACK_VERIFY_RUN/evidence/hook/.
+. "$(dirname -- "$0")/_lib.sh"
+load_run
+
+hook=${1:-}
+[ -n "$hook" ] || die "usage: hook <hook> [options] <case-file>..."
+shift
+cwd=feature said= raw=0 fresh=0 side=both corpus=
+cases=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --cwd) cwd=$2; shift 2 ;;
+    --said) said=$2; shift 2 ;;
+    --event) raw=1; shift ;;
+    --fresh) fresh=1; shift ;;
+    --side) side=$2; shift 2 ;;
+    --corpus) corpus=$2; side=cand; shift 2 ;;
+    *) cases+=("$1"); shift ;;
+  esac
+done
+cwd=$(resolve_cwd "$cwd")
+
+for root in "$CAND_ROOT" "$BASE_ROOT"; do
+  launcher_stale "$root" && die "$root/bin/shhtack-hook would build its binary before running the hook; run doctor"
+done
+
+ev=$RUN/evidence/hook
+mkdir -p "$ev"
+n=$(find "$ev" -mindepth 1 -maxdepth 1 | wc -l)
+
+transcript=/dev/null
+if [ -n "$said" ]; then
+  transcript=$ev/transcript-$n.jsonl
+  python3 -I -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.argv[1]}}))' \
+    "$said" > "$transcript"
+fi
+
+event_for() {
+  python3 -I - "$hook" "$1" "$cwd" "$transcript" "$raw" <<'PY'
+import json, sys
+hook, path, cwd, transcript, raw = sys.argv[1:]
+text = open(path, encoding="utf-8", errors="surrogateescape").read()
+if raw == "1":
+    sys.stdout.write(text)
+    sys.exit()
+if text.endswith("\n"):
+    text = text[:-1]
+base = {"session_id": "verify", "transcript_path": transcript, "cwd": cwd}
+if hook in ("no_merge", "heavy_commands", "no_attribution"):
+    ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": text}}
+elif hook == "prompt_nudges":
+    ev = {"hook_event_name": "UserPromptSubmit", "prompt": text}
+elif hook == "session_start":
+    ev = {"hook_event_name": "SessionStart", "source": text}
+elif hook == "subagent_start":
+    ev = {"hook_event_name": "SubagentStart", "agent_type": text}
+elif hook == "after_search":
+    ev = {"hook_event_name": "PostToolUse", "tool_name": "WebSearch", "tool_input": {"query": text}}
+else:
+    sys.exit(f"unknown hook {hook}")
+print(json.dumps({**base, **ev}, ensure_ascii=False))
+PY
+}
+
+summary() {
+  python3 -I - "$1" "$2" "$hook" <<'PY'
+import json, sys
+out, rc, hook = open(sys.argv[1], errors="replace").read(), sys.argv[2], sys.argv[3]
+if not out.strip():
+    word = "ALLOW" if hook in ("no_merge", "heavy_commands", "no_attribution") else "SILENT"
+    print(f"{word} rc={rc} (no output)"); sys.exit()
+try:
+    d = json.loads(out)
+except ValueError:
+    print(f"NONJSON rc={rc} {out[:100]!r}"); sys.exit()
+h = d.get("hookSpecificOutput") or {}
+if h.get("permissionDecision"):
+    print(f"{h['permissionDecision'].upper()} rc={rc} {(h.get('permissionDecisionReason') or '')[:140]}")
+elif h.get("additionalContext"):
+    print(f"CONTEXT rc={rc} {h['additionalContext'][:140]!r}")
+else:
+    print(f"JSON rc={rc} {out[:140]!r}")
+PY
+}
+
+run_side() {
+  local root=$1 tag=$2 event=$3 dir=$4 data=$5
+  set +e
+  (cd -- "$cwd" && CLAUDE_PLUGIN_ROOT=$root CLAUDE_PLUGIN_DATA=$data \
+    prlimit --as=2147483648 timeout 60 /usr/bin/time -f '%e %M' -o "$dir/$tag.time" \
+    "$root/bin/shhtack-hook" "$hook" < "$event" > "$dir/$tag.out" 2> "$dir/$tag.err")
+  local rc=$?
+  set -e
+  local secs kb
+  read -r secs kb < <(tail -1 "$dir/$tag.time" 2>/dev/null || echo "? ?")
+  local s
+  s=$(summary "$dir/$tag.out" "$rc")
+  printf '%s\t%s\n' "${s%% *}" "$(printf '%s %ss %skB %s' "${s%% *}" "$secs" "$kb" "${s#* }")"
+}
+
+data_cand=$SCRATCH/data-cand data_base=$SCRATCH/data-base
+if [ -n "$corpus" ]; then
+  mkdir -p "$ev/corpus-$n"
+  i=0 bad=0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    i=$((i + 1))
+    want=$(jq -r .want <<<"$line")
+    jq -j .cmd <<<"$line" > "$ev/corpus-$n/$i.case"
+    event_for "$ev/corpus-$n/$i.case" > "$ev/corpus-$n/$i.event"
+    got=$(run_side "$CAND_ROOT" "$i.cand" "$ev/corpus-$n/$i.event" "$ev/corpus-$n" "$data_cand" | cut -f1)
+    [ "$got" = DENY ] && got=deny || got=allow
+    if [ "$got" != "$want" ]; then
+      bad=$((bad + 1))
+      printf 'MISMATCH #%s want=%s got=%s %s\n' "$i" "$want" "$got" "$(jq -c .cmd <<<"$line" | cut -c1-120)"
+    fi
+  done < "$corpus"
+  printf 'corpus %s: %s/%s as wanted (evidence: %s)\n' "$corpus" $((i - bad)) "$i" "$ev/corpus-$n"
+  exit 0
+fi
+
+[ ${#cases[@]} -gt 0 ] || die "no case files"
+for case in "${cases[@]}"; do
+  [ -f "$case" ] || die "no such case file: $case"
+  n=$((n + 1))
+  dir=$ev/$n-$(basename -- "$case")
+  mkdir -p "$dir"
+  cp -- "$case" "$dir/case"
+  event_for "$case" > "$dir/event.json"
+  if [ "$fresh" = 1 ]; then data_cand=$dir/data-cand data_base=$dir/data-base; fi
+  mkdir -p "$data_cand" "$data_base"
+  c= b=
+  if [ "$side" != base ]; then c=$(run_side "$CAND_ROOT" cand "$dir/event.json" "$dir" "$data_cand"); fi
+  if [ "$side" != cand ]; then b=$(run_side "$BASE_ROOT" base "$dir/event.json" "$dir" "$data_base"); fi
+  mark=
+  [ -n "$c" ] && [ -n "$b" ] && [ "${c%%	*}" != "${b%%	*}" ] && mark='  << differs'
+  line=
+  [ -n "$c" ] && line+=$(printf '%s cand %s%s' "$(basename -- "$case")" "${c#*	}" "$mark")$'\n'
+  [ -n "$b" ] && line+=$(printf '%s base %s' "$(basename -- "$case")" "${b#*	}")$'\n'
+  printf '%s' "$line" | tee -a "$RUN/evidence/results.txt"
+done
