@@ -248,6 +248,25 @@ fn a_binary_that_never_answers_is_rebuilt_once() {
 }
 
 #[test]
+fn a_hanging_binary_is_denied_and_frees_the_lock() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::new("hang");
+    plugin.install("#!/bin/sh\nexec sleep 20\n");
+    let start = Instant::now();
+    denial("hanging binary", &plugin.run("no_merge", "ls"));
+    assert!(start.elapsed() < Duration::from_secs(10), "took {:?}", start.elapsed());
+
+    let mut killed = plugin.spawn("no_merge", "ls");
+    std::thread::sleep(Duration::from_secs(1));
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    plugin.install_hooks();
+    let start = Instant::now();
+    assert_guard_runs("after a killed hook", &plugin);
+    assert!(start.elapsed() < Duration::from_secs(5), "waited {:?} for the killed hook's lock", start.elapsed());
+}
+
+#[test]
 fn a_broken_binary_is_rebuilt() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let cached_target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("launcher-built");
