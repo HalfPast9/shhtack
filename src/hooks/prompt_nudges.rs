@@ -538,7 +538,7 @@ pub(crate) mod py {
     impl Json {
         /// json.loads, keeping key order (a repeated key keeps its first place and its last value).
         pub fn parse(text: &str) -> Option<Json> {
-            let mut p = Parser { s: text, i: 0 };
+            let mut p = Parser { s: text, i: 0, depth: 0 };
             let value = p.value()?;
             p.ws();
             (p.i == text.len()).then_some(value)
@@ -642,6 +642,16 @@ pub(crate) mod py {
     struct Parser<'a> {
         s: &'a str,
         i: usize,
+        depth: usize,
+    }
+
+    /// Deep enough for any state file the hook writes, shallow enough that a bad one can't overflow
+    /// the stack.
+    const MAX_DEPTH: usize = 64;
+
+    /// NaN, Infinity and numbers too big for an f64: Python's json.loads reads them, serde_json doesn't.
+    fn non_finite(token: &str) -> bool {
+        matches!(token, "NaN" | "Infinity" | "-Infinity") || token.parse::<f64>().is_ok_and(f64::is_infinite)
     }
 
     impl Parser<'_> {
@@ -661,6 +671,13 @@ pub(crate) mod py {
         }
 
         fn value(&mut self) -> Option<Json> {
+            self.depth += 1;
+            let value = if self.depth > MAX_DEPTH { None } else { self.value_here() };
+            self.depth -= 1;
+            value
+        }
+
+        fn value_here(&mut self) -> Option<Json> {
             self.ws();
             match *self.s.as_bytes().get(self.i)? {
                 b'{' => {
@@ -706,12 +723,18 @@ pub(crate) mod py {
                 }
                 b'"' => self.string(),
                 _ => {
-                    // A number or literal: up to the next delimiter, decoded by serde_json.
+                    // A number or literal: up to the next delimiter, decoded by serde_json. A non-finite
+                    // number reads as null, so only the record holding it is dropped or repaired.
                     let start = self.i;
                     while self.s.as_bytes().get(self.i).is_some_and(|b| !b" \t\n\r,]}:".contains(b)) {
                         self.i += 1;
                     }
-                    serde_json::from_str(&self.s[start..self.i]).ok().map(Json::Leaf)
+                    let token = &self.s[start..self.i];
+                    match serde_json::from_str(token) {
+                        Ok(value) => Some(Json::Leaf(value)),
+                        Err(_) if non_finite(token) => Some(Json::Leaf(Value::Null)),
+                        Err(_) => None,
+                    }
                 }
             }
         }
