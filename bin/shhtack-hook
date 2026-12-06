@@ -70,6 +70,7 @@ refresh() {
 
 # A plugin root the launcher can't write can't build, so only a binary that answers and is current runs.
 unbuilt() {
+  unwritable=1
   check 2> /dev/null && built
 }
 
@@ -86,7 +87,9 @@ elif unbuilt; then
   exec "$bin" "$name"
 fi
 
-if ! command -v cargo > /dev/null; then
+if [ -n "${unwritable:-}" ]; then
+  cause="the launcher can't write $root/.build.lock or $root/build.log, so it can't rebuild a binary that doesn't answer or is older than a source"
+elif ! command -v cargo > /dev/null; then
   cause="cargo isn't on the hooks' PATH"
 elif [ -n "${stale_but_answers:-}" ]; then
   cause="a source change doesn't compile (log: $root/build.log)"
