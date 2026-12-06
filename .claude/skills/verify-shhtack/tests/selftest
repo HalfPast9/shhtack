@@ -242,6 +242,12 @@ session_keeps_its_sides() {
     && shook prompt_nudges --session two-sides "$cases/hello" > /dev/null \
     && helper_refuses "--side" hook prompt_nudges --session two-sides --side base "$cases/hello"
 }
+a_failed_first_call_leaves_the_session_open() {
+  helper_refuses "no such case file" hook prompt_nudges --session first-fails --side base "$tmp/no-such-case" \
+    && helper_refuses "no hook named" hook no_such_hook --session first-fails --side base "$cases/hello" \
+    && helper_refuses "no case files" hook prompt_nudges --session first-fails --side base \
+    && [ "$(shook prompt_nudges --session first-fails --side cand "$cases/hello" | cut -d' ' -f2)" = cand ]
+}
 parallel_calls_are_separate_chats() {
   local k out=$tmp/parallel
   mkdir -p "$out"
@@ -461,6 +467,7 @@ check "a relative SHHTACK_VERIFY_BASELINE is kept as an absolute path" relative_
 check "a --session chat keeps the sides it started with" session_keeps_its_sides
 check "--now with --event is refused" refuses "--now" prompt_nudges --event --now 1000 "$cases/at-1000.json"
 check "--session outside letters, digits, _ and - is refused" session_names_outside_the_charset_refused
+check "a --session call that fails its checks doesn't fix the session's side" a_failed_first_call_leaves_the_session_open
 check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
 check "doctor checks the run's baseline, not the default one" doctor_reports_the_runs_baseline
 check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats
