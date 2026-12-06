@@ -403,6 +403,18 @@ fn a_typed_loop_line_outlasts_the_line_it_fires() {
 }
 
 #[test]
+fn a_loops_repeated_firings_keep_one_slot_among_the_command_lines() {
+    let t = Nudges::new();
+    t.prompt_at("/loop 30m /x a", "a", 1_000);
+    t.prompt_at("/pstack:review 21", "a", 1_100);
+    for k in 1..=40 {
+        assert_eq!(t.prompt_at("/x a", "a", 1_100 + k * 60), "", "{k}");
+    }
+    assert_eq!(t.prompt_at("/pstack:review 21", "a", 1_100 + 4 * 3600), "", "a line that already ran");
+    assert!(t.prompt_at("ok", "a", 1_160 + 4 * 3600).contains("/pstack:ketchup"));
+}
+
+#[test]
 fn a_loops_command_firing_leaves_the_away_clock() {
     let t = Nudges::new();
     for (n, opener) in [
@@ -492,6 +504,18 @@ fn the_session_store_does_not_grow_with_command_lines() {
     }
     let store = |t: &Nudges| fs::metadata(t.tmp.0.join("sessions.json")).unwrap().len();
     assert!(store(&many) <= store(&once) + 10 * 2, "{} vs {}", store(&many), store(&once));
+}
+
+#[test]
+fn a_chats_command_lines_stop_growing_at_32() {
+    let (kept, more) = (Nudges::new(), Nudges::new());
+    for n in 0..32 {
+        kept.prompt_at(&format!("/pstack:interrogate topic {n}"), "a", 1_000 + n);
+    }
+    for n in 0..40 {
+        more.prompt_at(&format!("/pstack:interrogate topic {n}"), "a", 1_000 + n);
+    }
+    assert_eq!(data_bytes(&more.tmp.0.join("commands")), data_bytes(&kept.tmp.0.join("commands")));
 }
 
 #[test]
@@ -611,6 +635,16 @@ fn a_prompt_is_first_for_both_phrases_and_corrections_or_neither() {
     t.prompt_at("/pstack:poteto-mode build the gimbal tracker", "task", 1_000_000);
     assert_eq!(t.prompt_at("dont touch that, where were we", "task", 1_000_600), "");
     assert!(fs::read_to_string(t.log()).is_ok_and(|log| log.contains("\"class\": \"acted before go\"")), "a later prompt is");
+}
+
+#[test]
+fn a_bare_command_mid_chat_leaves_the_next_prompt_not_first() {
+    let t = Nudges::new();
+    t.prompt_at("fix the build", "a", 1_000_000);
+    t.prompt_at("look at the planner", "a", 1_000_060);
+    t.prompt_at("/model", "a", 1_000_120);
+    assert_eq!(t.prompt_at("dont touch that, where were we", "a", 1_000_180), "", "recall is for a chat's first words");
+    assert!(fs::read_to_string(t.log()).is_ok_and(|log| log.contains("\"class\": \"acted before go\"")), "a later prompt is a correction");
 }
 
 #[test]
