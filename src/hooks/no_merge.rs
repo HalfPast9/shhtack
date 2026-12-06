@@ -605,6 +605,18 @@ mod tests {
     }
 
     #[test]
+    fn a_cd_carries_into_the_case_item_bash_falls_through_to() {
+        let fx = Fixture::new();
+        let feat = TempDir::repo("feat/y");
+        git(&["-C", fx.repo.path(), "checkout", "-q", "-B", "main"]);
+        for end in [";&", ";;&"] {
+            let command = format!("case x in\nx)\ncd {}\n{end}\n*)\ngit push\n;;\nesac", fx.repo.path());
+            let event = json!({"tool_input": {"command": command}, "cwd": feat.path()});
+            assert_eq!(decision_of(&event).as_deref(), DENY, "{end}");
+        }
+    }
+
+    #[test]
     fn cds_past_the_limit_are_denied_not_read_as_main_did() {
         // Main's reading misses a push through a variable: past the walk's own limit, deny.
         let cds: String = (0..7).map(|i| format!("true || cd d{i}; ")).collect();
