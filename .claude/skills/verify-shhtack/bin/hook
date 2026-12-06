@@ -19,24 +19,26 @@
 . "$(dirname -- "$0")/_lib.sh"
 load_run
 
+usage="hook <hook> [options] <case-file>..."
 hook=${1:-}
-[ -n "$hook" ] || die "usage: hook <hook> [options] <case-file>..."
+[ -n "$hook" ] || die "usage: $usage"
 shift
 cwd=feature said= raw=0 fresh=0 side=both corpus= session= now=
 cases=()
 while [ $# -gt 0 ]; do
   case $1 in
-    --cwd) cwd=$2; shift 2 ;;
-    --said) said=$2; shift 2 ;;
+    --cwd) optarg "$@"; cwd=$2; shift 2 ;;
+    --said) optarg "$@"; said=$2; shift 2 ;;
     --event) raw=1; shift ;;
     --fresh) fresh=1; shift ;;
-    --session) session=$2; shift 2 ;;
-    --now) now=$2; shift 2 ;;
-    --side) side=$2; shift 2 ;;
-    --corpus) corpus=$2; side=cand; shift 2 ;;
+    --session) optarg "$@"; session=$2; shift 2 ;;
+    --now) optarg "$@"; now=$2; shift 2 ;;
+    --side) optarg "$@"; side=$2; shift 2 ;;
+    --corpus) optarg "$@"; corpus=$2; side=cand; shift 2 ;;
     *) cases+=("$1"); shift ;;
   esac
 done
+case $side in cand | base | both) ;; *) die "--side takes cand, base or both: $side" ;; esac
 cwd=$(resolve_cwd "$cwd")
 [ -z "$session" ] || [ "$fresh" = 0 ] || die "--fresh makes every case a new chat, so it can't continue --session $session"
 case $session in *[!A-Za-z0-9_-]*) die "--session takes letters, digits, _ and -: $session" ;; esac

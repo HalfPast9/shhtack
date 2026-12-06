@@ -3,6 +3,9 @@ unset CARGO_TARGET_DIR
 
 die() { printf 'verify-shhtack: %s\n' "$*" >&2; exit 1; }
 
+# optarg <option> "$@": the option's value must be there, non-empty, and not another option.
+optarg() { [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ] || die "$1 takes a value; usage: $usage"; }
+
 STATE_ROOT=${XDG_STATE_HOME:-$HOME/.local/state}/shhtack/verify
 
 baseline_root() {
