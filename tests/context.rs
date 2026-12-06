@@ -140,6 +140,12 @@ impl Nudges {
         run_hook("prompt_nudges", &event, &[("CLAUDE_PLUGIN_DATA", &self.tmp.0)]).map_or(String::new(), |out| context(&out).to_string())
     }
 
+    fn prompt_with_transcript(&self, text: &str, session: &str, now: i64, transcript: &Path) -> String {
+        let event = json!({"session_id": session, "prompt": text, "cwd": self.repo.to_str().unwrap(), "now": now,
+                           "transcript_path": transcript.to_str().unwrap()});
+        run_hook("prompt_nudges", &event, &[("CLAUDE_PLUGIN_DATA", &self.tmp.0)]).map_or(String::new(), |out| context(&out).to_string())
+    }
+
     fn prompt(&self, text: &str) -> String {
         self.prompt_at(text, "s1", 1_000_000)
     }
@@ -159,6 +165,9 @@ fn repeated_correction_nudges_correct_once() {
     assert!(nudge.contains("/pstack:correct"));
     assert!(nudge.contains("acted before go"));
     assert_eq!(t.prompt_at("i didnt say go", "b", 1_100_200), "");
+    // Once nudged, the class stays quiet in this repo for the rest of the 14-day window, in any chat.
+    t.prompt_at("check the estimator", "c", 1_200_000);
+    assert_eq!(t.prompt_at("dont touch that", "c", 1_200_100), "");
 }
 
 #[test]
@@ -214,20 +223,96 @@ fn data_files_keep_the_python_format() {
     assert_eq!(
         nudge,
         "shhtack nudge: The 'acted before go' correction has come up 2 times in this repo in the last 14 days \
-         (latest: 'dont edit that'). Suggest /pstack:correct to turn it into a check. Mention it in one line; don't run it."
+         (latest: 'dont edit that'). End your reply with this line, unless it plainly doesn't fit: \
+         Skill: /pstack:correct \u{2014} the 'acted before go' correction keeps coming up; this turns it into a check"
     );
     assert_eq!(
         fs::read_to_string(t.log()).unwrap(),
         format!(
             "{{\"ts\": 1000100, \"repo\": \"{repo}\", \"class\": \"acted before go\", \"prompt\": \"don\\u2019t touch it\"}}\n\
-             {{\"ts\": 1000300, \"repo\": \"{repo}\", \"class\": \"acted before go\", \"prompt\": \"dont edit that\"}}\n"
+             {{\"ts\": 1000300, \"repo\": \"{repo}\", \"class\": \"acted before go\", \"prompt\": \"dont edit that\", \"nudged\": true}}\n"
         )
     );
     assert_eq!(
         fs::read_to_string(t.tmp.0.join("sessions.json")).unwrap(),
-        "{\"a\": {\"last\": 1000100, \"prompts\": 2, \"nudged\": []}, \
-         \"b\": {\"last\": 1000300, \"prompts\": 2, \"nudged\": [\"acted before go\"]}}"
+        "{\"a\": {\"last\": 1000100, \"prompts\": 2, \"nudged\": [], \"corrections\": 1}, \
+         \"b\": {\"last\": 1000300, \"prompts\": 2, \"nudged\": [\"correct\"], \"corrections\": 1}}"
     );
+}
+
+/// The `Skill:` line at the end of a nudge, which the agent copies to the end of its reply.
+fn skill_line(nudge: &str) -> &str {
+    let line = &nudge[nudge.find("Skill: ").expect("nudge has a Skill: line")..];
+    assert_eq!(nudge.matches("Skill: ").count(), 1, "{nudge}");
+    line
+}
+
+#[test]
+fn phrase_nudge_is_one_skill_line() {
+    let t = Nudges::new();
+    t.prompt("look at the planner");
+    let line = skill_line(&t.prompt_at("how does the planner work?", "s1", 1_000_010)).to_string();
+    let (skill, why) = line.split_once(" \u{2014} ").expect("em dash between skill and reason");
+    assert_eq!(skill, "Skill: /pstack:how");
+    assert!(!why.is_empty() && why.split_whitespace().count() <= 15, "{why}");
+}
+
+#[test]
+fn each_skill_once_per_chat() {
+    let t = Nudges::new();
+    t.prompt_at("look at the planner", "a", 1_000_000);
+    assert!(t.prompt_at("how does the planner work", "a", 1_000_010).contains("/pstack:how"));
+    assert_eq!(t.prompt_at("and how does the estimator work", "a", 1_000_020), "");
+    t.prompt_at("look at the estimator", "b", 1_000_030);
+    assert!(t.prompt_at("how does the estimator work", "b", 1_000_040).contains("/pstack:how"));
+}
+
+#[test]
+fn one_nudge_per_prompt_and_the_rest_wait() {
+    let t = Nudges::new();
+    t.prompt("start the sim run");
+    // Back after 4h with a how question: the question wins, ketchup waits for the next long gap.
+    let nudge = t.prompt_at("how does the sim work", "s1", 1_000_000 + 4 * 3600);
+    assert!(skill_line(&nudge).starts_with("Skill: /pstack:how "), "{nudge}");
+    assert!(t.prompt_at("ok", "s1", 1_000_000 + 8 * 3600).contains("/pstack:ketchup"));
+}
+
+/// A transcript with one assistant record at each time (seconds since the epoch, under a day).
+fn transcript_at(dir: &Path, times: &[i64]) -> PathBuf {
+    let lines: Vec<String> = times
+        .iter()
+        .map(|t| {
+            let stamp = format!("1970-01-{:02}T{:02}:{:02}:{:02}.000Z", 1 + t / 86_400, t % 86_400 / 3600, t % 3600 / 60, t % 60);
+            json!({"type": "assistant", "timestamp": stamp, "message": {"model": "claude", "role": "assistant"}}).to_string()
+        })
+        .collect();
+    let path = dir.join("transcript.jsonl");
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    path
+}
+
+#[test]
+fn ketchup_only_when_the_agent_worked_while_shri_was_away() {
+    let t = Nudges::new();
+    let start = 1_000_000;
+    let replied = transcript_at(&t.tmp.0, &[start + 60]);
+    t.prompt_with_transcript("start the sim run", "s1", start, &replied);
+    assert_eq!(t.prompt_with_transcript("ok", "s1", start + 4 * 3600, &replied), "");
+    let worked = transcript_at(&t.tmp.0, &[start + 4 * 3600 + 60, start + 4 * 3600 + 3600]);
+    assert!(t.prompt_with_transcript("ok", "s1", start + 8 * 3600, &worked).contains("/pstack:ketchup"));
+}
+
+#[test]
+fn reflect_once_a_long_chat_has_corrections() {
+    let t = Nudges::new();
+    let mut nudges = Vec::new();
+    for n in 0..45 {
+        let text = if (1..=3).contains(&n) { "dont touch that" } else { "next step" };
+        nudges.push(t.prompt_at(text, "s1", 1_000_000 + n * 10));
+    }
+    let reflect: Vec<usize> = (0..45).filter(|&n| nudges[n].contains("/pstack:reflect")).collect();
+    assert_eq!(reflect, vec![39], "the 40th prompt, once");
+    assert!(nudges[2].contains("/pstack:correct"));
 }
 
 // --- PostToolUse (WebSearch) --------------------------------------------------------------------
