@@ -345,6 +345,17 @@ fn the_repair_command_runs_from_a_path_with_spaces() {
 }
 
 #[test]
+fn the_deny_is_json_from_a_path_with_quotes_and_a_tab() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::cached("a \"quoted\" back\\slash\ttab");
+    let root = plugin.root.display().to_string();
+    let reason = denial("odd path", &plugin.run("no_merge", "ls"));
+    assert!(reason.contains(&format!("{root}/build.log")), "{reason}");
+    let out: serde_json::Value = serde_json::from_str(&plugin.run("session_start", "")).expect("session_start JSON");
+    assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains(&root));
+}
+
+#[test]
 fn hooks_that_fire_together_check_the_binary_once() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::cached("together");
