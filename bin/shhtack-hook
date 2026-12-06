@@ -39,6 +39,7 @@ check() {
   esac
   [ "$bin" -ef "$bin.inode" ] || ln -f "$bin" "$bin.inode"
   touch -r "$bin" "$bin.checked"
+  return 0
 }
 
 refresh() {
@@ -61,6 +62,8 @@ if { command exec 9>> "$root/.build.lock"; } 2> /dev/null; then
   if { checked && built; } || refresh > "$root/build.log" 2>&1; then
     exec "$bin" "$name" 9>&-
   fi
+elif check 2> /dev/null; then
+  exec "$bin" "$name"
 fi
 
 if command -v cargo > /dev/null; then
