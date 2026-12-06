@@ -5,10 +5,12 @@
 #   shhtack-hook <hook>     hook event JSON on stdin, hook output on stdout
 #
 # The build runs under the resource cap (bin/shhtack-run) and a lock, so hooks that fire together wait
-# for one build. If there's no binary after that, the guards deny (fail closed) and the others say so.
+# for one build. The binary is trusted only after it answers --version, and only until it changes: a
+# marker beside it keeps the binary's mtime from then. If no binary answers, the guards deny (fail
+# closed) and the others say so.
 #
-# A plugin installed from a marketplace copy never changes (an update is a new directory), so an existing
-# binary is current and the hot path is one test and an exec. A git checkout can be the live plugin (a
+# A plugin installed from a marketplace copy never changes (an update is a new directory), so a checked
+# binary is current and the hot path is a few tests and an exec. A git checkout can be the live plugin (a
 # "directory" marketplace runs hooks in place), so there the binary is rebuilt when any source is newer.
 set -u
 case "$0" in
@@ -18,11 +20,19 @@ esac
 name=${1:-}
 target=${CARGO_TARGET_DIR:-$root/target}
 bin=$target/release/shhtack-hooks
+checked=$bin.checked
+
+changed() {
+  [ -e "$root/.git" ] && [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -newer "$bin" 2>/dev/null | head -1)" ]
+}
 
 stale() {
-  [ -x "$bin" ] && [ -s "$bin" ] || return 0
-  [ -e "$root/.git" ] || return 1
-  [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -newer "$bin" 2>/dev/null | head -1)" ]
+  [ -x "$bin" ] && [ ! "$bin" -nt "$checked" ] || return 0
+  changed
+}
+
+works() {
+  case $("$bin" --version < /dev/null 2> /dev/null) in "shhtack-hooks "*) ;; *) return 1 ;; esac
 }
 
 stale || exec "$bin" "$name"
@@ -36,17 +46,18 @@ build() {
   flock 9
   stale || exit 0
   {
-    build build
-    # Emptying the binary in place also empties cargo's hard-linked copy in deps/, and cargo still
-    # counts that build fresh, so it writes nothing: clean the package and build it again.
-    [ -s "$bin" ] || { build clean -p shhtack-hooks && build build; }
+    { ! changed && works; } || build build
+    # A binary broken in place (emptied, truncated) breaks cargo's hard-linked copy in deps/ too, and
+    # cargo still counts that build fresh, so it writes nothing: clean the package and build it again.
+    works || { build clean -p shhtack-hooks && build build; }
+    works && touch -r "$bin" "$checked"
   } > "$root/build.log" 2>&1
 ) 9> "$root/.build.lock"
 
 stale || exec "$bin" "$name"
 
 if command -v cargo > /dev/null; then
-  cause="the build failed (log: $root/build.log)"
+  cause="it didn't build or didn't run (log: $root/build.log)"
 else
   cause="cargo isn't on the hooks' PATH"
 fi
