@@ -309,6 +309,19 @@ fn a_read_only_plugin_runs_a_binary_that_answers() {
 }
 
 #[test]
+fn a_read_only_plugin_with_a_leftover_lock_runs_a_binary_that_answers() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for plugin in [Plugin::cached("read-only lock"), Plugin::checkout("read-only lock git")] {
+        plugin.install_hooks();
+        fs::write(plugin.root.join(".build.lock"), "").unwrap();
+        for dir in [&plugin.root, &plugin.root.join("target"), &plugin.root.join("target/release")] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        assert_guard_runs("read-only with a lock", &plugin);
+    }
+}
+
+#[test]
 fn the_repair_command_runs_from_a_path_with_spaces() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::cached("my plugin");
