@@ -96,8 +96,11 @@ elif [ -n "${stale_but_answers:-}" ]; then
 else
   cause="it didn't build or didn't run (log: $root/build.log)"
 fi
-fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR='$target' }cargo"
-how="--release --manifest-path '$root/Cargo.toml'"
+quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR=$(quote "$target") }cargo"
+how="--release --manifest-path $(quote "$root/Cargo.toml")"
 why="the hook binary couldn't be built: $cause. Shri has to rebuild it in a terminal, because the guards block every agent's Bash command until it runs: $fix clean -p shhtack-hooks $how && $fix build $how"
 why=$(printf '%s' "$why" | awk '
   BEGIN { for (i = 1; i < 32; i++) esc[sprintf("%c", i)] = sprintf("\\u%04x", i); esc["\""] = "\\\""; esc["\\"] = "\\\\" }
