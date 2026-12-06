@@ -49,7 +49,7 @@ Skill: /pstack:<name> — <why>
 
 `hooks/skill-button.tsx` turns that line into a row above the prompt, `💡 /pstack:<name> — <why>`, with a **Run** button and a **Dismiss** button. Run runs the command as if you had typed it. The row goes away when you press either button or send your next prompt, and each new reply replaces it. Only the main conversation's replies count, not subagents', and only commands this session has: a line naming a skill that doesn't exist shows nothing.
 
-This part is TypeScript, not Rust or bash: Claude Code loads a mod only as a TypeScript or JavaScript hooks module (the plugin-authoring skill that ships with Claude Code says a hooks module is a `.ts`, `.tsx` or `.js` file). `hooks/hooks.json` lists it under `modules`, beside the command hooks. Its `$.state` contract is `types/index.d.ts`, and `tsconfig.json` is the one Claude Code writes for a mod, so `tsc -p .` type-checks it once a session has loaded the plugin from this folder.
+This part is TypeScript, not Rust or bash: Claude Code loads a mod only as a TypeScript or JavaScript hooks module (the plugin-authoring skill that ships with Claude Code says a hooks module is a `.ts`, `.tsx` or `.js` file). `hooks/mods.json` lists it under `modules`, and `plugin.json` names that file under `hooks`, so Claude Code loads it beside `hooks/hooks.json`. The command guards stay in their own file and don't depend on mod support. Its `$.state` contract is `types/index.d.ts`, and `tsconfig.json` is the one Claude Code writes for a mod, so `tsc -p .` type-checks it once a session has loaded the plugin from this folder.
 
 ## Status line
 

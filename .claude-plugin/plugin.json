@@ -15,5 +15,6 @@
     "hooks"
   ],
   "license": "MIT",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "hooks": "./hooks/mods.json"
 }

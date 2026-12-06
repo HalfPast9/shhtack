@@ -68,8 +68,5 @@
         ]
       }
     ]
-  },
-  "modules": [
-    "./skill-button.tsx"
-  ]
+  }
 }
