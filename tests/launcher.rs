@@ -276,6 +276,27 @@ fn a_source_saved_during_a_build_is_built_next() {
 }
 
 #[test]
+fn a_failed_build_runs_again_only_after_a_change() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for plugin in [Plugin::cached("failed build"), Plugin::checkout("failed build git")] {
+        let log = format!("(log: {}/build.log)", plugin.root.display());
+        for call in 0..3 {
+            let reason = denial("failed build", &plugin.run("no_merge", "ls"));
+            assert!(reason.contains(&log), "call {call}: {reason}");
+        }
+        assert_eq!(plugin.cargo_calls().len(), 1, "{:?}", plugin.cargo_calls());
+        assert!(fs::read_to_string(plugin.root.join("build.log")).unwrap().contains("error: fake cargo"));
+        if plugin.root.join(".git").exists() {
+            fs::File::options().write(true).open(plugin.root.join("src/main.rs")).unwrap().set_modified(SystemTime::now()).unwrap();
+            denial("after a source change", &plugin.run("no_merge", "ls"));
+            assert_eq!(plugin.cargo_calls().len(), 2, "{:?}", plugin.cargo_calls());
+        }
+        plugin.install_hooks();
+        assert_guard_runs("after the repair", &plugin);
+    }
+}
+
+#[test]
 fn a_binary_that_never_answers_is_rebuilt_once() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::cached("never answers");
