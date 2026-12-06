@@ -690,6 +690,14 @@ mod tests {
     }
 
     #[test]
+    fn reads_operators_inside_quotes_as_text() {
+        let fx = Fixture::new();
+        check(&fx, r#"cd "a&&b" && ls"#, "feat/x", None, None);
+        check(&fx, r#"cd "R&D" && ls"#, "feat/x", None, None);
+        check(&fx, r#"cd "a&&b" && git push origin main"#, "feat/x", None, DENY);
+    }
+
+    #[test]
     fn case_folds_like_python_ignorecase() {
         assert_eq!(fold("MERGE \u{130}t \u{17f}top <TA\u{212a}-x>"), "merge it stop <tak-x>");
         assert!(injected().is_match(&fold("  <TASK-NOTIFICATION>merge")));

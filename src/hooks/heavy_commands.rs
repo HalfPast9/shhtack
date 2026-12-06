@@ -295,6 +295,38 @@ mod tests {
         assert_eq!(decision("W='/x/bin/shhtack-run'\n$W python3 -m pytest"), None);
     }
 
+    /// Every case in tests/cases/heavy_commands.jsonl: #12's and #15's tables, #15's probes, the
+    /// interrogate repros against #15, and cases for the parser.
+    #[test]
+    fn case_table() {
+        let cases = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cases/heavy_commands.jsonl"));
+        let wrong: Vec<String> = cases
+            .lines()
+            .filter_map(|line| {
+                let case: Value = serde_json::from_str(line).expect("a JSON case");
+                let command = case["cmd"].as_str().expect("cmd");
+                let got = if denied(command) { "deny" } else { "allow" };
+                (got != case["want"]).then(|| format!("{got} (want {}) | {command:?}", case["want"]))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn deep_or_slow_input_is_denied_not_a_crash() {
+        assert!(denied(&"$(".repeat(15_004)));
+        assert!(denied(&format!("x={}echo hi{}", "$(".repeat(2000), ")".repeat(2000))));
+        assert!(denied(&format!("{}cargo test; {}", "if true; then ".repeat(3000), "fi; ".repeat(3000))));
+        assert!(denied(&format!("{}cargo test; {}", "{ ".repeat(20_000), "}; ".repeat(20_000))));
+        // brush-parser backtracks exponentially on unclosed parentheses.
+        assert!(denied(&"(".repeat(40)));
+    }
+
+    #[test]
+    fn deep_nesting_without_heavy_work_is_allowed() {
+        assert_eq!(decision(&format!("{}echo hi; {}", "if true; then ".repeat(3000), "fi; ".repeat(3000))), None);
+    }
+
     #[test]
     fn python_strip_takes_its_separators() {
         assert_eq!(py_strip("\x1c make \u{3000}"), "make");
