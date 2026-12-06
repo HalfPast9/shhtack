@@ -4,8 +4,9 @@
 #
 #   shhtack-hook <hook>     hook event JSON on stdin, hook output on stdout
 #
-# A plugin installed from a marketplace copy never changes (an update is a new directory), so a checked
-# binary is current. A git checkout (a --plugin-dir run, or the tests) rebuilds when any source is newer.
+# A plugin copied into Claude Code's cache never changes (an update is a new directory), so a checked
+# binary is current. A git checkout can be the live plugin: a directory marketplace and --plugin-dir load
+# it in place. There the binary is also rebuilt when a source file is newer.
 set -u
 case "$0" in
   /*/bin/shhtack-hook) root=${0%/bin/shhtack-hook} ;;   # no subshells on the hot path
