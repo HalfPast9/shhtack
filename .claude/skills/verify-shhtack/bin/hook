@@ -40,6 +40,7 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$corpus" ]; then
   [ ${#cases[@]} -eq 0 ] || die "--corpus takes its cases from $corpus, so it can't run case files too"
+  [ "$raw" = 0 ] || die "--corpus builds each line's event, so it can't take --event"
   : "${side:=cand}"
 fi
 : "${side:=both}"
