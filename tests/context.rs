@@ -363,7 +363,6 @@ fn a_command_with_arguments_resets_the_away_clock() {
     }
 }
 
-/// A self-pacing `/loop check the build` fires its own command line, so a repeat isn't Shri.
 fn loop_fired_while_away(t: &Nudges, chat: &str) {
     for now in [1_000, 5_000, 9_000, 13_000] {
         assert_eq!(t.prompt_at("/loop check the build", chat, now), "", "{now}");

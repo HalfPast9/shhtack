@@ -19,7 +19,6 @@ const KETCHUP_MIN_AGENT_WORK: f64 = 15.0 * 60.0;
 const REFLECT_PROMPTS: f64 = 40.0;
 const REFLECT_CORRECTIONS: f64 = 3.0;
 const LOCK_WAIT: Duration = Duration::from_secs(2);
-/// How many of a chat's latest distinct command lines it remembers, as `commands`.
 const COMMAND_LINES_KEPT: usize = 8;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -148,7 +147,6 @@ const INJECTED_TEXTS: [&str; 7] = [
     "# /loop tick \u{2014}",
     "[SCHEDULED TASK - AUTOMATED FIRING OF A CONFIGURED PROMPT]",
 ];
-/// Python's `\s` (str.isspace): Unicode White_Space plus the \x1c-\x1f separators.
 const PY_SPACE: &str = r"[\s\x1c-\x1f]";
 
 /// A literal matched the way Python's re.IGNORECASE matches it: each ASCII letter also matches its
@@ -206,8 +204,7 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
     is_name.then_some((name, args))
 }
 
-/// A command line as stored in `commands`: its 64-bit FNV-1a hash in hex, stable across builds.
-fn command_line_key(prompt: &str) -> Json {
+fn fnv1a_hex(prompt: &str) -> Json {
     let hash = prompt.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
     Json::Leaf(Value::String(format!("{hash:016x}")))
 }
@@ -369,10 +366,9 @@ pub fn run(event: &Value) -> Option<Value> {
         f.write_all(format!("{}\n", entry.dumps()).as_bytes()).expect("append corrections.jsonl");
     }
 
-    // A self-pacing /loop fires its own command line, so a command line this chat already ran isn't Shri.
     let repeated_command = match command {
         Some(_) if fills_first_words => {
-            let key = command_line_key(prompt);
+            let key = fnv1a_hex(prompt);
             let mut seen = match session.get("commands") {
                 Some(Json::Arr(seen)) => seen.clone(),
                 _ => Vec::new(),
