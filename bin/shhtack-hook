@@ -53,15 +53,17 @@ failed() {
 refresh() {
   failed && built && return 1
   check && { built && return 0; stale_but_answers=1; }
+  touch "$bin.started"
   build build || return 1
   stale_but_answers=
-  # cargo leaves the binary alone when no real input changed (an editor's swap file, a touched Cargo.toml).
-  touch -c "$bin"
+  # Date the binary when its build started. cargo leaves it alone when no real input changed (an editor's
+  # swap file, a touched Cargo.toml), and a source saved during the build stays newer, so it's built next.
+  touch -c -r "$bin.started" "$bin"
   check && return 0
   if [ ! "$bin" -ef "$bin.failed" ]; then
     # A binary broken in place (emptied, truncated) breaks cargo's hard-linked copy in deps/ too, and
     # cargo still counts the build fresh and writes nothing.
-    build clean -p shhtack-hooks && build build && check && return 0
+    build clean -p shhtack-hooks && build build && touch -c -r "$bin.started" "$bin" && check && return 0
     ln -f "$bin" "$bin.failed"
   fi
   touch -r "$bin" "$bin.failed-mtime"
