@@ -103,7 +103,15 @@ unsafe impl GlobalAlloc for DenyOnOutOfMemory {
 }
 
 fn run(name: &str, raw: &[u8]) -> Option<Value> {
-    let event = serde_json::from_slice(raw).unwrap_or(Value::Null);
+    let event = match serde_json::from_slice::<Value>(raw) {
+        Ok(event) => event,
+        Err(e) => return hooks::on_unreadable_event(name, &format!("it isn't JSON: {e}")),
+    };
+    if event.pointer("/tool_input/command").and_then(Value::as_str).is_none() {
+        if let Some(deny) = hooks::on_unreadable_event(name, "it has no Bash command") {
+            return Some(deny);
+        }
+    }
     panic::set_hook(Box::new(|_| {}));
     match panic::catch_unwind(|| hooks::run(name, &event)) {
         Ok(output) => output,
