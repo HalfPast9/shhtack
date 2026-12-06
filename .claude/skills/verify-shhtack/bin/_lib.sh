@@ -29,6 +29,10 @@ load_run() {
   [ -n "${SHHTACK_VERIFY_RUN:-}" ] || die "set SHHTACK_VERIFY_RUN to the directory prep printed"
   [ -f "$SHHTACK_VERIFY_RUN/run.env" ] || die "$SHHTACK_VERIFY_RUN/run.env missing: run prep first"
   . "$SHHTACK_VERIFY_RUN/run.env"
+  if [ -n "${SHHTACK_VERIFY_BASELINE:-}" ] \
+     && [ "$(cd -- "$SHHTACK_VERIFY_BASELINE" && pwd -P)" != "$(cd -- "$BASE_ROOT" && pwd -P)" ]; then
+    die "SHHTACK_VERIFY_BASELINE is $SHHTACK_VERIFY_BASELINE, but prep fixed this run's baseline as $BASE_ROOT: unset it, or prep a new run"
+  fi
 }
 
 resolve_cwd() {
