@@ -513,7 +513,6 @@ fn reflect_once_a_long_chat_has_corrections() {
     assert!(nudges[2].contains("/pstack:correct"));
 }
 
-/// The hook's output, or None if it hadn't exited after `secs`.
 fn prompt_within(t: &Nudges, event: &Value, secs: u64) -> Option<String> {
     let mut child = Command::new(BIN)
         .arg("prompt_nudges")
@@ -574,8 +573,6 @@ fn git(args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// The same correction class in `main`, then in `linked`: the second nudges /pstack:correct only if
-/// both count as one repo.
 fn shares_corrections(t: &Nudges, main: &Path, linked: &Path) -> bool {
     let at = |text: &str, session: &str, now: i64, cwd: &Path| {
         let event = json!({"session_id": session, "prompt": text, "cwd": cwd.to_str().unwrap(), "now": now});

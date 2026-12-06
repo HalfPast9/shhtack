@@ -166,8 +166,6 @@ fn phrases(text: &str, first_prompt: bool) -> impl Iterator<Item = &'static Phra
     })
 }
 
-/// The command a prompt runs, such as `pstack:teach` for `/pstack:teach the planner`. A first word
-/// with a second `/` is a path, which Shri typed.
 fn slash_command(prompt: &str) -> Option<&str> {
     let name = prompt.strip_prefix('/')?.split(char::is_whitespace).next()?;
     let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -175,21 +173,15 @@ fn slash_command(prompt: &str) -> Option<&str> {
     is_name.then_some(name)
 }
 
-/// The prompt without collapsed pastes or `>`-quoted lines. Claude Code puts a paste between a
-/// `<pasted_content id="…">` line and a `</pasted_content id="…">` line. Ids are unique within a
-/// prompt, so the paste ends at the last closing line with its id: an earlier one is pasted text.
-/// An opening line with no closing line is kept, so it can't hide what Shri typed after it.
+/// Claude Code puts a collapsed paste between a `<pasted_content id="…">` line and a
+/// `</pasted_content id="…">` line.
 fn without_pastes_or_quotes(prompt: &str) -> String {
     let lines: Vec<&str> = prompt.lines().collect();
     let mut kept = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        let closing = lines[i]
-            .strip_prefix("<pasted_content")
-            .filter(|attrs| attrs.starts_with([' ', '>']) && attrs.ends_with('>'))
-            .map(|attrs| format!("</pasted_content{attrs}"));
-        if let Some(len) = closing.and_then(|closing| lines[i + 1..].iter().rposition(|line| *line == closing)) {
-            i += len + 2;
+        if let Some(end) = paste_end(&lines, i) {
+            i = end + 1;
             continue;
         }
         if !lines[i].trim_start().starts_with('>') {
@@ -198,6 +190,12 @@ fn without_pastes_or_quotes(prompt: &str) -> String {
         i += 1;
     }
     kept.join("\n")
+}
+
+fn paste_end(lines: &[&str], open: usize) -> Option<usize> {
+    let attrs = lines[open].strip_prefix("<pasted_content").filter(|a| a.starts_with([' ', '>']) && a.ends_with('>'))?;
+    let closing = format!("</pasted_content{attrs}");
+    lines[open + 1..].iter().rposition(|line| *line == closing).map(|n| open + 1 + n)
 }
 
 fn normalize(prompt: &str) -> String {
@@ -245,14 +243,12 @@ pub fn run(event: &Value) -> Option<Value> {
     let base = data_dir();
     let state_path = base.join("sessions.json");
     let log = base.join("corrections.jsonl");
-    // The transcript is read before taking the lock, so a slow one holds up only this prompt. `away`
-    // is the last prompt time before a gap and whether the agent worked since.
     let stored = typed.as_ref().and_then(|_| load_sessions(&state_path, now_f).into_iter().find(|(sid, _)| *sid == session_id));
-    let away = stored
+    let left_while_agent_worked = stored
         .map(|(_, s)| s.key("last").num())
         .filter(|last| now_f - last >= KETCHUP_GAP)
-        .map(|last| (last, worked_while_away(event.get("transcript_path"), last, now_f).unwrap_or(true)));
-    let _state_guard = lock_state(&base.join("state.lock"))?;
+        .filter(|last| worked_while_away(event.get("transcript_path"), *last, now_f).unwrap_or(true));
+    let _state_guard = try_lock_state(&base.join("state.lock"))?;
     let mut sessions = load_sessions(&state_path, now_f);
     let existing = sessions.iter().position(|(sid, _)| *sid == session_id);
     let mut session = match existing {
@@ -267,7 +263,7 @@ pub fn run(event: &Value) -> Option<Value> {
 
     let mut by_priority: Vec<Nudge> = Vec::new();
     let last = session.key("last").num();
-    if away == Some((last, true)) {
+    if left_while_agent_worked == Some(last) {
         by_priority.push(Nudge {
             skill: "ketchup",
             context: format!("Shri is back after {:.0}h away from this chat, and the agent worked meanwhile.", (now_f - last) / 3600.0),
@@ -306,7 +302,6 @@ pub fn run(event: &Value) -> Option<Value> {
         });
     }
 
-    // `nudged` holds every skill this chat has had, whether nudged or run by Shri himself.
     let Some(Json::Arr(nudged)) = session.get_mut("nudged") else { panic!("session has no nudged list") };
     let had = |nudged: &[Json], skill: &str| nudged.iter().any(|n| matches!(n, Json::Leaf(Value::String(s)) if s == skill));
     let nudge = by_priority.into_iter().find(|n| !had(nudged, n.skill)).filter(|_| typed.is_some());
@@ -329,7 +324,6 @@ pub fn run(event: &Value) -> Option<Value> {
         f.write_all(format!("{}\n", entry.dumps()).as_bytes()).expect("append corrections.jsonl");
     }
 
-    // A slash command can't carry a nudge, so a gap it ends carries over to the next typed prompt.
     if typed.is_some() {
         session.set("last", Json::Leaf(now));
     }
@@ -350,7 +344,6 @@ pub fn run(event: &Value) -> Option<Value> {
     Some(out::context("UserPromptSubmit", &format!("shhtack nudge: {context} {ask}")))
 }
 
-/// Whether the transcript shows agent work after Shri left; None when there's no transcript file.
 fn worked_while_away(transcript: Option<&Value>, since: f64, now: f64) -> Option<bool> {
     let path = Path::new(transcript?.as_str()?);
     if !fs::metadata(path).ok()?.is_file() {
@@ -427,9 +420,8 @@ fn repo_key(cwd: &Path) -> String {
     shared_repo_key(root).as_deref().unwrap_or(root).to_string_lossy().into_owned()
 }
 
-/// The key every checkout of a repo shares, for a checkout whose `.git` is a file naming its git dir.
-/// That git dir is the repo's own (a separate-git-dir or submodule checkout) or a linked worktree's,
-/// whose `commondir` names the repo's. The key is the repo's git dir, or the checkout holding it as `.git`.
+/// For a checkout whose `.git` is a file naming its git dir: that git dir is the repo's own (a
+/// separate-git-dir or submodule checkout) or a linked worktree's, whose `commondir` names the repo's.
 fn shared_repo_key(root: &Path) -> Option<PathBuf> {
     let link = fs::read_to_string(root.join(".git")).ok()?;
     let gitdir = root.join(link.strip_prefix("gitdir:")?.trim());
@@ -466,7 +458,6 @@ fn repaired_session(mut record: Json) -> Option<Json> {
     Some(record)
 }
 
-/// The stored sessions still within SESSION_TTL, bad records dropped or repaired.
 fn load_sessions(path: &Path, now: f64) -> Vec<(String, Json)> {
     match load_json(path) {
         Some(Json::Obj(stored)) => stored
@@ -483,9 +474,7 @@ fn load_json(path: &Path) -> Option<Json> {
     Json::parse(&read_text(path).ok()?.ok()?)
 }
 
-/// The state lock, or None if it isn't free within LOCK_WAIT or can't be taken here: a stuck holder
-/// then costs this prompt its nudge, never the prompt itself.
-fn lock_state(path: &Path) -> Option<fs::File> {
+fn try_lock_state(path: &Path) -> Option<fs::File> {
     let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
     let deadline = Instant::now() + LOCK_WAIT;
     loop {
@@ -645,11 +634,8 @@ pub(crate) mod py {
         depth: usize,
     }
 
-    /// Deep enough for any state file the hook writes, shallow enough that a bad one can't overflow
-    /// the stack.
     const MAX_DEPTH: usize = 64;
 
-    /// NaN, Infinity and numbers too big for an f64: Python's json.loads reads them, serde_json doesn't.
     fn non_finite(token: &str) -> bool {
         matches!(token, "NaN" | "Infinity" | "-Infinity") || token.parse::<f64>().is_ok_and(f64::is_infinite)
     }
@@ -723,8 +709,7 @@ pub(crate) mod py {
                 }
                 b'"' => self.string(),
                 _ => {
-                    // A number or literal: up to the next delimiter, decoded by serde_json. A non-finite
-                    // number reads as null, so only the record holding it is dropped or repaired.
+                    // A number or literal: up to the next delimiter, decoded by serde_json.
                     let start = self.i;
                     while self.s.as_bytes().get(self.i).is_some_and(|b| !b" \t\n\r,]}:".contains(b)) {
                         self.i += 1;
