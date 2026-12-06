@@ -395,3 +395,22 @@ test("a folder whose name starts with │ stays in the folder's card", async ($,
   expect(cards).toContain('Working folder: │app')
   expect(cards).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
 })
+
+test("a status line whose │ separators aren't dim still gets its folder and context cards", async ($, on) => {
+  agents(on, [])
+  await view($)
+  await rowsOf($, { text: SCRIPT_OUTPUT.replaceAll('\x1b[2m│\x1b[0m', '│') })
+
+  const cards = await cardLines($)
+  expect(cards).toContain('Working folder: ~/code/app')
+  expect(cards).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
+  expect(cards).toContain('5-hour usage limit: 67% used.')
+})
+
+test('an agent with no effort set whose request carried a null one shows no effort', async ($, on) => {
+  agents(on, [{ ...EXPLORER, effort: undefined, lastRequest: { at: 0, model: 'claude-haiku-5-5', effort: null as unknown as undefined } }])
+  await view($, 'a1')
+
+  const [top] = await rowsOf($)
+  expect(top).toStartWith(' Explore  Haiku 5.5  find the flaky test │')
+})
