@@ -79,7 +79,9 @@ fn guards_fail_closed_without_a_binary() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let scratch = Unbuildable::new("none");
     for guard in ["no_attribution", "no_merge", "heavy_commands"] {
-        assert!(denial(guard, &scratch.run(guard)).contains("couldn't be built"), "{guard}");
+        let reason = denial(guard, &scratch.run(guard));
+        assert!(reason.contains("couldn't be built: the build failed"), "{guard}: {reason}");
+        assert!(reason.contains("cargo clean -p shhtack-hooks"), "{guard}: {reason}");
     }
 }
 

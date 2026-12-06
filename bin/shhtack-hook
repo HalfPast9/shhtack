@@ -27,17 +27,32 @@ stale() {
 
 stale || exec "$bin" "$name"
 
+build() {
+  SHHTACK_NOWAIT=1 CARGO_TARGET_DIR=$target "$root/bin/shhtack-run" \
+    cargo "$@" --release --locked --quiet --manifest-path "$root/Cargo.toml"
+}
+
 (
   flock 9
-  if stale; then
-    SHHTACK_NOWAIT=1 CARGO_TARGET_DIR=$target "$root/bin/shhtack-run" \
-      cargo build --release --locked --quiet --manifest-path "$root/Cargo.toml" > "$root/build.log" 2>&1
-  fi
+  stale || exit 0
+  {
+    build build
+    # Emptying the binary in place also empties cargo's hard-linked copy in deps/, and cargo still
+    # counts that build fresh, so it writes nothing: clean the package and build it again.
+    [ -s "$bin" ] || { build clean -p shhtack-hooks && build build; }
+  } > "$root/build.log" 2>&1
 ) 9> "$root/.build.lock"
 
-[ -x "$bin" ] && ! stale && exec "$bin" "$name"
+stale || exec "$bin" "$name"
 
-why="the hook binary couldn't be built (log: $root/build.log; needs cargo). Build it with: cargo build --release --manifest-path $root/Cargo.toml"
+if command -v cargo > /dev/null; then
+  cause="the build failed (log: $root/build.log)"
+else
+  cause="cargo isn't on the hooks' PATH"
+fi
+fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR=$target }cargo"
+how="--release --manifest-path $root/Cargo.toml"
+why="the hook binary couldn't be built: $cause. Rebuild it with: $fix clean -p shhtack-hooks $how && $fix build $how"
 case "$name" in
   no_attribution|no_merge|heavy_commands)
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"shhtack: %s. Guards fail closed, so this command is blocked until then."}}\n' "$why"
