@@ -70,6 +70,7 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
       && busy=$(find "$CGROUP_ROOT$cg" -name cgroup.procs -exec cat {} + 2>/dev/null | wc -l)
     avail_kb=$(awk '/^MemAvailable:/{print $2}' "$PROC_ROOT/meminfo")
     load=$(cut -d' ' -f1 "$PROC_ROOT/loadavg")
+    [[ $load =~ ^[0-9]+(\.[0-9]+)?$ ]] || load=$cores   # unreadable: no room
     last=0 lastpid=
     read -r last lastpid 2>/dev/null < "$STATE/admit.last"
     now=$(date +%s)
