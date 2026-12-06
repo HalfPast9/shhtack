@@ -2,8 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
 
-// statusline/statusline.sh's output for Opus 5.5 at high effort, 42% of its window, 5h at 67% and 7d at 55%.
-const MAIN =
+const SCRIPT_OUTPUT =
   '\x1b[1;97;48;2;204;120;92m CLAUDE \x1b[0m \x1b[1mOpus 5.5\x1b[0m \x1b[1mhigh\x1b[0m  \x1b[2m~/code/app\x1b[0m \x1b[2m│\x1b[0m ' +
   '\x1b[38;5;75m▰\x1b[38;5;209m▰\x1b[38;5;43m▰\x1b[38;5;220m▰\x1b[38;5;250m▰\x1b[38;5;141m▰▰▰▰▰▰\x1b[38;5;238m▰▰▰' +
   '\x1b[38;5;237m▱▱▱▱▱▱\x1b[0m \x1b[38;5;114m42%\x1b[0m \x1b[2m84k\x1b[0m \x1b[2m│\x1b[0m \x1b[2m5h\x1b[0m ' +
@@ -17,7 +16,7 @@ const MAIN_ROWS = [
 const LIMITS = '│ 5h 67% ↻2h10m 7d 55% ↻4d00h'
 
 const STATUS = { plugin: 'shhtack', component: 'StatusLine', surface: 'terminal' } as const
-const STATUS_PROPS: { text: string | null; isManaged: boolean; isWorking: boolean; maxRows: number; columns: number } = { text: MAIN, isManaged: false, isWorking: false, maxRows: 5, columns: 160 }
+const STATUS_PROPS: { text: string | null; isManaged: boolean; isWorking: boolean; maxRows: number; columns: number } = { text: SCRIPT_OUTPUT, isManaged: false, isWorking: false, maxRows: 5, columns: 160 }
 
 const BAND_PROPS = {
   hasSurvey: false,
