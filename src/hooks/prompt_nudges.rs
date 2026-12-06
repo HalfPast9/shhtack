@@ -204,10 +204,11 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
     is_name.then_some((name, args))
 }
 
-/// The prompt a fixed-interval `/loop` (or its alias `/proactive`) with these arguments fires, parsed by the
-/// rules Claude Code 2.1.337's loop skill gives: a leading `^\d+[smhd]$` token, else a trailing `every <N><unit>` or `every <unit-word>`
-/// clause. With neither, the loop self-paces and fires its whole `/loop …` line instead.
-fn fixed_loop_prompt(args: &str) -> Option<&str> {
+/// The lines a `/loop` (or its alias `/proactive`) typed with these arguments may fire, by Claude Code 2.1.337's
+/// loop skill. It trims the input. A self-paced loop re-arms with `/loop <input>`. A fixed loop fires its prompt:
+/// the rest after a leading `^\d+[smhd]$` token, or the input before a trailing `every <N><unit>` or
+/// `every <unit-word>` clause.
+fn loop_firings(args: &str) -> Vec<String> {
     static TRAILING_EVERY: OnceLock<Regex> = OnceLock::new();
     let every = TRAILING_EVERY.get_or_init(|| {
         let words = "secs?|seconds?|mins?|minutes?|hrs?|hours?|days?";
@@ -217,10 +218,11 @@ fn fixed_loop_prompt(args: &str) -> Option<&str> {
     let is_interval = |token: &str| {
         token.strip_suffix(['s', 'm', 'h', 'd']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     };
-    match args.split_once(char::is_whitespace) {
+    let fixed = match args.split_once(char::is_whitespace) {
         Some((interval, rest)) if is_interval(interval) => Some(rest.trim_start()),
         _ => every.find(args).map(|clause| &args[..clause.start()]),
-    }
+    };
+    [format!("/loop {args}")].into_iter().chain(fixed.map(str::to_string)).collect()
 }
 
 fn fnv1a_hex(prompt: &str) -> Json {
@@ -387,16 +389,14 @@ pub fn run(event: &Value) -> Option<Value> {
 
     let repeated_command = match command {
         Some((name, args)) if fills_first_words => {
-            let fires = Some(args)
-                .filter(|_| matches!(name, "loop" | "proactive"))
-                .and_then(fixed_loop_prompt)
-                .filter(|inner| slash_command(inner).is_some_and(|(_, inner_args)| !inner_args.trim().is_empty()));
+            let fires = if matches!(name, "loop" | "proactive") { loop_firings(args) } else { Vec::new() };
+            let fires = fires.iter().filter(|line| slash_command(line).is_some_and(|(_, line_args)| !line_args.trim().is_empty()));
             let mut seen = match session.get("commands") {
                 Some(Json::Arr(seen)) => seen.clone(),
                 _ => Vec::new(),
             };
             let repeated = seen.contains(&fnv1a_hex(prompt));
-            for line in fires.into_iter().chain([prompt]) {
+            for line in fires.map(String::as_str).chain([prompt]) {
                 let key = fnv1a_hex(line);
                 seen.retain(|k| *k != key);
                 seen.push(key);
