@@ -52,11 +52,20 @@ done
 
 ev=$RUN/evidence/hook
 mkdir -p "$ev"
-k=$(find "$ev" -mindepth 1 -maxdepth 1 -name 'call-*' | wc -l)
-while ! mkdir -- "$ev/call-$k" 2> /dev/null; do
-  [ -e "$ev/call-$k" ] || die "can't create $ev/call-$k"
-  k=$((k + 1))
-done
+# os.mkdir, not mkdir(1): uutils' mkdir 0.2.2 lets several racers create the same dir.
+k=$(python3 -I - "$ev" <<'PY'
+import os, sys
+ev = sys.argv[1]
+k = sum(name.startswith("call-") for name in os.listdir(ev))
+while True:
+    try:
+        os.mkdir(f"{ev}/call-{k}")
+        break
+    except FileExistsError:
+        k += 1
+print(k)
+PY
+)
 call=$ev/call-$k
 
 transcript=/dev/null
