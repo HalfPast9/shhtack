@@ -660,32 +660,66 @@ fn the_delegate_definition_names_the_hooks_agent_rules() {
     assert!(agent.contains("the first line of the shhri-mode header"), "{agent}");
 }
 
-/// Claude Code shows a long hook context only as a preview of its first 2,000 characters, cut at a line
-/// end, so the read-first line and the whole stop-list and merge-rule paragraphs must fit in it. Paths are
-/// modeled at their real installed lengths (pstack's 66, shhtack's 59) plus 10 characters of margin.
-#[test]
-fn the_stop_list_and_merge_rule_fit_the_preview() {
-    const PREVIEW: usize = 2000;
-    const PSTACK_PATH: usize = 66 + 10;
-    const SHHTACK_ROOT: usize = 59 + 10;
+/// A plugin whose shhri-mode SKILL.md is `text`, removed on drop.
+fn plugin_with_mode(text: &str) -> TempDir {
+    let plugin = TempDir::new();
+    fs::create_dir_all(plugin.0.join("skills/shhri-mode")).unwrap();
+    fs::write(plugin.0.join("skills/shhri-mode/SKILL.md"), text).unwrap();
+    plugin
+}
+
+/// pstack installed under a temp HOME at `len` characters, the real path's length plus margin.
+fn home_with_pstack_at(len: usize) -> TempDir {
     let home = TempDir::new();
-    let install = home.0.join("p".repeat(PSTACK_PATH - home.0.as_os_str().len() - 1));
-    assert_eq!(install.as_os_str().len(), PSTACK_PATH);
+    let install = home.0.join("p".repeat(len - home.0.as_os_str().len() - 1));
     fs::create_dir_all(install.join("skills/poteto-mode/playbooks")).unwrap();
     fs::create_dir_all(home.0.join(".claude/plugins")).unwrap();
     let installed = json!({"plugins": {"pstack@cursor-plugins": [{"installPath": install.display().to_string()}]}});
     fs::write(home.0.join(".claude/plugins/installed_plugins.json"), installed.to_string()).unwrap();
-    for (hook, event) in [("session_start", json!({"source": "startup"})), ("subagent_start", json!({"agent_type": "shhtack:shhri-agent"}))] {
-        let out = run_hook(hook, &event, &[("HOME", &home.0)]).unwrap();
-        let text = context(&out).replace(ROOT, &"r".repeat(SHHTACK_ROOT));
+    home
+}
+
+const MODE_HOOKS: [(&str, &str); 2] = [("session_start", r#"{"source": "startup"}"#), ("subagent_start", r#"{"agent_type": "shhtack:shhri-agent"}"#)];
+const STOP_LIST: &str = "**Stop list.**";
+const MERGE_RULE: &str = "**Agents never merge on their own.**";
+
+/// Claude Code shows a long hook context only as a preview of its first 2,000 characters, cut at a line
+/// end. Both hooks put the read-first line and shhri-mode's marked critical block (the stop list and the
+/// merge rule) before anything else, and that much stays under 1,800 characters with every path at its
+/// real installed length (pstack's 66, shhtack's 59) plus 10.
+#[test]
+fn the_read_first_line_and_critical_block_fit_the_preview() {
+    let home = home_with_pstack_at(66 + 10);
+    for (hook, event) in MODE_HOOKS {
+        let out = run_hook(hook, &serde_json::from_str(event).unwrap(), &[("HOME", &home.0)]).unwrap();
+        let text = context(&out).replace(ROOT, &"r".repeat(59 + 10));
         let first = text.lines().next().unwrap();
         assert!(first.contains("in full") && first.contains("/skills/shhri-mode/SKILL.md"), "{hook}: {first}");
-        let preview: String = text.chars().take(PREVIEW).collect();
-        let shown = &preview[..preview.rfind('\n').unwrap_or(0)];
-        for start in ["\n**Stop list.**", "\n**Agents never merge on their own.**"] {
-            let at = text.find(start).unwrap_or_else(|| panic!("{hook}: no paragraph starts with {start:?}"));
-            let end = text[at + 1..].find("\n\n").map_or(text.len(), |e| at + 1 + e);
-            assert!(end <= shown.len(), "{hook}: {start:?} ends at byte {end}, preview cut at {}", shown.len());
+        let head = &text[..text.find("\npstack skills: ").expect("paths")];
+        assert!(head.chars().count() < 1800, "{hook}: read-first line and critical block take {} characters", head.chars().count());
+        for rule in [STOP_LIST, MERGE_RULE] {
+            assert!(head.contains(&format!("\n{rule}")), "{hook}: the critical block lacks {rule}");
+            assert_eq!(text.matches(&format!("\n{rule}")).count(), 1, "{hook}: a paragraph starts with {rule} more than once");
+        }
+        let preview: String = text.chars().take(2000).collect();
+        let shown = &preview[..preview.rfind('\n').unwrap()];
+        let merge = text.find(&format!("\n{MERGE_RULE}")).unwrap() + 1;
+        assert!(shown.contains(&text[merge..merge + text[merge..].find('\n').unwrap()]), "{hook}: the merge rule is cut");
+    }
+}
+
+/// Without well-formed markers, shhri-mode goes out whole, after the paths, as before the block existed.
+#[test]
+fn a_mode_without_well_formed_markers_goes_out_whole() {
+    for text in ["# mode\n<!-- critical -->\nstop\n", "# mode\n<!-- /critical -->\nstop\n<!-- critical -->\n", "# mode\nstop\n"] {
+        let plugin = plugin_with_mode(text);
+        for (hook, event) in MODE_HOOKS {
+            let out = run_hook(hook, &serde_json::from_str(event).unwrap(), &[("CLAUDE_PLUGIN_ROOT", &plugin.0)]).unwrap();
+            assert!(context(&out).ends_with(&format!("/skills/shhri-mode/playbooks\n{text}")), "{hook}: {}", context(&out));
         }
     }
+    let plugin = plugin_with_mode("# mode\n<!-- critical -->\nstop\n<!-- /critical -->\nrest\n");
+    let out = run_hook("session_start", &json!({}), &[("CLAUDE_PLUGIN_ROOT", &plugin.0)]).unwrap();
+    let text = context(&out);
+    assert!(text.contains(".\nstop\n\npstack skills: ") && text.ends_with("/skills/shhri-mode/playbooks\n# mode\nrest\n"), "{text}");
 }

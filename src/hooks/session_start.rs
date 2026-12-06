@@ -37,20 +37,19 @@ pub fn run_subagent(event: &Value) -> Option<Value> {
     ))
 }
 
-/// The hook output for `event_name`: `first_line`, the paths shhri-mode refers to, then shhri-mode.
+/// The hook output for `event_name`: `first_line`, shhri-mode's critical block, the paths shhri-mode refers
+/// to, then the rest of shhri-mode. Claude Code shows a long context only as a 2,000-character preview.
 fn mode_context(event_name: &str, first_line: impl Fn(&Path, &Path) -> String) -> Option<Value> {
     let root = plugin_root()?;
     let mode = root.join("skills").join("shhri-mode").join("SKILL.md");
     let rules = mode.with_file_name("agent-rules.md");
     let pstack = pstack_skills_with_playbooks();
     let shown = |p: Option<PathBuf>| p.map_or_else(|| "not installed".to_string(), |p| p.display().to_string());
-    let header = format!(
-        "{}\
-         pstack skills: {}\n\
+    let paths = format!(
+        "pstack skills: {}\n\
          pstack playbooks: {}\n\
          shhtack-run (capped wrapper for heavy commands): {}\n\
          shhtack playbooks: {}\n",
-        first_line(&mode, &rules),
         shown(pstack.clone()),
         shown(pstack.map(|s| s.join("poteto-mode").join("playbooks"))),
         root.join("bin").join("shhtack-run").display(),
@@ -58,7 +57,22 @@ fn mode_context(event_name: &str, first_line: impl Fn(&Path, &Path) -> String) -
     );
     // Python's read_text() translates \r\n and \r to \n; a missing SKILL.md crashes it (no output).
     let text = std::fs::read_to_string(&mode).ok()?.replace("\r\n", "\n").replace('\r', "\n");
-    Some(out::context(event_name, &(header + strip_frontmatter(&text))))
+    let body = strip_frontmatter(&text);
+    let context = match split_critical(body) {
+        Some((block, rest)) => format!("{}{block}\n\n{paths}{rest}", first_line(&mode, &rules)),
+        None => format!("{}{paths}{body}", first_line(&mode, &rules)),
+    };
+    Some(out::context(event_name, &context))
+}
+
+const CRITICAL_START: &str = "<!-- critical -->\n";
+const CRITICAL_END: &str = "<!-- /critical -->\n";
+
+/// The marked block and the body without it, or None when the markers are missing or out of order.
+fn split_critical(body: &str) -> Option<(&str, String)> {
+    let (start, end) = (body.find(CRITICAL_START)?, body.find(CRITICAL_END)?);
+    let block = body.get(start + CRITICAL_START.len()..end)?.trim_end();
+    Some((block, format!("{}{}", &body[..start], body[end + CRITICAL_END.len()..].trim_start_matches('\n'))))
 }
 
 fn strip_frontmatter(text: &str) -> &str {
