@@ -17,3 +17,14 @@ Non-blocking findings that were recorded instead of fixed. Each entry says where
 - **A NUL inside a JSON field shifts the later statusline.sh fields.** The fields are read NUL-separated, so an escaped `\u0000` in a value splits it.
 - **A non-numeric `used_percentage` loses the context bar.**
 - **`columns` at or below twice the padding gives a lone `…` one cell too wide.**
+
+## shhtack-run (from #35)
+
+- **Six limit-boundary mutants survive.** Moving a gate by one point (slice under 71%, slice at or under 70%, MemAvailable over 14%, MemAvailable at or over 15%, load under 86% of cores, load at or under 85%) passes the tests. Each admits at most 1 point past a limit. Found by the #35 checker (F3).
+- **`a_waiting_job_does_not_hold_the_next_one_while_it_sleeps` flaked once in about 29 runs.** Found by the #35 checker (F4).
+- **Every test run leaves a `shhtack-run-<pid>-proc` folder in the temp dir.** The idle-machine fake is never removed. Found in #35's review (F6). Home: the burst-fix PR.
+- **Slowing the wait loop survives.** `sleep 1` changed to `sleep 3` passes: the gap test runs on a fake clock, so it does not depend on the loop period.
+- **The leading-zero and lockwait tests have no time limit.** A mutant that never admits hangs them until the harness is killed.
+- **The real gap is 8.9–9.6 s, not 10 s.** `admit.last` holds whole seconds. Home: the burst-fix PR, which moves it to µs.
+- **A future `admit.last` blocks callers, and 18446744073709551615 skips the gap.** Home: #36.
+- **Admission isn't first-come, first-served.** Home: the burst-fix PR.

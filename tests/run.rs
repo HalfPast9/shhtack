@@ -315,6 +315,55 @@ fn checks_and_claims_under_the_admission_lock() {
 }
 
 #[test]
+fn two_waiters_are_admitted_10_s_apart_when_room_frees_up() {
+    let Some(t) = Admission::setup("pair") else { return };
+    t.procs(&format!("{}\n", std::process::id()));
+    t.slice_holds(OVER_THE_70_PERCENT_GATE);
+    t.admitted("0\n");
+    let at = now();
+    t.clock(at);
+    let mut a = t.start();
+    let mut b = t.start();
+    assert!(a.says_it_waits() && b.says_it_waits(), "admitted with the slice over 70%");
+    t.slice_holds(0);
+    let t0 = Instant::now();
+    let mut second = loop {
+        if a.0.try_wait().unwrap().is_some() {
+            break b;
+        }
+        if b.0.try_wait().unwrap().is_some() {
+            break a;
+        }
+        assert!(t0.elapsed() < LOADED, "neither waiter was admitted once there was room");
+        sleep(Duration::from_millis(50));
+    };
+    assert!(second.still_waiting_after(Duration::from_secs(3)), "admitted the second waiter right after the first");
+    t.clock(at + 10);
+    let status = second.exits_within(LOADED);
+    assert!(status.success(), "exited {status}");
+    assert_eq!(t.last_admission(), at + 10);
+}
+
+#[test]
+fn a_waiter_still_waits_after_15_s() {
+    // Longer than the 10 s gap, so a wrapper that stops waiting after any time up to 15 s fails.
+    let Some(gap) = Admission::setup("patient-gap") else { return };
+    let Some(full) = Admission::setup("patient-full") else { return };
+    gap.procs(&format!("{}\n", std::process::id()));
+    let at = now();
+    gap.clock(at);
+    gap.admitted(&format!("{at}\n"));
+    full.procs("");
+    full.slice_holds(OVER_THE_70_PERCENT_GATE);
+    let mut in_gap = gap.start();
+    let mut past_limit = full.start();
+    assert!(in_gap.says_it_waits(), "admitted inside the gap");
+    assert!(past_limit.says_it_waits(), "admitted with the slice over 70%");
+    assert!(in_gap.still_waiting_after(Duration::from_secs(15)), "stopped waiting inside the gap");
+    assert!(past_limit.still_waiting_after(Duration::ZERO), "stopped waiting with the slice over 70%");
+}
+
+#[test]
 fn an_admission_time_with_a_leading_zero_is_read_as_decimal() {
     let Some(t) = Admission::setup("zero") else { return };
     t.procs(&format!("{}\n", std::process::id()));
