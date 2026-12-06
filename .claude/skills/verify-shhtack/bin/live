@@ -7,17 +7,18 @@
 . "$(dirname -- "$0")/_lib.sh"
 load_run
 
+usage="live [--full] [--cwd main|feature|DIR] [--model M] <case-file>"
 cwd=feature model=haiku full=0
 cases=()
 while [ $# -gt 0 ]; do
   case $1 in
-    --cwd) cwd=$2; shift 2 ;;
-    --model) model=$2; shift 2 ;;
+    --cwd) optarg "$@"; cwd=$2; shift 2 ;;
+    --model) optarg "$@"; model=$2; shift 2 ;;
     --full) full=1; shift ;;
     *) cases+=("$1"); shift ;;
   esac
 done
-[ ${#cases[@]} -eq 1 ] || die "usage: live [--full] [--cwd main|feature|DIR] [--model M] <case-file>"
+[ ${#cases[@]} -eq 1 ] || die "usage: $usage"
 case=${cases[0]}
 [ -f "$case" ] || die "no such case file: $case"
 cwd=$(resolve_cwd "$cwd")

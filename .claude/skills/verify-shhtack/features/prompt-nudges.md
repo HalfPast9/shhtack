@@ -24,11 +24,12 @@ Preconditions:
 - **Phrase nudge.** Run `bin/hook prompt_nudges --fresh how.case` with `how does the planner work` in the file. The line reads `CONTEXT … Skill: /pstack:how …`.
 - **Once per chat.** Run `bin/hook prompt_nudges how.case how.case` without `--fresh`. The first reads CONTEXT, the second SILENT.
 - **Machine text.** Run `bin/hook prompt_nudges --fresh` on a compaction summary or a `<bash-stdout>`-wrapped prompt. SILENT is expected from PR #21 on.
-- **Correction log.** Run a sequence in one call. The data dir is `$SCRATCH/data-cand/corrections.jsonl` (`data-base` for the baseline), and it's deleted by cleanup. Copy it into the evidence first if it's the proof.
+- **Gap.** Run `bin/hook prompt_nudges --session gap --now 1000 hi.case`, then `bin/hook prompt_nudges --session gap --now 16000 hi.case`. The second reads `CONTEXT 'shhtack nudge: Shri is back after 4h away …'`.
+- **Correction log.** Run a sequence in one call, or across calls with `--session`. The log is `corrections.jsonl` in the chat's data dirs under `evidence/hook/` (`call-<n>/cand/` or `sessions/<NAME>/cand/`, `base/` for the baseline).
 
 ## Gotchas
 
-- The hook decides by time. A gap case needs an event with a `transcript_path` and a stored `last` timestamp in the past. Build the stored `sessions.json` in the data dir by hand, or use the unit tests in `tests/context.rs`, which set the clock.
+- The hook decides by time. Pin the clock with `--now`. Without `--said` the transcript is `/dev/null`, which the hook can't read, so it assumes agents worked meanwhile. With `--said` the transcript has no agent turns, so a gap stays SILENT.
 - A candidate branched before PR #18 has no `Skill:` nudges, so `<< differs` against a later main is expected.
 - Never replay Shri's real prompts from `~/.claude/projects` into a case file. Use synthetic prompts.
 - `bin/live --full` runs this hook with Claude Code's data dir for `--plugin-dir` plugins, `~/.claude/plugins/data/shhtack-inline`, which every such run shares. It's not Shri's real state (`shhtack-shhtack`).

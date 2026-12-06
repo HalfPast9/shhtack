@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# oracle [--run] [--cwd main|feature|DIR] <case-file>...   what bash itself does with a command
+# oracle [--run [--cwd main|feature|DIR]] <case-file>...   what bash itself does with a command
 #   Always: `bash -n` (parse only, runs nothing).
 #   --run: runs the command with bash, with prep's fake tools first on PATH, HOME set to a scratch dir and
 #   cwd in a scratch repo, then prints the fake-tool calls it made (pushes, merges, builds, su/sudo/ssh).
@@ -7,17 +7,19 @@
 . "$(dirname -- "$0")/_lib.sh"
 load_run
 
-run=0 cwd=feature
+usage="oracle [--run [--cwd main|feature|DIR]] <case-file>..."
+run=0 cwd=
 cases=()
 while [ $# -gt 0 ]; do
   case $1 in
     --run) run=1; shift ;;
-    --cwd) cwd=$2; shift 2 ;;
+    --cwd) optarg "$@"; cwd=$2; shift 2 ;;
     *) cases+=("$1"); shift ;;
   esac
 done
-[ ${#cases[@]} -gt 0 ] || die "usage: oracle [--run] [--cwd main|feature|DIR] <case-file>..."
-cwd=$(resolve_cwd "$cwd")
+[ ${#cases[@]} -gt 0 ] || die "usage: $usage"
+[ "$run" = 1 ] || [ -z "$cwd" ] || die "--cwd applies only with --run: bash -n runs nowhere"
+cwd=$(resolve_cwd "${cwd:-feature}")
 case $cwd in "$SCRATCH"/*) ;; *) [ "$run" = 0 ] || die "--run only inside the run's scratch dir ($SCRATCH), not $cwd" ;; esac
 
 log=$RUN/evidence/fakes.log

@@ -14,7 +14,7 @@ This directory is the maintained source for verifying what shhtack's hooks, stat
 - Run each hook case through `bin/hook`, which compares the candidate with the baseline.
 - For a guard case that is allowed, check bash's behaviour with `bin/oracle --run`.
 - Confirm at least one case per changed guard with `bin/live`.
-- Start `prompt_nudges` journeys from `--fresh` unless the journey is a sequence of prompts in one chat.
+- Each `bin/hook` call starts a new `prompt_nudges` chat. Use `--fresh` for unrelated cases in one call, and `--session NAME` for a chat that spans calls.
 - Treat every command as literal. Keep quoting and spacing unchanged.
 
 ## Proof and skip reporting
