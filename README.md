@@ -17,7 +17,7 @@ Needs pstack first:
 /plugin install shhtack@shhtack
 ```
 
-The hooks are one Rust binary. Install [Rust](https://rustup.rs) (cargo) first: the first hook after an install or update builds it under the resource cap (about 10 seconds on a recent laptop), and later ones run it directly. If it can't be built, the guards block Bash commands and say why, rather than letting them through unchecked.
+The hooks are one Rust binary. Install [Rust](https://rustup.rs) 1.89 or newer (cargo) first: the first hook after an install or update builds it under the resource cap (about 10 seconds on a recent laptop), and later ones run it directly. If it can't be built, the guards block Bash commands and say why, rather than letting them through unchecked.
 
 ## What runs
 
@@ -27,13 +27,15 @@ Each hook is a module in `src/hooks/`, run as `bin/shhtack-hook <hook>`.
 |---|---|---|
 | `session_start` | SessionStart (startup, resume, clear, compact) | Puts `shhri-mode` in context, so it survives compaction without being typed |
 | `subagent_start` | SubagentStart | Puts `shhri-mode` in every subagent's context with a short header: it wins over pstack's `worker.md`, the brief is the go for its task only, and stop-list items go back to the parent as open items. Without it, subagents follow only `worker.md` ("make any choice you can undo") and never see Shri's stop list |
-| `prompt_nudges` | UserPromptSubmit | Suggests `/pstack:correct` when the same correction comes up twice in a repo, `/pstack:ketchup` after 3h away, `/pstack:recall` when a new chat picks up old work |
+| `prompt_nudges` | UserPromptSubmit | Reminds Shri of pstack skills only he can type, at the moments they fit: `teach`, `how`, `why`, `reframe`, `ketchup` and `recall` from what his prompt says; `ketchup` when he's back after 3h and the agent worked meanwhile; `correct` when the same correction comes up twice in a repo; `reflect` when a chat reaches 40 prompts with 3 corrections. Asks the agent to run `interrogate` when Shri wants something attacked |
 | `no_attribution` | PreToolUse (Bash) | Denies `git commit` and `gh pr create/edit/comment` whose text carries a Claude attribution line |
 | `no_merge` | PreToolUse (Bash) | Agents never merge on their own: `gh pr merge` (and auto-merge) goes through only when the user's latest message in the chat asks for it, and only for the PR numbers it names. Approving a PR, merging or dismissing through `gh api`, `--admin`, and pushing to main are always denied. Pushing feature branches and opening PRs stay allowed. Started from SEAN's AGENTS.md |
 | `after_search` | PostToolUse (WebSearch) | Reminds the agent that a search result isn't a source: open the page before citing a link or a figure from it, and give no figure if no opened page has it. Ported from arc's agent setup, where the rule alone passed 2 of 5 eval runs and the rule plus this reminder 6 of 6 |
 | `heavy_commands` | PreToolUse (Bash) | Builds, tests, installs, sims and docker must run through `bin/shhtack-run`, which caps all agent work in one systemd slice (85% of RAM and CPU; a docker shim puts every container it starts in the slice too, even from inside a script) and waits for room before starting. Generalized from the hackathon's resources-first rule |
 
-Nudges are suggestions the agent mentions. The agent never runs a nudged skill on its own. The pstack skills it does run unasked (architect, blast-radius, interrogate, show-me-your-work, no-comments) are listed in shhri-mode. The correction log lives in the plugin data directory (`corrections.jsonl`), so the phrase lists can be tuned from real prompts.
+A nudge asks the agent to end its reply with one line, `Skill: /pstack:<name> — <why>`, the same line shhri-mode tells it to write when its own judgment says a user-only skill fits. The agent never runs the skill itself, except the pstack skills shhri-mode has agents run unasked (architect, blast-radius, interrogate, show-me-your-work, no-comments): a nudge for one of those asks for the run, not the line. Each prompt gets at most one nudge, and each skill is nudged at most once per chat, and never after Shri runs it as `/pstack:<name>`; `correct` is nudged once per correction class per repo (a git worktree counts as its repo) in 14 days. A slash command, `>`-quoted lines and a collapsed paste never trigger a nudge. Claude Code collapses and marks a paste of more than 800 characters or three lines ([terminal docs](https://code.claude.com/docs/en/terminal-config.md#paste-large-content)); a shorter paste, or any paste in a session that doesn't mark them (such as the first after an install), arrives unmarked and counts as typed text.
+
+The phrase lists in `src/hooks/prompt_nudges.rs` were tuned by replaying Shri's typed prompts through the hook: about one nudge per 33 prompts. Retune them the same way, from the correction log in the plugin data directory (`corrections.jsonl`) and the transcripts in `~/.claude/projects`, and keep the prompts out of the repo.
 
 ## Agents
 

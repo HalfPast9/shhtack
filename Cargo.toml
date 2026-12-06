@@ -2,6 +2,7 @@
 name = "shhtack-hooks"
 version = "0.11.0"
 edition = "2021"
+rust-version = "1.89"
 license = "MIT"
 description = "shhtack's Claude Code hooks: load shhri-mode, nudge pstack skills, guard attribution, merges and heavy commands"
 publish = false

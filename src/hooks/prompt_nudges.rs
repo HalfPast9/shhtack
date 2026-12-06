@@ -1,22 +1,13 @@
-//! UserPromptSubmit: log corrections and suggest pstack skills Shri would otherwise have to remember.
+//! UserPromptSubmit: log corrections and suggest pstack skills only Shri can run.
 //! Ported from the Python hook prompt_nudges.py, removed in 0.8.0.
-//!
-//! Nudges are suggestions for the agent to mention in one line. Nothing here runs a skill.
-//! - /pstack:correct  the same correction class came up twice in this repo within CORRECTION_WINDOW
-//! - /pstack:ketchup  Shri returns to a chat after KETCHUP_GAP of silence
-//! - /pstack:recall   the first prompt of a chat picks up earlier work
-//!
-//! The data files (`sessions.json`, `corrections.jsonl` in $CLAUDE_PLUGIN_DATA) are read and written
-//! byte for byte the way the Python hook does (json.dumps formatting, key order kept), so either
-//! implementation can pick up the other's files.
 
 use regex::Regex;
 use serde_json::{Number, Value};
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::out;
 use py::Json;
@@ -24,6 +15,87 @@ use py::Json;
 const CORRECTION_WINDOW: f64 = 14.0 * 24.0 * 3600.0;
 const KETCHUP_GAP: f64 = 3.0 * 3600.0;
 const SESSION_TTL: f64 = 30.0 * 24.0 * 3600.0;
+const KETCHUP_MIN_AGENT_WORK: f64 = 15.0 * 60.0;
+const REFLECT_PROMPTS: f64 = 40.0;
+const REFLECT_CORRECTIONS: f64 = 3.0;
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    FirstPrompt,
+    LaterPrompt,
+    AnyPrompt,
+}
+
+struct Phrase {
+    skill: &'static str,
+    scope: Scope,
+    when: &'static str,
+    unless: Option<&'static str>,
+    why: &'static str,
+}
+
+const PHRASES: [Phrase; 7] = [
+    Phrase {
+        skill: "recall",
+        scope: Scope::FirstPrompt,
+        when: r"where were we|left off|pick (it |this |back |things )?up|continue (the|where|from|on)|(new|last|previous|prev|other|old) chats?|keep going|carry on|been a (bit|while)|resume (the|from)|what (have|was) i (been )?working on|recall my work|catch me up",
+        unless: None,
+        why: "rebuilds your working context from earlier chats before picking the work back up",
+    },
+    Phrase {
+        skill: "ketchup",
+        scope: Scope::LaterPrompt,
+        when: r"waiting on me\b|\bwhat (do|does) (u|you) need (me|from me)\b|\beverything i need to (answer|do|decide)\b|\bcatch me up\b|\bwhat did i miss\b|\bwhere are we at\b|\bwhats (being worked on|going on)\W*$|\b(dont understand|missed) what (just )?happened\b",
+        unless: None,
+        why: "catches you up on what changed and lists every call waiting on you",
+    },
+    Phrase {
+        skill: "teach",
+        scope: Scope::AnyPrompt,
+        when: r"\bteach me\b|\bhelp me (really )?understand\b|\bexplain (this|it|that|everything|the \w+)( \w+)? to me\b|\bi (dont|didnt|barely|still dont) (really |fully )?(understand (it|this|that|ts|slide|the|how|why|\d)|get (it|this|that|ts)( (at all|lol|tbh|still|tho|though|either))*([,.!?\n]|$)|get (this|that) (part|bit|step|line|one)\b|get (how|why|what)\b)|\b(need|want|give me) a mental model\b|\bi need to (be able to )?(explain|understand)\b|\bwalk me through\b",
+        unless: None,
+        why: "explains what this is, how it works and why, at your pace",
+    },
+    Phrase {
+        skill: "how",
+        scope: Scope::AnyPrompt,
+        when: r"\bhow (does|do) (it|this|that|these|those) ([a-z]+ )?work\b|\bhow (does|do) (the|this|that|our|a|an|these|those) \S.{0,50}? work\b|\bhow (is|are) .{1,40}? (decided|handled|implemented|wired|structured)\b|\bwhere should (this|it|that) live\b|\bwhich (package|module|crate|layer|file) owns\b|\bis (this|it) the right layer\b",
+        unless: None,
+        why: "walks through how this works in the code, for a solid mental model",
+    },
+    Phrase {
+        skill: "why",
+        scope: Scope::AnyPrompt,
+        when: r"\bwhy (does|do|is|are|was|were) .{1,40}? ((this|that) way|(work|look) like (this|that))\b|\bwhy (do|did|does) (we|it|this|the \w+) (need|use|pick|choose|go with|have)\b|\bwhy (did )?we (pick|picked|chose|choose|went with|go with)\b|\bwhy (is|are|was|were) .{1,40}? (written|built|designed|chosen|structured|done) (in|this|that|like)\b|\b(was|is) there a (specific )?(reason|rationale)( (we|for|behind|the|this)\b| ?\?|[.!]*$)",
+        unless: None,
+        why: "finds why it was built this way, from the commits and PR discussions",
+    },
+    Phrase {
+        skill: "reframe",
+        scope: Scope::AnyPrompt,
+        when: r"^new project\b|\b(a|my|our|another) new project\b|\bstart(ing)? (a )?new (project|repo|build)\b|\blets start working on \w{3,}|\bi (want|wanna) (to )?((build|design) (a|an|my|our) |make (a|an|my|our) ([a-z]+ )?(game|app|website|site|tool|bot|robot|drone|rover|plugin|extension|library|cli|dashboard|engine|simulator)( (for|that|to|which|where|like|in|with|using)\b|[,.!?\n]|$))|\bwhat (the )?(field|industry|others|pros) (alr|already) (does|do)\b",
+        unless: Some(
+            r"\blets start working on (it|this|that|them|the (tests?|fix(es)?|bugs?|prs?|reviews?|comments?|docs|issues?|ci|todos?|tasks?|next (one|step|task|item|thing)|rest|feedback|findings?))\b|\bnew project (board|tab|view|column|card|field|page|settings)s?\b",
+        ),
+        why: "gives you the expert words for what you're building, so agents build the right thing",
+    },
+    Phrase {
+        skill: "interrogate",
+        scope: Scope::AnyPrompt,
+        when: r"\binterrogate (this|it|the)\b|\badversarial review\b|\bmulti-?model review\b|\bchallenge this\b|\bstress test (this|the) code\b|\bfind (the )?blind spots\b|\btear (this|it) apart\b",
+        unless: None,
+        why: "adversaries try to break it, and only findings a run proves survive",
+    },
+];
+
+const SKILLS_AGENTS_RUN_THEMSELVES: [&str; 5] = ["architect", "blast-radius", "interrogate", "show-me-your-work", "no-comments"];
+
+struct Nudge {
+    skill: &'static str,
+    context: String,
+    why: String,
+}
 
 // First match wins. Tune these from corrections.jsonl, not from guesses.
 const CORRECTION_CLASSES: [(&str, &str); 5] = [
@@ -46,11 +118,6 @@ const CORRECTION_CLASSES: [(&str, &str); 5] = [
 // `ignore_case`. Python's \s also matches \x1c-\x1f; Rust's (Unicode White_Space) doesn't.
 const INJECTED_TAGS: [&str; 3] = ["agent-message", "task-notification", "system-reminder"];
 const INJECTED_TEXT: &str = "Another Claude session sent a message";
-const RECALL: &str = r"where were we|left off|pick (it |this |back |things )?up|continue (the|where|from|on)|(new|last|previous|other|old) chat|keep going|carry on";
-
-fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
-    cell.get_or_init(|| Regex::new(pattern).expect("valid regex"))
-}
 
 /// A literal matched the way Python's re.IGNORECASE matches it: each ASCII letter also matches its
 /// other case and the non-ASCII letters that lowercase (or case-fold) to it.
@@ -84,6 +151,53 @@ fn classify(text: &str) -> Option<&'static str> {
     classes().iter().find(|(_, re)| re.is_match(text)).map(|(name, _)| *name)
 }
 
+fn phrases(text: &str, first_prompt: bool) -> impl Iterator<Item = &'static Phrase> + '_ {
+    static COMPILED: OnceLock<Vec<Regex>> = OnceLock::new();
+    let compile = |p: &str| Regex::new(p).expect("valid regex");
+    let compiled = COMPILED.get_or_init(|| PHRASES.iter().map(|p| compile(p.when)).collect());
+    PHRASES.iter().zip(compiled).filter_map(move |(p, when)| {
+        let in_scope = match p.scope {
+            Scope::FirstPrompt => first_prompt,
+            Scope::LaterPrompt => !first_prompt,
+            Scope::AnyPrompt => true,
+        };
+        let fits = in_scope && when.is_match(text) && !p.unless.is_some_and(|u| compile(u).is_match(text));
+        fits.then_some(p)
+    })
+}
+
+fn slash_command(prompt: &str) -> Option<&str> {
+    let name = prompt.strip_prefix('/')?.split(char::is_whitespace).next()?;
+    let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '-'));
+    is_name.then_some(name)
+}
+
+/// Claude Code puts a collapsed paste between a `<pasted_content id="…">` line and a
+/// `</pasted_content id="…">` line.
+fn without_pastes_or_quotes(prompt: &str) -> String {
+    let lines: Vec<&str> = prompt.lines().collect();
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some(end) = paste_end(&lines, i) {
+            i = end + 1;
+            continue;
+        }
+        if !lines[i].trim_start().starts_with('>') {
+            kept.push(lines[i]);
+        }
+        i += 1;
+    }
+    kept.join("\n")
+}
+
+fn paste_end(lines: &[&str], open: usize) -> Option<usize> {
+    let attrs = lines[open].strip_prefix("<pasted_content").filter(|a| a.starts_with([' ', '>']) && a.ends_with('>'))?;
+    let closing = format!("</pasted_content{attrs}");
+    lines[open + 1..].iter().rposition(|line| *line == closing).map(|n| open + 1 + n)
+}
+
 fn normalize(prompt: &str) -> String {
     let lowered: String = prompt.to_lowercase().chars().filter(|c| !matches!(c, '’' | '\'')).collect();
     lowered.trim_matches(py::is_space).to_string()
@@ -100,7 +214,6 @@ pub fn run(event: &Value) -> Option<Value> {
     let event = event.as_object()?;
     let prompt = str_field(event, "prompt").unwrap_or("");
     static INJECTED_RE: OnceLock<Regex> = OnceLock::new();
-    static RECALL_RE: OnceLock<Regex> = OnceLock::new();
     let injected = INJECTED_RE.get_or_init(|| {
         let tags: Vec<String> = INJECTED_TAGS.iter().map(|t| ignore_case(t)).collect();
         let pattern = format!(r"\A[\s\x1c-\x1f]*(<({})\b|{})", tags.join("|"), ignore_case(INJECTED_TEXT));
@@ -119,7 +232,8 @@ pub fn run(event: &Value) -> Option<Value> {
     };
     let now_f = py::num(&now);
     let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
-    let text = normalize(prompt);
+    let command = slash_command(prompt);
+    let typed = command.is_none().then(|| normalize(&without_pastes_or_quotes(prompt)));
     let cwd = match str_field(event, "cwd") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir().expect("cwd"),
@@ -129,72 +243,90 @@ pub fn run(event: &Value) -> Option<Value> {
     let base = data_dir();
     let state_path = base.join("sessions.json");
     let log = base.join("corrections.jsonl");
-    let loaded = load_json(&state_path).unwrap_or(Json::Obj(Vec::new()));
-    let Json::Obj(loaded) = loaded else { panic!("sessions.json is not an object") };
-    let mut sessions: Vec<(String, Json)> = loaded
-        .into_iter()
-        .filter(|(_, s)| now_f - s.get("last").map_or(0.0, Json::num) <= SESSION_TTL)
-        .collect();
+    let stored = typed.as_ref().and_then(|_| load_sessions(&state_path, now_f).into_iter().find(|(sid, _)| *sid == session_id));
+    let left_while_agent_worked = stored
+        .map(|(_, s)| s.key("last").num())
+        .filter(|last| now_f - last >= KETCHUP_GAP)
+        .filter(|last| worked_while_away(event.get("transcript_path"), *last, now_f).unwrap_or(true));
+    let _state_guard = try_lock_state(&base.join("state.lock"))?;
+    let mut sessions = load_sessions(&state_path, now_f);
     let existing = sessions.iter().position(|(sid, _)| *sid == session_id);
-    let mut nudges: Vec<String> = Vec::new();
-
     let mut session = match existing {
-        None => {
-            if regex(&RECALL_RE, RECALL).is_match(&text) {
-                nudges.push(
-                    "Shri seems to be picking up earlier work in a new chat. \
-                     Suggest /pstack:recall to rebuild the working context."
-                        .into(),
-                );
-            }
-            Json::Obj(vec![
-                ("last".into(), Json::Leaf(now.clone())),
-                ("prompts".into(), Json::Leaf(0.into())),
-                ("nudged".into(), Json::Arr(Vec::new())),
-            ])
-        }
-        Some(i) => {
-            let session = sessions[i].1.clone();
-            let gap = now_f - session.key("last").num();
-            if gap >= KETCHUP_GAP {
-                let hours = gap / 3600.0;
-                nudges.push(format!(
-                    "Shri is back after {hours:.0}h away from this chat. \
-                     Suggest /pstack:ketchup to catch up on what changed and what waits on him."
-                ));
-            }
-            session
-        }
+        Some(i) => sessions[i].1.clone(),
+        None => Json::Obj(vec![
+            ("last".into(), Json::Leaf(now.clone())),
+            ("prompts".into(), Json::Leaf(0.into())),
+            ("nudged".into(), Json::Arr(Vec::new())),
+        ]),
     };
+    let first_prompt = existing.is_none();
+
+    let mut by_priority: Vec<Nudge> = Vec::new();
+    let last = session.key("last").num();
+    if left_while_agent_worked == Some(last) {
+        by_priority.push(Nudge {
+            skill: "ketchup",
+            context: format!("Shri is back after {:.0}h away from this chat, and the agent worked meanwhile.", (now_f - last) / 3600.0),
+            why: "catches you up on what changed while you were away and what waits on you".into(),
+        });
+    }
+    for p in typed.as_deref().into_iter().flat_map(|text| phrases(text, first_prompt)) {
+        by_priority.push(Nudge { skill: p.skill, context: format!("Shri's prompt fits /pstack:{}.", p.skill), why: p.why.into() });
+    }
 
     // A correction corrects something done earlier in this chat, so a chat's first prompt never counts.
-    let cls = if session.key("prompts").num() > 0.0 { classify(&text) } else { None };
+    let cls = typed.as_deref().filter(|_| session.key("prompts").num() > 0.0).and_then(classify);
+    let short: String = prompt.chars().take(200).collect();
     if let Some(cls) = cls {
-        let short: String = prompt.chars().take(200).collect();
-        let entry = Json::Obj(vec![
+        let corrections = py::add_one(session.get("corrections").unwrap_or(&Json::Leaf(0.into())));
+        session.set("corrections", corrections);
+        let (earlier, nudged_already) = recent_corrections(&log, &repo, cls, now_f);
+        let count = earlier + 1;
+        if count >= 2 && !nudged_already {
+            by_priority.push(Nudge {
+                skill: "correct",
+                context: format!(
+                    "The '{cls}' correction has come up {count} times in this repo in the last 14 days (latest: {}).",
+                    py::repr_str(&short)
+                ),
+                why: format!("the '{cls}' correction keeps coming up; this turns it into a check"),
+            });
+        }
+    }
+    let corrections = session.get("corrections").map_or(0.0, Json::num);
+    if session.key("prompts").num() + 1.0 >= REFLECT_PROMPTS && corrections >= REFLECT_CORRECTIONS {
+        by_priority.push(Nudge {
+            skill: "reflect",
+            context: format!("This chat is long and Shri has corrected the agent {corrections:.0} times."),
+            why: "turns the corrections in this long chat into edits to the skills that missed them".into(),
+        });
+    }
+
+    let Some(Json::Arr(nudged)) = session.get_mut("nudged") else { panic!("session has no nudged list") };
+    let had = |nudged: &[Json], skill: &str| nudged.iter().any(|n| matches!(n, Json::Leaf(Value::String(s)) if s == skill));
+    let nudge = by_priority.into_iter().find(|n| !had(nudged, n.skill)).filter(|_| typed.is_some());
+    let ran = command.and_then(|c| c.strip_prefix("pstack:"));
+    if let Some(skill) = nudge.as_ref().map(|n| n.skill).or(ran).filter(|skill| !had(nudged, skill)) {
+        nudged.push(Json::Leaf(Value::String(skill.into())));
+    }
+
+    if let Some(cls) = cls {
+        let mut entry = Json::Obj(vec![
             ("ts".into(), Json::Leaf(now.clone())),
             ("repo".into(), Json::Leaf(Value::String(repo.clone()))),
             ("class".into(), Json::Leaf(Value::String(cls.into()))),
             ("prompt".into(), Json::Leaf(Value::String(short))),
         ]);
+        if nudge.as_ref().is_some_and(|n| n.skill == "correct") {
+            entry.set("nudged", Json::Leaf(Value::Bool(true)));
+        }
         let mut f = fs::OpenOptions::new().create(true).append(true).open(&log).expect("open corrections.jsonl");
         f.write_all(format!("{}\n", entry.dumps()).as_bytes()).expect("append corrections.jsonl");
-        drop(f);
-        let (count, latest) = recent_corrections(&log, &repo, cls, now_f);
-        if count >= 2 {
-            let Some(Json::Arr(nudged)) = session.get_mut("nudged") else { panic!("session has no nudged list") };
-            if !nudged.iter().any(|n| matches!(n, Json::Leaf(Value::String(s)) if s == cls)) {
-                nudged.push(Json::Leaf(Value::String(cls.into())));
-                nudges.push(format!(
-                    "The '{cls}' correction has come up {count} times in this repo in the last 14 days \
-                     (latest: {}). Suggest /pstack:correct to turn it into a check.",
-                    latest.as_ref().map_or_else(|| "None".to_string(), py::repr),
-                ));
-            }
-        }
     }
 
-    session.set("last", Json::Leaf(now));
+    if typed.is_some() {
+        session.set("last", Json::Leaf(now));
+    }
     let prompts = py::add_one(session.key("prompts"));
     session.set("prompts", prompts);
     match existing {
@@ -203,12 +335,51 @@ pub fn run(event: &Value) -> Option<Value> {
     }
     write_json(&state_path, &Json::Obj(sessions));
 
-    if nudges.is_empty() {
-        return None;
+    let Nudge { skill, context, why } = nudge?;
+    let ask = if SKILLS_AGENTS_RUN_THEMSELVES.contains(&skill) {
+        format!("shhri-mode has you run /pstack:{skill} yourself rather than offer it: read its SKILL.md and follow it.")
+    } else {
+        format!("End your reply with this line, unless it plainly doesn't fit: Skill: /pstack:{skill} \u{2014} {why}")
+    };
+    Some(out::context("UserPromptSubmit", &format!("shhtack nudge: {context} {ask}")))
+}
+
+fn worked_while_away(transcript: Option<&Value>, since: f64, now: f64) -> Option<bool> {
+    let path = Path::new(transcript?.as_str()?);
+    if !fs::metadata(path).ok()?.is_file() {
+        return None; // a FIFO or device would block the read
     }
-    let context: Vec<String> =
-        nudges.iter().map(|n| format!("shhtack nudge: {n} Mention it in one line; don't run it.")).collect();
-    Some(out::context("UserPromptSubmit", &context.join("\n")))
+    let file = fs::File::open(path).ok()?;
+    let worked = BufReader::new(file).split(b'\n').map_while(Result::ok).any(|bytes| {
+        let line = String::from_utf8_lossy(&bytes);
+        if !line.contains(r#""type":"assistant""#) {
+            return false;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else { return false };
+        let assistant = entry.get("type").and_then(Value::as_str) == Some("assistant");
+        let synthetic = entry.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>");
+        let at = entry.get("timestamp").and_then(Value::as_str).and_then(utc_stamp_to_unix_secs);
+        assistant && !synthetic && at.is_some_and(|t| t >= since + KETCHUP_MIN_AGENT_WORK && t < now)
+    });
+    Some(worked)
+}
+
+fn utc_stamp_to_unix_secs(stamp: &str) -> Option<f64> {
+    let (date, time) = stamp.strip_suffix('Z')?.split_once('T')?;
+    let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut t = time.splitn(3, ':');
+    let (h, min, sec) = (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?, t.next()?.parse::<f64>().ok()?);
+    let days = days_from_civil(y, m, day);
+    Some((days * 86_400 + h * 3600 + min * 60) as f64 + sec)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
 fn data_dir() -> PathBuf {
@@ -246,7 +417,22 @@ fn resolve(path: &Path) -> PathBuf {
 fn repo_key(cwd: &Path) -> String {
     let path = resolve(cwd);
     let root = path.ancestors().find(|c| c.join(".git").exists()).unwrap_or(&path);
-    root.to_string_lossy().into_owned()
+    shared_repo_key(root).as_deref().unwrap_or(root).to_string_lossy().into_owned()
+}
+
+/// For a checkout whose `.git` is a file naming its git dir: that git dir is the repo's own (a
+/// separate-git-dir or submodule checkout) or a linked worktree's, whose `commondir` names the repo's.
+fn shared_repo_key(root: &Path) -> Option<PathBuf> {
+    let link = fs::read_to_string(root.join(".git")).ok()?;
+    let gitdir = root.join(link.strip_prefix("gitdir:")?.trim());
+    let common = match fs::read_to_string(gitdir.join("commondir")) {
+        Ok(commondir) => resolve(&gitdir.join(commondir.trim())),
+        Err(_) => resolve(&gitdir),
+    };
+    match common.file_name() {
+        Some(name) if name == ".git" => common.parent().map(Path::to_path_buf),
+        _ => Some(common),
+    }
 }
 
 /// Python's `Path.read_text()`: UTF-8 with universal newlines. A decode error is a ValueError.
@@ -255,33 +441,74 @@ fn read_text(path: &Path) -> std::io::Result<Result<String, ()>> {
     Ok(String::from_utf8(bytes).map(|t| t.replace("\r\n", "\n").replace('\r', "\n")).map_err(|_| ()))
 }
 
+fn repaired_session(mut record: Json) -> Option<Json> {
+    let is_number = |v: Option<&Json>| matches!(v, Some(Json::Leaf(Value::Number(_))));
+    if !matches!(record, Json::Obj(_)) || !is_number(record.get("last")) {
+        return None;
+    }
+    if !is_number(record.get("prompts")) {
+        record.set("prompts", Json::Leaf(0.into()));
+    }
+    if !matches!(record.get("nudged"), Some(Json::Arr(_))) {
+        record.set("nudged", Json::Arr(Vec::new()));
+    }
+    if record.get("corrections").is_some_and(|c| !is_number(Some(c))) {
+        record.set("corrections", Json::Leaf(0.into()));
+    }
+    Some(record)
+}
+
+fn load_sessions(path: &Path, now: f64) -> Vec<(String, Json)> {
+    match load_json(path) {
+        Some(Json::Obj(stored)) => stored
+            .into_iter()
+            .filter_map(|(sid, s)| Some((sid, repaired_session(s)?)))
+            .filter(|(_, s)| now - s.key("last").num() <= SESSION_TTL)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// `load_json`: None (the default) when the file can't be read or isn't JSON.
 fn load_json(path: &Path) -> Option<Json> {
     Json::parse(&read_text(path).ok()?.ok()?)
 }
 
+fn try_lock_state(path: &Path) -> Option<fs::File> {
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            Err(_) => return None,
+        }
+    }
+}
+
 fn write_json(path: &Path, value: &Json) {
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, value.dumps()).expect("write state");
     fs::rename(&tmp, path).expect("replace state");
 }
 
-fn recent_corrections(log: &Path, repo: &str, cls: &str, now: f64) -> (usize, Option<Value>) {
-    let Ok(text) = read_text(log) else { return (0, None) };
-    let text = text.expect("corrections.jsonl is not UTF-8"); // Python doesn't catch this either
-    let (mut count, mut latest) = (0, None);
-    for line in py::splitlines(&text) {
-        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
-        let entry = entry.as_object().expect("log entry is not an object");
+/// How many entries of this class the log has for this repo within CORRECTION_WINDOW, and whether
+/// one of them already brought a /pstack:correct nudge.
+fn recent_corrections(log: &Path, repo: &str, cls: &str, now: f64) -> (usize, bool) {
+    let Ok(bytes) = fs::read(log) else { return (0, false) };
+    let (mut count, mut nudged) = (0, false);
+    for line in py::splitlines(&String::from_utf8_lossy(&bytes)) {
+        let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(ts) = entry.get("ts").and_then(Value::as_f64) else { continue };
         if entry.get("repo").and_then(Value::as_str) == Some(repo)
             && entry.get("class").and_then(Value::as_str) == Some(cls)
-            && now - entry.get("ts").map_or(0.0, py::num) <= CORRECTION_WINDOW
+            && now - ts <= CORRECTION_WINDOW
         {
             count += 1;
-            latest = Some(entry.get("prompt").cloned().unwrap_or(Value::Null));
+            nudged |= entry.get("nudged") == Some(&Value::Bool(true));
         }
     }
-    (count, latest)
+    (count, nudged)
 }
 
 /// Python semantics the port has to reproduce: json.dumps formatting, repr(), str(), whitespace.
@@ -300,7 +527,7 @@ pub(crate) mod py {
     impl Json {
         /// json.loads, keeping key order (a repeated key keeps its first place and its last value).
         pub fn parse(text: &str) -> Option<Json> {
-            let mut p = Parser { s: text, i: 0 };
+            let mut p = Parser { s: text, i: 0, depth: 0 };
             let value = p.value()?;
             p.ws();
             (p.i == text.len()).then_some(value)
@@ -404,6 +631,13 @@ pub(crate) mod py {
     struct Parser<'a> {
         s: &'a str,
         i: usize,
+        depth: usize,
+    }
+
+    const MAX_DEPTH: usize = 64;
+
+    fn non_finite(token: &str) -> bool {
+        matches!(token, "NaN" | "Infinity" | "-Infinity") || token.parse::<f64>().is_ok_and(f64::is_infinite)
     }
 
     impl Parser<'_> {
@@ -423,6 +657,13 @@ pub(crate) mod py {
         }
 
         fn value(&mut self) -> Option<Json> {
+            self.depth += 1;
+            let value = if self.depth > MAX_DEPTH { None } else { self.value_here() };
+            self.depth -= 1;
+            value
+        }
+
+        fn value_here(&mut self) -> Option<Json> {
             self.ws();
             match *self.s.as_bytes().get(self.i)? {
                 b'{' => {
@@ -473,7 +714,12 @@ pub(crate) mod py {
                     while self.s.as_bytes().get(self.i).is_some_and(|b| !b" \t\n\r,]}:".contains(b)) {
                         self.i += 1;
                     }
-                    serde_json::from_str(&self.s[start..self.i]).ok().map(Json::Leaf)
+                    let token = &self.s[start..self.i];
+                    match serde_json::from_str(token) {
+                        Ok(value) => Some(Json::Leaf(value)),
+                        Err(_) if non_finite(token) => Some(Json::Leaf(Value::Null)),
+                        Err(_) => None,
+                    }
                 }
             }
         }
@@ -733,6 +979,91 @@ mod tests {
     #[test]
     fn normalizes_quotes_and_case() {
         assert_eq!(normalize("  Don’t TOUCH it's\u{1c} "), "dont touch its");
+    }
+
+    #[test]
+    fn phrases_pick_the_skill_that_fits() {
+        let fits = |prompt: &str, first: bool| phrases(&normalize(prompt), first).next().map(|p| p.skill);
+        let mut misses = Vec::new();
+        for (prompt, want) in [
+            ("Whats waiting on me?", Some("ketchup")),
+            ("catch me up", Some("ketchup")),
+            ("what do you need from me", Some("ketchup")),
+            ("what's going on with the CAN bus errors", None),
+            ("teach me the estimator", Some("teach")),
+            ("I don't understand slide 3", Some("teach")),
+            ("walk me through the watchdog", Some("teach")),
+            ("how does the planner work?", Some("how")),
+            ("where should this live", Some("how")),
+            ("how do i flash the board", None),
+            ("why is the bridge written in python?", Some("why")),
+            ("why did we pick CAN over UART", Some("why")),
+            ("why did you change that file", None),
+            ("lets start working on the gimbal cam", Some("reframe")),
+            ("i want to build a ground station", Some("reframe")),
+            ("ok lets start working on it", None),
+            ("tear this apart", Some("interrogate")),
+            ("stress test the code", Some("interrogate")),
+            ("stress test the chassis", None),
+            ("add a watchdog test", None),
+            ("i dont get it", Some("teach")),
+            ("i dont get how the estimator works", Some("teach")),
+            ("how does it work", Some("how")),
+            ("why does it work like this", Some("why")),
+            ("is there a reason we use CAN here", Some("why")),
+            ("im starting a new project", Some("reframe")),
+            ("i have a new project idea", Some("reframe")),
+            ("new project: ground station", Some("reframe")),
+            ("i want to make a PR for this", None),
+            ("i want to make the button blue", None),
+            ("lets start working on the tests", None),
+            ("add it to the new project board", None),
+            ("i didnt get the email from github", None),
+            ("how is the work going", None),
+            ("how are the agents working on it", None),
+            ("why is CI red like this", None),
+            ("is there a reason u deleted that file", None),
+            ("i dont get it at all", Some("teach")),
+            ("i still dont get it lol", Some("teach")),
+            ("i dont get it tbh", Some("teach")),
+            ("i dont get this part", Some("teach")),
+            ("i dont get it\nwhat is the estimator for", Some("teach")),
+            ("i didnt get it to compile", None),
+            ("how does it all work", Some("how")),
+            ("how does it actually work", Some("how")),
+            ("how does it even work", Some("how")),
+            ("why does it look like this", Some("why")),
+            ("is there a reason?", Some("why")),
+            ("was there a reason", Some("why")),
+            ("i want to make a game", Some("reframe")),
+            ("i want to make a quick fix", None),
+            ("i want to make a tool call here", None),
+        ] {
+            if fits(prompt, false) != want {
+                misses.push(format!("{prompt}: got {:?}, want {want:?}", fits(prompt, false)));
+            }
+        }
+        assert!(misses.is_empty(), "{misses:#?}");
+        assert_eq!(fits("picking up where we left off", true), Some("recall"));
+        assert_eq!(fits("picking up where we left off", false), None);
+        assert_eq!(fits("been a while, resume the prev chat's tasks", true), Some("recall"));
+        assert_eq!(fits("catch me up", true), Some("recall"));
+        assert_eq!(fits("whats waiting on me", true), None);
+    }
+
+    #[test]
+    fn skill_line_reasons_fit_in_fifteen_words() {
+        for p in &PHRASES {
+            assert!(p.why.split_whitespace().count() <= 15, "{}: {}", p.skill, p.why);
+        }
+    }
+
+    #[test]
+    fn reads_transcript_timestamps() {
+        assert_eq!(utc_stamp_to_unix_secs("1970-01-01T00:00:00.000Z"), Some(0.0));
+        assert_eq!(utc_stamp_to_unix_secs("2000-02-29T23:59:59Z"), Some(951_868_799.0));
+        assert_eq!(utc_stamp_to_unix_secs("2026-12-05T19:22:55.500Z"), Some(1_796_498_575.5));
+        assert_eq!(utc_stamp_to_unix_secs("2026-12-05 19:22:55"), None);
     }
 
     #[test]

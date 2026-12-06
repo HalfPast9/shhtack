@@ -140,6 +140,12 @@ impl Nudges {
         run_hook("prompt_nudges", &event, &[("CLAUDE_PLUGIN_DATA", &self.tmp.0)]).map_or(String::new(), |out| context(&out).to_string())
     }
 
+    fn prompt_with_transcript(&self, text: &str, session: &str, now: i64, transcript: &Path) -> String {
+        let event = json!({"session_id": session, "prompt": text, "cwd": self.repo.to_str().unwrap(), "now": now,
+                           "transcript_path": transcript.to_str().unwrap()});
+        run_hook("prompt_nudges", &event, &[("CLAUDE_PLUGIN_DATA", &self.tmp.0)]).map_or(String::new(), |out| context(&out).to_string())
+    }
+
     fn prompt(&self, text: &str) -> String {
         self.prompt_at(text, "s1", 1_000_000)
     }
@@ -159,6 +165,36 @@ fn repeated_correction_nudges_correct_once() {
     assert!(nudge.contains("/pstack:correct"));
     assert!(nudge.contains("acted before go"));
     assert_eq!(t.prompt_at("i didnt say go", "b", 1_100_200), "");
+}
+
+#[test]
+fn correct_nudge_stays_quiet_for_the_window_in_any_chat() {
+    let t = Nudges::new();
+    t.prompt_at("look", "a", 1_000_000);
+    t.prompt_at("dont touch that", "a", 1_000_100);
+    t.prompt_at("look", "b", 1_000_200);
+    assert!(t.prompt_at("dont edit that", "b", 1_000_300).contains("/pstack:correct"));
+    t.prompt_at("look", "c", 1_200_000);
+    assert_eq!(t.prompt_at("dont touch it", "c", 1_200_100), "");
+}
+
+#[test]
+fn a_worktree_shares_its_repos_corrections() {
+    let t = Nudges::new();
+    let gitdir = t.repo.join(".git/worktrees/wt");
+    fs::create_dir_all(&gitdir).unwrap();
+    fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+    let worktree = t.tmp.0.join("repo-wt");
+    fs::create_dir_all(worktree.join("src")).unwrap();
+    fs::write(worktree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+    let in_worktree = |text: &str, session: &str, now: i64| {
+        let event = json!({"session_id": session, "prompt": text, "cwd": worktree.join("src").to_str().unwrap(), "now": now});
+        run_hook("prompt_nudges", &event, &[("CLAUDE_PLUGIN_DATA", &t.tmp.0)]).map_or(String::new(), |out| context(&out).to_string())
+    };
+    t.prompt_at("look", "a", 1_000_000);
+    t.prompt_at("dont touch that", "a", 1_000_100);
+    in_worktree("look", "b", 1_000_200);
+    assert!(in_worktree("dont edit that", "b", 1_000_300).contains("/pstack:correct"));
 }
 
 #[test]
@@ -196,6 +232,93 @@ fn recall_on_pickup_in_new_chat() {
 }
 
 #[test]
+fn a_slash_command_is_not_nudged() {
+    let t = Nudges::new();
+    assert_eq!(t.prompt_at("/pstack:recall where were we", "a", 1_000_000), "");
+    for cmd in [
+        "/pstack:ketchup catch me up",
+        "/pstack:teach walk me through the watchdog",
+        "/pstack:how how does the planner work",
+        "/pstack:interrogate tear this apart",
+        "/pstack:reframe new project: ground station",
+    ] {
+        assert_eq!(t.prompt_at(cmd, "a", 1_000_010), "", "{cmd}");
+    }
+    assert!(t.prompt_at("how does the planner work", "b", 1_000_020).contains("/pstack:how"));
+}
+
+#[test]
+fn a_path_is_typed_text_not_a_slash_command() {
+    let t = Nudges::new();
+    t.prompt_at("look at main.rs", "a", 1_000_000);
+    t.prompt_at("/home/me/robot/main.rs: thats wrong, i said dont touch it", "a", 1_000_010);
+    assert!(fs::read_to_string(t.log()).is_ok_and(|log| log.contains("\"class\": \"acted before go\"")), "the correction is logged");
+    assert!(t.prompt_at("/home/me/robot/planner.rs how does the planner work", "b", 1_000_020).contains("/pstack:how"));
+}
+
+#[test]
+fn a_slash_command_after_a_gap_leaves_the_ketchup_for_the_next_prompt() {
+    let t = Nudges::new();
+    t.prompt("start the sim run");
+    assert_eq!(t.prompt_at("/pstack:recall", "s1", 1_000_000 + 4 * 3600), "");
+    assert!(t.prompt_at("ok", "s1", 1_000_000 + 4 * 3600 + 30).contains("/pstack:ketchup"));
+}
+
+#[test]
+fn a_skill_shri_ran_is_not_nudged_later_in_the_chat() {
+    let t = Nudges::new();
+    t.prompt("start the sim run");
+    t.prompt_at("/pstack:ketchup", "s1", 1_000_000 + 4 * 3600);
+    assert_eq!(t.prompt_at("ok", "s1", 1_000_000 + 4 * 3600 + 30), "");
+    t.prompt_at("/pstack:how the planner", "s1", 1_000_000 + 4 * 3600 + 60);
+    assert_eq!(t.prompt_at("how does the estimator work", "s1", 1_000_000 + 4 * 3600 + 90), "");
+}
+
+#[test]
+fn only_a_whole_paste_with_its_closing_line_is_hidden() {
+    let t = Nudges::new();
+    for (n, prompt) in [
+        "<pasted_content id=\"1\">\nlog\nhow does the planner work",
+        "why does the hook strip <pasted_content> like this? how does the planner work",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(t.prompt_at(prompt, &format!("typed{n}"), 1_000_000).contains("/pstack:how"), "{prompt}");
+    }
+    for (n, prompt) in [
+        "ok\n<pasted_content id=\"1\">\na\n<pasted_content id=\"2\">\nb\n</pasted_content id=\"2\">\nhow does the planner work\n</pasted_content id=\"1\">",
+        "ok\n<pasted_content id=\"1\">\nlog\n</pasted_content id=\"1\">\nhow does the planner work\n</pasted_content id=\"1\">",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(t.prompt_at(prompt, &format!("pasted{n}"), 1_000_000), "", "{prompt}");
+    }
+}
+
+#[test]
+fn pasted_and_quoted_text_is_not_a_trigger() {
+    let t = Nudges::new();
+    let paste = |body: &str| format!("<pasted_content id=\"1\">\n{body}\n</pasted_content id=\"1\">");
+    let first = format!("see this log\n{}", paste("worker left off at job 42, pick it up on retry"));
+    assert_eq!(t.prompt_at(&first, "a", 1_000_000), "");
+    for (n, prompt) in [
+        format!("fix this\n{}", paste("README: How does the planner work? It samples poses.")),
+        "reviewer said:\n> Was there a reason to keep the mutex here?\nfix it".to_string(),
+        format!("{}\nok", paste("undo that, no one said to")),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(t.prompt_at(prompt, "a", 1_000_010 + n as i64), "", "{prompt}");
+    }
+    assert!(!t.log().exists(), "a pasted correction is not Shri's");
+    let typed = format!("how does the planner work?\n{}", paste("tick 12"));
+    assert!(t.prompt_at(&typed, "a", 1_000_020).contains("/pstack:how"));
+}
+
+#[test]
 fn plain_first_prompt_has_no_nudge() {
     let t = Nudges::new();
     assert_eq!(t.prompt("add a watchdog test"), "");
@@ -214,20 +337,287 @@ fn data_files_keep_the_python_format() {
     assert_eq!(
         nudge,
         "shhtack nudge: The 'acted before go' correction has come up 2 times in this repo in the last 14 days \
-         (latest: 'dont edit that'). Suggest /pstack:correct to turn it into a check. Mention it in one line; don't run it."
+         (latest: 'dont edit that'). End your reply with this line, unless it plainly doesn't fit: \
+         Skill: /pstack:correct \u{2014} the 'acted before go' correction keeps coming up; this turns it into a check"
     );
     assert_eq!(
         fs::read_to_string(t.log()).unwrap(),
         format!(
             "{{\"ts\": 1000100, \"repo\": \"{repo}\", \"class\": \"acted before go\", \"prompt\": \"don\\u2019t touch it\"}}\n\
-             {{\"ts\": 1000300, \"repo\": \"{repo}\", \"class\": \"acted before go\", \"prompt\": \"dont edit that\"}}\n"
+             {{\"ts\": 1000300, \"repo\": \"{repo}\", \"class\": \"acted before go\", \"prompt\": \"dont edit that\", \"nudged\": true}}\n"
         )
     );
     assert_eq!(
         fs::read_to_string(t.tmp.0.join("sessions.json")).unwrap(),
-        "{\"a\": {\"last\": 1000100, \"prompts\": 2, \"nudged\": []}, \
-         \"b\": {\"last\": 1000300, \"prompts\": 2, \"nudged\": [\"acted before go\"]}}"
+        "{\"a\": {\"last\": 1000100, \"prompts\": 2, \"nudged\": [], \"corrections\": 1}, \
+         \"b\": {\"last\": 1000300, \"prompts\": 2, \"nudged\": [\"correct\"], \"corrections\": 1}}"
     );
+}
+
+#[test]
+fn bad_stored_records_are_skipped() {
+    let t = Nudges::new();
+    let repo = fs::canonicalize(&t.repo).unwrap();
+    let entry = |ts: Value| json!({"ts": ts, "repo": repo.to_str().unwrap(), "class": "acted before go", "prompt": "x"}).to_string();
+    let mut log = b"\xff\xfe\n17\n".to_vec();
+    log.extend(format!("{}\n{}\n", entry(json!("abc")), entry(json!(1_000_000))).as_bytes());
+    fs::write(t.log(), log).unwrap();
+    let state = t.tmp.0.join("sessions.json");
+    fs::write(&state, r#"{"a": {"last": 1000000, "prompts": 3}, "b": 7, "c": {"last": "x"}}"#).unwrap();
+
+    assert!(t.prompt_at("dont touch that", "a", 1_000_100).contains("/pstack:correct"));
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+    assert_eq!(sessions, json!({"a": {"last": 1_000_100, "prompts": 4, "nudged": ["correct"], "corrections": 1}}));
+    assert!(fs::read(t.log()).unwrap().ends_with(b"\"nudged\": true}\n"));
+
+    fs::write(&state, "[]").unwrap();
+    t.prompt_at("look", "a", 1_000_200);
+    assert_eq!(fs::read_to_string(&state).unwrap(), r#"{"a": {"last": 1000200, "prompts": 1, "nudged": []}}"#);
+}
+
+fn burst(t: &Nudges, chats: usize, prompt: &str, now: i64) -> Vec<String> {
+    let (children, held_stdins): (Vec<_>, Vec<_>) = (0..chats)
+        .map(|i| {
+            let mut child = Command::new(BIN)
+                .arg("prompt_nudges")
+                .env("CLAUDE_PLUGIN_ROOT", ROOT)
+                .env("CLAUDE_PLUGIN_DATA", &t.tmp.0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let event = json!({"session_id": format!("c{i}"), "prompt": prompt, "cwd": t.repo.to_str().unwrap(), "now": now});
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(event.to_string().as_bytes()).unwrap();
+            (child, stdin)
+        })
+        .unzip();
+    drop(held_stdins);
+    children.into_iter().map(|c| String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap()).collect()
+}
+
+#[test]
+fn concurrent_chats_keep_every_session() {
+    for chats in [10, 24] {
+        let t = Nudges::new();
+        burst(&t, chats, "look at the planner", 1_000_000);
+        let state: Value = serde_json::from_str(&fs::read_to_string(t.tmp.0.join("sessions.json")).unwrap()).unwrap();
+        assert_eq!(state.as_object().unwrap().len(), chats, "{state}");
+        let first = burst(&t, chats, "how does the planner work", 1_000_010);
+        assert_eq!(first.iter().filter(|o| o.contains("/pstack:how")).count(), chats);
+        let again = burst(&t, chats, "how does the estimator work", 1_000_020);
+        assert_eq!(again.iter().filter(|o| !o.is_empty()).count(), 0, "a chat got /pstack:how twice");
+    }
+}
+
+fn skill_line(nudge: &str) -> &str {
+    let line = &nudge[nudge.find("Skill: ").expect("nudge has a Skill: line")..];
+    assert_eq!(nudge.matches("Skill: ").count(), 1, "{nudge}");
+    line
+}
+
+#[test]
+fn phrase_nudge_is_one_skill_line() {
+    let t = Nudges::new();
+    t.prompt("look at the planner");
+    let line = skill_line(&t.prompt_at("how does the planner work?", "s1", 1_000_010)).to_string();
+    let (skill, why) = line.split_once(" \u{2014} ").expect("em dash between skill and reason");
+    assert_eq!(skill, "Skill: /pstack:how");
+    assert!(!why.is_empty() && why.split_whitespace().count() <= 15, "{why}");
+}
+
+#[test]
+fn a_skill_agents_run_themselves_is_run_not_offered() {
+    let t = Nudges::new();
+    t.prompt("look at the merge guard");
+    let nudge = t.prompt_at("tear this apart", "s1", 1_000_010);
+    assert!(nudge.contains("run /pstack:interrogate yourself"), "{nudge}");
+    assert!(!nudge.contains("Skill: "), "{nudge}");
+}
+
+#[test]
+fn each_skill_once_per_chat() {
+    let t = Nudges::new();
+    t.prompt_at("look at the planner", "a", 1_000_000);
+    assert!(t.prompt_at("how does the planner work", "a", 1_000_010).contains("/pstack:how"));
+    assert_eq!(t.prompt_at("and how does the estimator work", "a", 1_000_020), "");
+    t.prompt_at("look at the estimator", "b", 1_000_030);
+    assert!(t.prompt_at("how does the estimator work", "b", 1_000_040).contains("/pstack:how"));
+}
+
+#[test]
+fn the_away_ketchup_goes_before_a_phrase() {
+    let t = Nudges::new();
+    t.prompt("start the sim run");
+    let nudge = t.prompt_at("how does the sim work", "s1", 1_000_000 + 4 * 3600);
+    assert!(skill_line(&nudge).starts_with("Skill: /pstack:ketchup "), "{nudge}");
+    assert!(t.prompt_at("and how does the planner work", "s1", 1_000_000 + 4 * 3600 + 60).contains("/pstack:how"));
+}
+
+#[test]
+fn a_used_skill_lets_the_next_fitting_one_through() {
+    let t = Nudges::new();
+    t.prompt("look at the planner");
+    assert!(t.prompt_at("teach me the planner", "s1", 1_000_010).contains("/pstack:teach"));
+    let nudge = t.prompt_at("walk me through it, how does the planner work", "s1", 1_000_020);
+    assert!(skill_line(&nudge).starts_with("Skill: /pstack:how "), "{nudge}");
+}
+
+fn transcript_at(dir: &Path, times: &[i64]) -> PathBuf {
+    let lines: Vec<String> = times
+        .iter()
+        .map(|t| {
+            assert!(*t < 31 * 86_400, "stamps are built for January 1970");
+            let stamp = format!("1970-01-{:02}T{:02}:{:02}:{:02}.000Z", 1 + t / 86_400, t % 86_400 / 3600, t % 3600 / 60, t % 60);
+            json!({"type": "assistant", "timestamp": stamp, "message": {"model": "claude", "role": "assistant"}}).to_string()
+        })
+        .collect();
+    let path = dir.join("transcript.jsonl");
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    path
+}
+
+#[test]
+fn ketchup_only_when_the_agent_worked_while_shri_was_away() {
+    let t = Nudges::new();
+    let start = 1_000_000;
+    let replied = transcript_at(&t.tmp.0, &[start + 60]);
+    t.prompt_with_transcript("start the sim run", "s1", start, &replied);
+    assert_eq!(t.prompt_with_transcript("ok", "s1", start + 4 * 3600, &replied), "");
+    let worked = transcript_at(&t.tmp.0, &[start + 4 * 3600 + 60, start + 4 * 3600 + 3600]);
+    assert!(t.prompt_with_transcript("ok", "s1", start + 8 * 3600, &worked).contains("/pstack:ketchup"));
+}
+
+#[test]
+fn a_bad_transcript_line_does_not_hide_later_work() {
+    let t = Nudges::new();
+    let start = 1_000_000;
+    t.prompt_at("start the sim run", "s1", start);
+    let worked = transcript_at(&t.tmp.0, &[start + 4 * 3600]);
+    let mut bytes = b"{\"type\":\"user\",\"message\":{\"content\":\"bad \xff byte\"}}\n".to_vec();
+    bytes.extend(fs::read(&worked).unwrap());
+    fs::write(&worked, bytes).unwrap();
+    assert!(t.prompt_with_transcript("ok", "s1", start + 8 * 3600, &worked).contains("/pstack:ketchup"));
+}
+
+#[test]
+fn reflect_once_a_long_chat_has_corrections() {
+    let t = Nudges::new();
+    let mut nudges = Vec::new();
+    for n in 0..45 {
+        let text = if (1..=3).contains(&n) { "dont touch that" } else { "next step" };
+        nudges.push(t.prompt_at(text, "s1", 1_000_000 + n * 10));
+    }
+    let reflect: Vec<usize> = (0..45).filter(|&n| nudges[n].contains("/pstack:reflect")).collect();
+    assert_eq!(reflect, vec![39], "the 40th prompt, once");
+    assert!(nudges[2].contains("/pstack:correct"));
+}
+
+fn prompt_within(t: &Nudges, event: &Value, secs: u64) -> Option<String> {
+    let mut child = Command::new(BIN)
+        .arg("prompt_nudges")
+        .env("CLAUDE_PLUGIN_ROOT", ROOT)
+        .env("CLAUDE_PLUGIN_DATA", &t.tmp.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "prompt_nudges failed: {}", String::from_utf8_lossy(&output.stderr));
+    Some(String::from_utf8(output.stdout).unwrap())
+}
+
+#[test]
+fn a_held_state_lock_costs_the_nudge_not_the_prompt() {
+    let t = Nudges::new();
+    t.prompt_at("look at the planner", "a", 1_000_000);
+    let state = fs::read(t.tmp.0.join("sessions.json")).unwrap();
+    let holder = fs::OpenOptions::new().write(true).open(t.tmp.0.join("state.lock")).unwrap();
+    holder.lock().unwrap();
+    let event = json!({"session_id": "a", "prompt": "how does the planner work", "cwd": t.repo.to_str().unwrap(), "now": 1_000_010});
+    assert_eq!(prompt_within(&t, &event, 10).expect("the prompt went through within 10 s"), "");
+    assert_eq!(fs::read(t.tmp.0.join("sessions.json")).unwrap(), state, "state untouched");
+    drop(holder);
+    assert!(t.prompt_at("how does the planner work", "a", 1_000_020).contains("/pstack:how"));
+}
+
+#[test]
+fn a_transcript_that_is_not_a_file_is_not_read() {
+    let t = Nudges::new();
+    t.prompt_at("start the sim run", "s1", 1_000_000);
+    let fifo = t.tmp.0.join("transcript.fifo");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let event = json!({"session_id": "s1", "prompt": "ok", "cwd": t.repo.to_str().unwrap(), "now": 1_000_000 + 4 * 3600,
+                       "transcript_path": fifo.to_str().unwrap()});
+    let out = prompt_within(&t, &event, 10).expect("the prompt went through within 10 s");
+    assert!(out.contains("/pstack:ketchup"), "falls back to the gap alone: {out}");
+}
+
+fn git(args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "init.defaultBranch=main", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn shares_corrections(t: &Nudges, main: &Path, linked: &Path) -> bool {
+    let at = |text: &str, session: &str, now: i64, cwd: &Path| {
+        let event = json!({"session_id": session, "prompt": text, "cwd": cwd.to_str().unwrap(), "now": now});
+        run_hook("prompt_nudges", &event, &[("CLAUDE_PLUGIN_DATA", &t.tmp.0)]).map_or(String::new(), |out| context(&out).to_string())
+    };
+    at("look", "a", 1_000_000, main);
+    at("dont touch that", "a", 1_000_100, main);
+    at("look", "b", 1_000_200, linked);
+    at("dont edit that", "b", 1_000_300, linked).contains("/pstack:correct")
+}
+
+#[test]
+fn a_separate_git_dir_shares_corrections_with_its_worktree() {
+    let t = Nudges::new();
+    let (repo, gitdir, linked) = (t.tmp.0.join("sep"), t.tmp.0.join("sep.git"), t.tmp.0.join("sep-wt"));
+    git(&["init", "-q", &format!("--separate-git-dir={}", gitdir.display()), repo.to_str().unwrap()]);
+    git(&["-C", repo.to_str().unwrap(), "commit", "-q", "--allow-empty", "-m", "init"]);
+    git(&["-C", repo.to_str().unwrap(), "worktree", "add", "-q", linked.to_str().unwrap()]);
+    assert!(shares_corrections(&t, &repo, &linked));
+}
+
+#[test]
+fn a_submodule_shares_corrections_with_its_worktree() {
+    let t = Nudges::new();
+    let (sub, sup, linked) = (t.tmp.0.join("sub"), t.tmp.0.join("super"), t.tmp.0.join("sub-wt"));
+    git(&["init", "-q", sub.to_str().unwrap()]);
+    git(&["-C", sub.to_str().unwrap(), "commit", "-q", "--allow-empty", "-m", "init"]);
+    git(&["init", "-q", sup.to_str().unwrap()]);
+    git(&["-C", sup.to_str().unwrap(), "submodule", "add", "-q", sub.to_str().unwrap(), "sub"]);
+    git(&["-C", sup.join("sub").to_str().unwrap(), "worktree", "add", "-q", linked.to_str().unwrap()]);
+    assert!(shares_corrections(&t, &sup.join("sub"), &linked));
+}
+
+#[test]
+fn an_unreadable_number_or_deep_nesting_in_the_state_does_not_reset_or_crash() {
+    let t = Nudges::new();
+    let state = t.tmp.0.join("sessions.json");
+    for bad in ["NaN", "Infinity", "-Infinity", "1e400"] {
+        fs::write(&state, format!(r#"{{"a": {{"last": 1000000, "prompts": 3, "nudged": []}}, "b": {{"last": {bad}, "prompts": 1}}}}"#)).unwrap();
+        t.prompt_at("look", "a", 1_000_100);
+        let sessions: Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+        assert_eq!(sessions["a"]["prompts"], 4, "{bad}: {sessions}");
+    }
+    fs::write(&state, "[".repeat(100_000)).unwrap();
+    assert!(t.prompt_at("how does the planner work", "a", 1_000_200).contains("/pstack:how"));
 }
 
 // --- PostToolUse (WebSearch) --------------------------------------------------------------------
