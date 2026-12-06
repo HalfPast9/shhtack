@@ -126,7 +126,6 @@ run_side() {
   printf '%s\t%s\n' "${s%% *}" "$(printf '%s %ss %skB %s' "${s%% *}" "$secs" "$kb" "${s#* }")"
 }
 
-# A chat is a session_id plus the plugin data dirs (one per side) that hold its prompt_nudges state.
 if [ -n "$session" ]; then chat=$session data=$ev/sessions/$session; else chat=call-$n data=$ev/call-$n; fi
 mkdir -p "$data/cand" "$data/base"
 if [ -n "$corpus" ]; then
