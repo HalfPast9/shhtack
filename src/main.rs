@@ -7,10 +7,12 @@ mod runners;
 mod shell;
 mod text_reading;
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{Read, Write};
 use std::panic;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -22,8 +24,11 @@ const SUPERVISED: &str = "--supervised";
 const GUARD_TIME: Duration = Duration::from_secs(30);
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
     let name = args.next().unwrap_or_default();
+    if !hooks::GUARDS.contains(&name.as_str()) {
+        OUT_OF_MEMORY_DENIES.store(false, Ordering::Relaxed);
+    }
     let mut raw = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut raw);
     let output = if hooks::GUARDS.contains(&name.as_str()) && args.next().as_deref() != Some(SUPERVISED) {
@@ -31,12 +36,69 @@ fn main() {
         let exe = if exe.exists() { exe } else { std::env::current_exe().unwrap_or_default() };
         let mut guard = Command::new(exe);
         guard.args([name.as_str(), SUPERVISED]);
-        supervise(&name, guard, &raw, GUARD_TIME)
+        supervise(&name, guard, raw, GUARD_TIME)
     } else {
         run(&name, &raw)
     };
     if let Some(value) = output {
-        println!("{value}");
+        print_whole(format!("{value}\n").as_bytes());
+    }
+}
+
+/// Write straight to stdout in one go: stdout's own buffer is allocated on first use, and an
+/// allocation that fails part way through a print would leave half a decision behind.
+fn print_whole(bytes: &[u8]) {
+    use std::os::fd::FromRawFd;
+    // SAFETY: fd 1 is open for the life of the process, and ManuallyDrop never closes it.
+    let mut stdout = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
+    let _ = stdout.write_all(bytes);
+}
+
+/// Whether running out of memory prints a deny: in a guard, or before the hook's name is known.
+static OUT_OF_MEMORY_DENIES: AtomicBool = AtomicBool::new(true);
+static OUT_OF_MEMORY: AtomicBool = AtomicBool::new(false);
+const OUT_OF_MEMORY_DENY: &[u8] = br#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"shhtack: a guard ran out of memory, so this command is blocked. Report it; don't work around the guard."}}
+"#;
+
+/// The system allocator, except that running out of memory ends the process with a deny instead of an
+/// abort that prints nothing (which Claude Code reads as no decision, letting the command through).
+struct DenyOnOutOfMemory;
+
+#[global_allocator]
+static ALLOCATOR: DenyOnOutOfMemory = DenyOnOutOfMemory;
+
+fn checked(ptr: *mut u8) -> *mut u8 {
+    if !ptr.is_null() {
+        return ptr;
+    }
+    // A test that runs out of memory must fail, not exit 0.
+    if cfg!(test) {
+        std::process::abort();
+    }
+    if OUT_OF_MEMORY.swap(true, Ordering::SeqCst) {
+        loop {
+            std::hint::spin_loop();
+        }
+    }
+    if OUT_OF_MEMORY_DENIES.load(Ordering::Relaxed) {
+        print_whole(OUT_OF_MEMORY_DENY);
+    }
+    std::process::exit(0)
+}
+
+// SAFETY: every call goes to the system allocator unchanged; only a null result is handled.
+unsafe impl GlobalAlloc for DenyOnOutOfMemory {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        checked(System.alloc(layout))
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        checked(System.alloc_zeroed(layout))
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        checked(System.realloc(ptr, layout, new_size))
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout)
     }
 }
 
@@ -59,22 +121,28 @@ fn run(name: &str, raw: &[u8]) -> Option<Value> {
 /// Run a guard in a child process and pass its decision on. A guard that dies in a way it can't catch
 /// itself (a stack overflow aborts the process), hangs, or prints something that isn't a decision would
 /// otherwise let the command through: each of those is a deny.
-fn supervise(name: &str, mut guard: Command, raw: &[u8], limit: Duration) -> Option<Value> {
+fn supervise(name: &str, mut guard: Command, raw: Vec<u8>, limit: Duration) -> Option<Value> {
     let crashed = |what: String| hooks::on_crash(name, &what);
     let mut child = match guard.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
         Ok(child) => child,
         Err(e) => return crashed(format!("it couldn't start: {e}")),
     };
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    let raw = raw.to_vec();
-    thread::spawn(move || stdin.write_all(&raw));
-    let mut stdout = child.stdout.take().expect("piped stdout");
+    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return crashed("it started without pipes".into());
+    };
     let (send, receive) = mpsc::channel();
-    thread::spawn(move || {
-        let mut out = Vec::new();
-        let read = stdout.read_to_end(&mut out);
-        let _ = send.send(read.map(|_| out));
+    let started = thread::Builder::new().spawn(move || stdin.write_all(&raw)).and_then(|_| {
+        thread::Builder::new().spawn(move || {
+            let mut out = Vec::new();
+            let read = stdout.read_to_end(&mut out);
+            let _ = send.send(read.map(|_| out));
+        })
     });
+    if let Err(e) = started {
+        let _ = child.kill();
+        let _ = child.wait();
+        return crashed(format!("it couldn't start a thread: {e}"));
+    }
     let Ok(Ok(out)) = receive.recv_timeout(limit) else {
         let _ = child.kill();
         let _ = child.wait();
@@ -111,7 +179,7 @@ mod tests {
     fn decision(child: &str) -> Option<String> {
         let mut guard = Command::new("sh");
         guard.args(["-c", child]);
-        let out = supervise("heavy_commands", guard, b"{}", Duration::from_secs(1))?;
+        let out = supervise("heavy_commands", guard, b"{}".to_vec(), Duration::from_secs(1))?;
         Some(out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string())
     }
 
