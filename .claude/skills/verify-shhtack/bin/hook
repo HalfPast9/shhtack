@@ -57,6 +57,52 @@ if [ -n "$now" ]; then
 fi
 [ -z "$said" ] || [ "$raw" = 0 ] || die "--said with --event: put the transcript_path in the event"
 
+# corpus_cases FILE [DIR]: check FILE's lines; with DIR, write each line's cmd to DIR/<n> and print its want.
+corpus_cases() {
+  python3 -I - "$@" <<'PY'
+import json, sys
+path, out = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None
+def die(why):
+    sys.exit(f"verify-shhtack: --corpus {path}: {why}")
+try:
+    lines = open(path, encoding="utf-8").read().split("\n")
+except (OSError, UnicodeDecodeError) as e:
+    die(e)
+if lines[-1] == "":
+    lines.pop()
+if not lines:
+    die("no lines")
+cases = []
+for n, line in enumerate(lines, 1):
+    if not line.strip():
+        die(f"line {n} is blank")
+    try:
+        case = json.loads(line)
+    except ValueError as e:
+        die(f"line {n} is not JSON: {e}")
+    if not isinstance(case, dict):
+        die(f"line {n} is not a JSON object")
+    for key in ("want", "cmd"):
+        if key not in case:
+            die(f'line {n} has no "{key}"')
+    if case["want"] not in ("allow", "deny"):
+        die(f'line {n}: "want" must be "allow" or "deny", not {json.dumps(case["want"])}')
+    if not isinstance(case["cmd"], str):
+        die(f'line {n}: "cmd" must be a string')
+    try:
+        case["cmd"].encode()
+    except UnicodeEncodeError:
+        die(f'line {n}: "cmd" has a lone surrogate')
+    cases.append(case)
+for n, case in enumerate(cases, 1):
+    if out:
+        with open(f"{out}/{n}", "w", encoding="utf-8") as f:
+            f.write(case["cmd"] + "\n")
+        print(case["want"])
+PY
+}
+[ -z "$corpus" ] || corpus_cases "$corpus"
+
 for root in "$CAND_ROOT" "$BASE_ROOT"; do
   launcher_stale "$root" && die "$root/bin/shhtack-hook would build its binary before running the hook; run doctor"
 done
@@ -178,12 +224,8 @@ fi
 wants=()
 if [ -n "$corpus" ]; then
   mkdir "$call/corpus"
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    wants+=("$(jq -r .want <<<"$line")")
-    jq -j .cmd <<<"$line" > "$call/corpus/${#wants[@]}"
-    cases+=("$call/corpus/${#wants[@]}")
-  done < "$corpus"
+  mapfile -t wants < <(corpus_cases "$corpus" "$call/corpus")
+  for n in "${!wants[@]}"; do cases+=("$call/corpus/$((n + 1))"); done
 fi
 
 [ ${#cases[@]} -gt 0 ] || die "no case files${corpus:+ in $corpus}"
