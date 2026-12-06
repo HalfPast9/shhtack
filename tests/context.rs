@@ -285,6 +285,27 @@ fn data_files_keep_the_python_format() {
     );
 }
 
+#[test]
+fn bad_stored_records_are_skipped() {
+    let t = Nudges::new();
+    let repo = fs::canonicalize(&t.repo).unwrap();
+    let entry = |ts: Value| json!({"ts": ts, "repo": repo.to_str().unwrap(), "class": "acted before go", "prompt": "x"}).to_string();
+    let mut log = b"\xff\xfe\n17\n".to_vec();
+    log.extend(format!("{}\n{}\n", entry(json!("abc")), entry(json!(1_000_000))).as_bytes());
+    fs::write(t.log(), log).unwrap();
+    let state = t.tmp.0.join("sessions.json");
+    fs::write(&state, r#"{"a": {"last": 1000000, "prompts": 3}, "b": 7, "c": {"last": "x"}}"#).unwrap();
+
+    assert!(t.prompt_at("dont touch that", "a", 1_000_100).contains("/pstack:correct"));
+    let sessions: Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+    assert_eq!(sessions, json!({"a": {"last": 1_000_100, "prompts": 4, "nudged": ["correct"], "corrections": 1}}));
+    assert!(fs::read(t.log()).unwrap().ends_with(b"\"nudged\": true}\n"));
+
+    fs::write(&state, "[]").unwrap();
+    t.prompt_at("look", "a", 1_000_200);
+    assert_eq!(fs::read_to_string(&state).unwrap(), r#"{"a": {"last": 1000200, "prompts": 1, "nudged": []}}"#);
+}
+
 fn skill_line(nudge: &str) -> &str {
     let line = &nudge[nudge.find("Skill: ").expect("nudge has a Skill: line")..];
     assert_eq!(nudge.matches("Skill: ").count(), 1, "{nudge}");

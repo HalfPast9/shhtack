@@ -220,12 +220,14 @@ pub fn run(event: &Value) -> Option<Value> {
     let base = data_dir();
     let state_path = base.join("sessions.json");
     let log = base.join("corrections.jsonl");
-    let loaded = load_json(&state_path).unwrap_or(Json::Obj(Vec::new()));
-    let Json::Obj(loaded) = loaded else { panic!("sessions.json is not an object") };
-    let mut sessions: Vec<(String, Json)> = loaded
-        .into_iter()
-        .filter(|(_, s)| now_f - s.get("last").map_or(0.0, Json::num) <= SESSION_TTL)
-        .collect();
+    let mut sessions: Vec<(String, Json)> = match load_json(&state_path) {
+        Some(Json::Obj(stored)) => stored
+            .into_iter()
+            .filter_map(|(sid, s)| Some((sid, session_record(s)?)))
+            .filter(|(_, s)| now_f - s.key("last").num() <= SESSION_TTL)
+            .collect(),
+        _ => Vec::new(),
+    };
     let existing = sessions.iter().position(|(sid, _)| *sid == session_id);
     let mut session = match existing {
         Some(i) => sessions[i].1.clone(),
@@ -396,6 +398,25 @@ fn read_text(path: &Path) -> std::io::Result<Result<String, ()>> {
     Ok(String::from_utf8(bytes).map(|t| t.replace("\r\n", "\n").replace('\r', "\n")).map_err(|_| ()))
 }
 
+/// A stored session with every field run() reads, or None when it has no numeric "last". A
+/// malformed field gets a new session's value, so a bad record can't stop the hook.
+fn session_record(mut record: Json) -> Option<Json> {
+    let is_number = |v: Option<&Json>| matches!(v, Some(Json::Leaf(Value::Number(_))));
+    if !matches!(record, Json::Obj(_)) || !is_number(record.get("last")) {
+        return None;
+    }
+    if !is_number(record.get("prompts")) {
+        record.set("prompts", Json::Leaf(0.into()));
+    }
+    if !matches!(record.get("nudged"), Some(Json::Arr(_))) {
+        record.set("nudged", Json::Arr(Vec::new()));
+    }
+    if record.get("corrections").is_some_and(|c| !is_number(Some(c))) {
+        record.set("corrections", Json::Leaf(0.into()));
+    }
+    Some(record)
+}
+
 /// `load_json`: None (the default) when the file can't be read or isn't JSON.
 fn load_json(path: &Path) -> Option<Json> {
     Json::parse(&read_text(path).ok()?.ok()?)
@@ -410,15 +431,14 @@ fn write_json(path: &Path, value: &Json) {
 /// How many entries of this class the log has for this repo within CORRECTION_WINDOW, and whether
 /// one of them already brought a /pstack:correct nudge.
 fn recent_corrections(log: &Path, repo: &str, cls: &str, now: f64) -> (usize, bool) {
-    let Ok(text) = read_text(log) else { return (0, false) };
-    let text = text.expect("corrections.jsonl is not UTF-8"); // Python doesn't catch this either
+    let Ok(bytes) = fs::read(log) else { return (0, false) };
     let (mut count, mut nudged) = (0, false);
-    for line in py::splitlines(&text) {
-        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
-        let entry = entry.as_object().expect("log entry is not an object");
+    for line in py::splitlines(&String::from_utf8_lossy(&bytes)) {
+        let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(ts) = entry.get("ts").and_then(Value::as_f64) else { continue };
         if entry.get("repo").and_then(Value::as_str) == Some(repo)
             && entry.get("class").and_then(Value::as_str) == Some(cls)
-            && now - entry.get("ts").map_or(0.0, py::num) <= CORRECTION_WINDOW
+            && now - ts <= CORRECTION_WINDOW
         {
             count += 1;
             nudged |= entry.get("nudged") == Some(&Value::Bool(true));
