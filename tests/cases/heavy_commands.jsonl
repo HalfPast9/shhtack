@@ -200,3 +200,14 @@
 {"want": "deny", "from": "r3", "cmd": "poetry run pytest -q"}
 {"want": "deny", "from": "r3", "cmd": "pdm run python -m pytest"}
 {"want": "deny", "from": "r3", "cmd": "/usr/bin/python3.12 -m pytest"}
+{"want": "deny", "from": "r3", "cmd": "docker run --rm rust:1.89 bash -c \"cargo --version && cargo build --release\""}
+{"want": "deny", "from": "r3", "cmd": "docker run --rm img sh -c \"make all; make -h\""}
+{"want": "deny", "from": "r3", "cmd": "docker compose run --rm app sh -c \"node --version && npm test\""}
+{"want": "deny", "from": "r3", "cmd": "make test ARGS=\"--x --help\""}
+{"want": "deny", "from": "r3", "cmd": "pytest -k \"a or --version\""}
+{"want": "deny", "from": "r3", "cmd": "cargo run --release -- --help"}
+{"want": "allow", "from": "r3", "cmd": "cargo --version && rustc --version"}
+{"want": "allow", "from": "r3", "cmd": "cargo build --help"}
+{"want": "allow", "from": "r3", "cmd": "npx nx test ros --help"}
+{"want": "allow", "from": "r3", "cmd": "docker compose --version"}
+{"want": "allow", "from": "r3", "cmd": "make --version"}

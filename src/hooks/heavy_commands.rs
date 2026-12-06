@@ -33,7 +33,7 @@ const HEAVY: &str = r"^(?x)(
   | next\s+build\b | tsc(\s|$) | gradle(\s|$) | mvn(\s|$)
 )";
 const ANYWHERE: &str = r"\bpython3?(\.\d+)?\s+-m\s+pytest\b|\b(uv|poetry|pdm|hatch)\s+run\b.*\bpytest\b";
-const LIGHT: &str = r"\s--(version|help)\b|\s-h\s*$";
+const LIGHT: &str = r"^--(version|help)\b";
 
 fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("valid regex"))
@@ -59,7 +59,7 @@ fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
         // the words bash splits, as main's reading numbered quoted strings out.
         let unquoted: Vec<&str> =
             std::iter::once(name).chain(words[1..].iter().map(|w| if w.has_quotes { "''" } else { w.text.as_str() })).collect();
-        if regex(&LIGHT_RE, LIGHT).is_match(&line) {
+        if prints_help(words, regex(&LIGHT_RE, LIGHT)) {
             continue;
         }
         if regex(&HEAVY_RE, HEAVY).is_match(&line) || regex(&ANYWHERE_RE, ANYWHERE).is_match(&unquoted.join(" ")) {
@@ -67,6 +67,15 @@ fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
         }
     }
     Ok(None)
+}
+
+/// Whether the program only prints its version or help: `--version` or `--help`, or `-h` last, as an
+/// unquoted word of its own before any `--`. In quotes or after `--` they're another program's.
+fn prints_help(words: &[shell::Word], light: &Regex) -> bool {
+    let args = &words[1..];
+    let own = &args[..args.iter().position(|w| !w.has_quotes && w.text == "--").unwrap_or(args.len())];
+    own.iter().any(|w| !w.has_quotes && light.is_match(&w.text))
+        || (own.len() == args.len() && args.last().is_some_and(|w| !w.has_quotes && w.text == "-h"))
 }
 
 /// The wrapper's path: under $CLAUDE_PLUGIN_ROOT, else under the nearest ancestor of this binary that
