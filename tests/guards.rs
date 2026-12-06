@@ -272,3 +272,26 @@ fn a_variable_set_in_a_way_the_walk_cannot_follow_is_unknown() {
         assert_eq!(decision("heavy_commands", &format!("{w}{set}; $W cargo build")), "allow", "{set}");
     }
 }
+
+#[test]
+fn a_git_that_does_not_answer_reads_as_on_main() {
+    // A push with no refspec goes where HEAD is. A git that couldn't start, or didn't answer within its
+    // 5 s, read as "not on main": the push went through.
+    let dir = std::env::temp_dir().join(format!("shhtack-silent-git-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = dir.join("git");
+    std::fs::write(&git, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+    std::fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let decide = |path: &str, cwd: &str| {
+        let event = json!({"tool_name": "Bash", "tool_input": {"command": "git push"}, "cwd": cwd}).to_string();
+        let mut child = Command::new(BIN).arg("no_merge").env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(event.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let silent = dir.to_str().unwrap();
+    assert!(decide(silent, "/").contains("pushing to main"), "a git that times out");
+    assert!(decide("/nonexistent", "/").contains("pushing to main"), "no git to start");
+    // git's own answer that this isn't a repository stays "not on main", as main reads it.
+    assert_eq!(decide(&std::env::var("PATH").unwrap(), "/"), "");
+    let _ = std::fs::remove_dir_all(&dir);
+}
