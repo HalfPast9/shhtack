@@ -80,7 +80,7 @@ fn guards_fail_closed_without_a_binary() {
     let scratch = Unbuildable::new("none");
     for guard in ["no_attribution", "no_merge", "heavy_commands"] {
         let reason = denial(guard, &scratch.run(guard));
-        assert!(reason.contains("couldn't be built: the build failed"), "{guard}: {reason}");
+        assert!(reason.contains("couldn't be built: it didn't build or didn't run"), "{guard}: {reason}");
         assert!(reason.contains("cargo clean -p shhtack-hooks"), "{guard}: {reason}");
     }
 }
