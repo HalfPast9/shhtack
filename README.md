@@ -93,12 +93,12 @@ The agent line keeps the main line's layout:
 ■ in 668  ■ cached 45k  ■ written 24k  ■ out 576
 ```
 
-- **First line.** A blue badge with the agent's name (its type if it has none), its model, its effort level and its task description. The effort is the one its last request carried, else the one set for it; where a model or limit lowered the set one, both show, as `high→medium`. Then its context bar, with the percentage of its model's window and the token count the tasks list shows. Then its own cost and the account's 5-hour and 7-day limits, copied from the main line.
+- **First line.** A blue badge with the agent's name (its type if it has none), its model, its effort level and its task description. The effort is the one its last request carried, else the one set for it; where the two differ (a model or limit lowered it, or another level was in force), both show, set first, as `high→medium`. Then its context bar, with the percentage of its model's window and the token count the tasks list shows. Then its own cost and the account's 5-hour and 7-day limits, copied from the main line.
 - **Second line.** The agent's own tokens: uncached input, cache reads, cache writes and output.
 
 Claude Code gives a plugin these numbers for each agent, in `$.agent.list()`. It gives no per-category split of an agent's context, so the bar has one colour. The token count is the latest request's input plus the agent's output, so the percentage is approximate. A teammate in a terminal pane of its own has no model, window, usage or cost: the line leaves those out and doesn't show the main session's.
 
-Without a `statusLine` command, the mod draws nothing.
+Without a `statusLine` command, the mod draws nothing. A command whose output holds an escape other than a colour or style one, such as a link, an erase or a window title, is drawn by Claude Code as it came, with no hover cards or agent view.
 
 ## Tests
 

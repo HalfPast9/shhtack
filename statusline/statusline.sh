@@ -8,16 +8,18 @@
 # "setup" = the session's first request (system prompt, tools, MCP, memory), read once from the
 # transcript and cached; the status line input has no per-category breakdown like /context.
 input=$(cat)
-IFS=$'\x1f' read -r model dir used_pct used_tok sid transcript h5 h5_reset d7 d7_reset effort < <(jq -r '[
-  (.model.display_name // .model.id // "?"),
-  (.workspace.current_dir // .cwd // ""),
+for field in model dir used_pct used_tok sid transcript h5 h5_reset d7 d7_reset effort; do
+  IFS= read -r -d '' "$field"
+done < <(jq -j '[
+  (first((.model | objects | .display_name, .id), (.model | strings) | strings | select(. != "")) // "?"),
+  ((.workspace | objects | .current_dir) // .cwd // ""),
   (.context_window.used_percentage // 0),
   (.context_window.total_input_tokens // 0),
   (.session_id // ""), (.transcript_path // ""),
   (.rate_limits.five_hour.used_percentage // ""), (.rate_limits.five_hour.resets_at // ""),
   (.rate_limits.seven_day.used_percentage // ""), (.rate_limits.seven_day.resets_at // ""),
-  (.effort.level // "")
-] | map(tostring) | join("\u001f")' <<<"$input")
+  ((.effort | objects | .level) // "")
+] | map(tostring | gsub("[\r\n]"; " ") + "\u0000") | add' <<<"$input")
 
 R=$'\033[0m'; DIM=$'\033[2m'
 # green under 50%, yellow under 80%, red above
@@ -52,7 +54,7 @@ fixed=$((c_sys + c_tools + c_mcp + c_mcpi + c_agents + c_mem + c_skills))
 c_other=$((c_mcpi + c_agents))
 setup=$((c_sys + c_tools + c_mcp + c_other + c_mem + c_skills))
 c_msgs=$((used_tok - setup)); [ "$c_msgs" -lt 0 ] && c_msgs=0
-win=400000; [ "$used_pct" -ge 2 ] && win=$((used_tok * 100 / used_pct))
+read -r pct win < <(awk -v p="$used_pct" -v t="$used_tok" 'BEGIN { printf "%.0f %d\n", p, p >= 2 ? t * 100 / p : 400000 }')
 c_free=$((win - used_tok - c_buf)); [ "$c_free" -lt 0 ] && c_free=0
 
 #       name    tokens     colour  glyph
@@ -78,7 +80,7 @@ for i in "${!cats[@]}"; do
   [ "$k" -gt 0 ] && bar+=$'\033[38;5;'"${col}m$(printf "%${k}s" | sed "s/ /$glyph/g")"
   [ "$n" -ge 1000 ] && legend+=$'\033[38;5;'"${col}m■${R} ${DIM}${name}${R} $(short "$n")  "
 done
-ctx="${bar}${R} $(level "$used_pct")${used_pct}%${R} ${DIM}$(short "$used_tok")${R}"
+ctx="${bar}${R} $(level "$pct")${pct}%${R} ${DIM}$(short "$used_tok")${R}"
 
 limit() {
   local left=$(( ${3:-0} - $(date +%s) )); [ "$left" -lt 0 ] && left=0
