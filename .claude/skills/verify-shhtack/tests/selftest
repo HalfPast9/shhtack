@@ -553,19 +553,21 @@ noevent_marks() { "$bin/hook" "$@" | grep -c '  << NOEVENT (' || true; }
 events_the_hook_cant_read_are_marked_noevent() {
   local f
   printf 'not json\n' > "$cases/not-json"
-  printf '[{"prompt": "catch me up"}]\n' > "$cases/array"
+  : > "$cases/empty"
+  printf '{"prompt": "catch me up"' > "$cases/truncated"
   printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up", "x": NaN}\n' > "$cases/nan"
   printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up", "x": 1e999}\n' > "$cases/huge"
   printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up \377"}\n' > "$cases/not-utf8.json"
   nested 128 '"leaf"' > "$cases/depth-128"
   nested 100000 '' > "$cases/depth-100000"
-  for f in not-json array nan huge not-utf8.json depth-128 depth-100000; do
+  for f in not-json empty truncated nan huge not-utf8.json depth-128 depth-100000; do
     [ "$(noevent_marks prompt_nudges --event "$cases/$f")" = 2 ] || { echo "  $f"; return 1; }
   done
 }
 events_the_hook_reads_are_not_marked() {
   nested 127 '"leaf"' > "$cases/depth-127"
-  [ "$(noevent_marks prompt_nudges --event "$cases/depth-127" "$cases/at-1000.json")" = 0 ] \
+  printf '[]\n' > "$cases/array"
+  [ "$(noevent_marks prompt_nudges --event "$cases/depth-127" "$cases/at-1000.json" "$cases/array")" = 0 ] \
     && [ "$(noevent_marks no_merge "$cases/hello")" = 0 ]
 }
 noevent_shows_whatever_the_decision() {
@@ -680,8 +682,8 @@ check "--event sends the case file's bytes as they are" an_event_is_sent_byte_fo
 check "no_attribution reads no output as ALLOW" no_attribution_reads_quiet_as_allow
 check "oracle --run and live refuse a dir whose name only starts with the scratch dir's" a_dir_named_like_scratch_is_outside_it
 check "oracle --run checks the cwd before each case" oracle_checks_the_cwd_before_each_case
-check "an event the hook can't read (not JSON, not an object, NaN, out of range, not UTF-8, 128 levels deep) is marked NOEVENT" events_the_hook_cant_read_are_marked_noevent
-check "an event the hook reads (127 levels deep too) has no NOEVENT mark" events_the_hook_reads_are_not_marked
+check "an event the hook can't parse (not JSON, empty, cut short, NaN, out of range, not UTF-8, 128 levels deep) is marked NOEVENT" events_the_hook_cant_read_are_marked_noevent
+check "an event the hook parses (127 levels deep, or JSON that isn't an object) has no NOEVENT mark" events_the_hook_reads_are_not_marked
 check "NOEVENT marks every line, whatever the decision" noevent_shows_whatever_the_decision
 check "a side whose src/main.rs no longer reads events as the probe does reads unknown" a_side_whose_main_rs_differs_reads_unknown
 check "doctor fails a candidate worktree off the prepped commit" doctor_checks_the_candidate_commit
