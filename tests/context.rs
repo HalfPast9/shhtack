@@ -208,7 +208,7 @@ fn subagent_handbacks_are_not_corrections() {
     assert!(!t.log().exists());
 }
 
-const MACHINE_PROMPTS: [&str; 20] = [
+const MACHINE_PROMPTS: [&str; 22] = [
     "This session is being continued from a previous conversation that ran out of context. The summary below \
      covers the earlier portion.\nShri: where were we? dont touch that, how does the planner work",
     "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>where were we</command-args>",
@@ -222,7 +222,9 @@ const MACHINE_PROMPTS: [&str; 20] = [
     "<bash-stderr>error: dont touch that</bash-stderr>",
     "<bash-exit-code>1</bash-exit-code>\nwhere were we: how does the planner work",
     "<local-command-stderr>error: dont touch that, how does the planner work</local-command-stderr>",
-    "<artifact-content id=\"a1\">\nwhere were we: how does the planner work\n</artifact-content>",
+    "<artifact-content-authored-by-others/>\nwhere were we: how does the planner work",
+    "<tick>\nwhere were we: dont touch that, how does the planner work",
+    "<channel source=\"x\">\nwhere were we: dont touch that, how does the planner work\n</channel>",
     "<teammate-message teammate_id=\"researcher\" color=\"blue\">\nwhere were we: dont touch that, how does the planner work\n\
      </teammate-message>",
     "<cross-session-message from=\"s-2\">\nwhere were we: dont touch that, how does the planner work\n</cross-session-message>",
@@ -277,6 +279,25 @@ fn machine_markers_inside_typed_text_are_typed() {
     .enumerate()
     {
         assert!(t.prompt_at(prompt, &format!("typed{n}"), 1_000_000).contains(&format!("/pstack:{skill}")), "{prompt}");
+    }
+}
+
+#[test]
+fn a_typed_tag_that_only_starts_like_a_machine_tag_is_typed() {
+    let t = Nudges::new();
+    for (n, prompt) in [
+        "<tick-tock> how does the planner work",
+        "<channel-id> should come from the env, how does the bot work",
+        "<channel_x> how does the bot work",
+        "<ticket> how does the planner work",
+        "<system-reminder-text> how does the planner work",
+        "<task-notification-id> how does the planner work",
+        "<command-name-x> how does the planner work",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(t.prompt_at(prompt, &format!("typed{n}"), 1_000_000).contains("/pstack:how"), "{prompt}");
     }
 }
 
