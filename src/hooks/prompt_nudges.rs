@@ -19,7 +19,7 @@ const KETCHUP_MIN_AGENT_WORK: f64 = 15.0 * 60.0;
 const REFLECT_PROMPTS: f64 = 40.0;
 const REFLECT_CORRECTIONS: f64 = 3.0;
 const LOCK_WAIT: Duration = Duration::from_secs(2);
-const COMMAND_LINES_KEPT: usize = 8;
+const COMMAND_LINES_KEPT: usize = 32;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Scope {
