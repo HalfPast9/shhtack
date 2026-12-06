@@ -147,17 +147,14 @@ fn an_event_a_guard_cannot_read_is_denied() {
     }
 }
 
-/// 26 variables, each `$((next))+$((next))`: read afresh in every nested `$((...))`, they took 2^26 steps.
-fn slow_arithmetic() -> String {
+fn exponential_arithmetic_chain() -> String {
     let chain: String = (0..26).map(|i| format!("a{i}='$((a{n}))+$((a{n}))'\n", n = i + 1)).collect();
     format!("{chain}a26=1\nfalse && echo $((a0))\n")
 }
 
 #[test]
 fn a_slow_walk_is_denied_not_read_as_main_did() {
-    // A walk still running at the reading's time limit was read the way main reads text, which misses
-    // all of these.
-    let slow = slow_arithmetic();
+    let slow = exponential_arithmetic_chain();
     assert_eq!(decision("heavy_commands", &format!("{slow}sudo cargo build")), "deny");
     assert_eq!(decision("heavy_commands", &format!("{slow}echo $(cargo build)")), "deny");
     assert_eq!(decision("no_merge", &format!("{slow}x=$(git push origin main)")), "deny");
@@ -170,15 +167,13 @@ fn a_slow_walk_is_denied_not_read_as_main_did() {
 #[test]
 fn arithmetic_reads_each_variable_once() {
     let start = std::time::Instant::now();
-    assert_eq!(decision("heavy_commands", &format!("{}echo ok", slow_arithmetic())), "allow");
+    assert_eq!(decision("heavy_commands", &format!("{}echo ok", exponential_arithmetic_chain())), "allow");
     assert!(start.elapsed() < std::time::Duration::from_secs(1), "took {:?}", start.elapsed());
-    // A variable whose arithmetic names itself recursed until the stack overflowed.
     assert_eq!(decision("heavy_commands", "x='a[$((x))]'; false && echo $((x)); echo ok"), "allow");
 }
 
 #[test]
 fn a_runner_chain_keeps_to_the_memory_budget() {
-    // Each xargs copied the rest of the chain: 10,000 of them took 1.8 GB.
     let (decision, reason) = reasoned("heavy_commands", &format!("{}ls", "xargs ".repeat(10_000)), Some(512 << 20));
     assert!(decision == "deny" && reason.contains("too large to check"), "{reason}");
 }
@@ -194,7 +189,6 @@ fn keys_typed_into_a_terminal_are_read_as_commands() {
 
 #[test]
 fn git_is_asked_once_per_directory_and_question() {
-    // 60 directories the shell may be in, and 200 runs of an alias git looks up in each: 22 s.
     let cds: String = (0..60).map(|i| format!(": || cd /d{i}; ")).collect();
     let start = std::time::Instant::now();
     decision("no_merge", &format!("{cds}\n{}", "git lg -1\n".repeat(200)));
@@ -203,7 +197,6 @@ fn git_is_asked_once_per_directory_and_question() {
 
 #[test]
 fn a_heredoc_ends_where_bash_ends_it_whatever_its_quotes() {
-    // brush-parser read `<<$'E'` as ending at `$E`, so the body ran on over the push bash runs.
     for open in ["<<$'E'", "<<$\"E\"", "<<a$'E'b", "<<-$'E'", "<<$'E\\x46'"] {
         let end = match open {
             "<<a$'E'b" => "aEb",
@@ -229,7 +222,6 @@ fn a_heredoc_in_a_substitution_cannot_hide_what_runs_after_it() {
 
 #[test]
 fn a_cd_follows_the_cdpath_the_hook_inherits() {
-    // bash takes CDPATH from its environment, which the hook shares with Claude Code's shell.
     let parent = std::env::temp_dir().join(format!("shhtack-cdpath-{}", std::process::id()));
     let repo = parent.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -275,8 +267,6 @@ fn a_variable_set_in_a_way_the_walk_cannot_follow_is_unknown() {
 
 #[test]
 fn a_git_that_does_not_answer_reads_as_on_main() {
-    // A push with no refspec goes where HEAD is. A git that couldn't start, or didn't answer within its
-    // 5 s, read as "not on main": the push went through.
     let dir = std::env::temp_dir().join(format!("shhtack-silent-git-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let git = dir.join("git");
@@ -291,7 +281,6 @@ fn a_git_that_does_not_answer_reads_as_on_main() {
     let silent = dir.to_str().unwrap();
     assert!(decide(silent, "/").contains("pushing to main"), "a git that times out");
     assert!(decide("/nonexistent", "/").contains("pushing to main"), "no git to start");
-    // git's own answer that this isn't a repository stays "not on main", as main reads it.
     assert_eq!(decide(&std::env::var("PATH").unwrap(), "/"), "");
     let _ = std::fs::remove_dir_all(&dir);
 }

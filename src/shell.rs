@@ -161,15 +161,14 @@ pub fn programs(script: &str, cwd: Option<String>) -> Result<Vec<Program>, Unrea
     thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
-            let mut walk = Walk { bytes_left: budget, deadline, parsing, ..Walk::default() };
+            let mut walk = Walk { bytes_left: budget, deadline, parsing_top_level: parsing, ..Walk::default() };
             let start = State { cwds: Arc::new(BTreeSet::from([cwd])), vars: Arc::default() };
             let read = walk.script(&script, start, true);
             let parser_failed = !walk.past_limit && !matches!(&read, Err(why) if why.contains(BRUSH_NESTING_LIMIT));
             let _ = send.send(read.map(|_| walk.out).map_err(|why| Unread { why, parser_failed }));
         })
         .map_err(|e| unread(&format!("it couldn't start reading it ({e})")))?;
-    // A walk past its deadline stops within its next step; brush-parser can't be stopped mid-parse. Only
-    // brush-parser still parsing the command itself means bash may read it after all.
+    // A walk past its deadline stops within its next step; brush-parser can't be stopped mid-parse.
     receive.recv_timeout(READ_TIME + PARSE_GRACE).unwrap_or_else(|_| {
         Err(Unread { why: "it took too long to read".into(), parser_failed: parsing_now.load(Ordering::SeqCst) })
     })
@@ -235,9 +234,7 @@ fn parse_piece(script: &str) -> Result<(ast::Program, usize), String> {
         size = size.saturating_mul(2);
     }
     let program = match brush_parser::Parser::new(script.as_bytes(), &options()).parse_program() {
-        // bash reads an unterminated heredoc to the end of the input (with a warning): end it there. The
-        // walk denies a heredoc whose delimiter brush-parser reads otherwise than bash (`<<$'E'`), so
-        // a body that ran on past bash's end isn't read as data.
+        // bash reads an unterminated heredoc to the end of the input (with a warning): end it there.
         Err(ParseError::Tokenizing { inner: TokenizerError::UnterminatedHereDocuments(tags, _), .. }) => {
             let ends: Vec<String> = tags.split(", ").map(|t| t.replace(['`', '\'', '"', '\\'], "")).collect();
             brush_parser::Parser::new(format!("{script}\n{}\n", ends.join("\n")).as_bytes(), &options()).parse_program()
@@ -268,16 +265,10 @@ struct Walk {
     command_env: Vec<(String, String)>,
     bytes_left: usize,
     deadline: Instant,
-    /// Set while brush-parser parses the command itself (not a script the command runs).
-    parsing: Arc<AtomicBool>,
-    /// The variables one arithmetic expansion has read so far, `$((...))` in their values included:
-    /// each is read once, so `a='$((b))+$((b))'` chains stay linear and `x='$((x))'` ends.
+    parsing_top_level: Arc<AtomicBool>,
     arithmetic_seen: Option<Vec<String>>,
-    /// Reading the commands of a `$(...)`, backquotes or `<(...)`.
     in_substitution: bool,
-    /// A nameref or a case attribute was declared: from here an assignment may set another variable, or
-    /// other text, so the walk knows none.
-    namerefs: bool,
+    vars_follow_attributes: bool,
 }
 
 impl Default for Walk {
@@ -296,10 +287,10 @@ impl Default for Walk {
             command_env: Vec::new(),
             bytes_left: usize::MAX,
             deadline: Instant::now() + READ_TIME,
-            parsing: Arc::default(),
+            parsing_top_level: Arc::default(),
             arithmetic_seen: None,
             in_substitution: false,
-            namerefs: false,
+            vars_follow_attributes: false,
         }
     }
 }
@@ -368,18 +359,16 @@ impl Walk {
         }
     }
 
-    /// Walk `script`: the command itself when `top`, else a script it runs.
     fn script(&mut self, script: &str, mut state: State, top: bool) -> Result<State, String> {
         if !top {
             self.charge(script.len())?;
         }
-        // A script read inside an arithmetic expansion starts its own.
         let arithmetic_seen = self.arithmetic_seen.take();
         let mut rest = script;
         loop {
-            self.parsing.store(top, Ordering::SeqCst);
+            self.parsing_top_level.store(top, Ordering::SeqCst);
             let parsed = parse_piece(rest);
-            self.parsing.store(false, Ordering::SeqCst);
+            self.parsing_top_level.store(false, Ordering::SeqCst);
             let (program, used) = parsed?;
             state = program.complete_commands.iter().try_fold(state, |state, list| self.list(list, state))?;
             rest = &rest[used..];
@@ -500,9 +489,6 @@ impl Walk {
                 self.list(&s.list, state.clone())?;
                 Ok(state)
             }
-            // Words bash takes as they're written (`for b in feat/x 'feat/y'`) are walked one at a time,
-            // the variable set to each; any other (an expansion, a glob, braces), or more than
-            // MAX_FOR_VALUES, leaves it unknown.
             C::ForClause(f) => {
                 let mut values = Some(Vec::new());
                 for w in f.values.iter().flatten() {
@@ -519,7 +505,6 @@ impl Walk {
                 }
                 match values.filter(|_| f.values.is_some()) {
                     None => self.repeat(&f.body.list, state),
-                    // Where an iteration may start or the loop may end.
                     Some(values) => values.into_iter().try_fold(state, |reached, value| {
                         self.charge(f.variable_name.len() + value.len())?;
                         let mut entered = reached.clone();
@@ -648,7 +633,7 @@ impl Walk {
     }
 
     fn simple(&mut self, s: &ast::SimpleCommand, mut state: State, piped: Option<String>) -> Result<State, String> {
-        if self.namerefs {
+        if self.vars_follow_attributes {
             state.vars = Arc::default();
         }
         let mut words = Vec::new();
@@ -706,7 +691,7 @@ impl Walk {
             }
             Unknowable::Names(_) => {}
             Unknowable::Any { nameref } => {
-                self.namerefs |= nameref;
+                self.vars_follow_attributes |= nameref;
                 after.vars = Arc::default();
             }
         }
@@ -718,7 +703,6 @@ impl Walk {
 
     fn run(&mut self, words: &[Word], state: &State, stdin: Option<&str>) -> Result<Option<State>, String> {
         self.on_time()?;
-        // `shopt -s lastpipe`, `bash -O lastpipe`, or an option the walk can't name (`shopt -s $o`).
         let sets_options = words.iter().any(|w| w.text == "shopt" || (w.text.starts_with(['-', '+']) && w.text.ends_with('O')));
         if words.iter().any(|w| w.text.contains("lastpipe") || (sets_options && runners::unresolved(&w.text))) {
             self.lastpipe = true;
@@ -1036,7 +1020,6 @@ impl Walk {
     }
 }
 
-/// What a word takes to keep.
 fn word_bytes(w: &Word) -> usize {
     std::mem::size_of::<Word>()
         + [&w.file_text, &w.substitution, &w.expanded].iter().map(|t| t.as_ref().map_or(0, String::len)).sum::<usize>()
@@ -1055,11 +1038,9 @@ fn echoed(words: &[Word]) -> Option<String> {
     (!runners::unresolved(&printed) && !printed.contains(SUBSTITUTION_OUTPUT)).then_some(printed)
 }
 
-/// The builtins whose `NAME=value` arguments set shell variables.
 const DECLARATIONS: [&str; 5] = ["export", "declare", "typeset", "local", "readonly"];
 
-/// What runs in this shell once `builtin` and `command` in front of it are peeled off: nothing for
-/// `command -v` and `-V`.
+/// `command -v` and `-V` only describe the command; they run nothing.
 fn builtin_words(words: &[Word]) -> &[Word] {
     let mut rest = words;
     while let Some(first) = rest.first().filter(|w| w.lone_var.is_none() && matches!(w.text.as_str(), "builtin" | "command")) {
@@ -1077,13 +1058,8 @@ fn builtin_words(words: &[Word]) -> &[Word] {
     rest
 }
 
-/// Variables a simple command sets to text the walk can't know.
 enum Unknowable<'a> {
-    /// These: `read x`, `printf -v x ...`, `unset x`.
     Names(Vec<&'a str>),
-    /// Any variable: one named through a variable (`printf -v "$n"`, `export "$n=x"`), or with `nameref`,
-    /// any assignment from now on: through a nameref (`declare -n r=x; r=y` sets x), or to a variable
-    /// whose case attribute changes the text (`declare -l c; c=CARGO` sets `cargo`).
     Any { nameref: bool },
 }
 
@@ -1322,7 +1298,6 @@ fn heredoc_operator(command: &str, start: usize) -> Option<(usize, String, bool)
         i += 1;
     }
     let word = i;
-    // The quote the word is in: `'`, `"`, or `$` for `$'...'`.
     let mut quote = None;
     while let Some(&c) = b.get(i) {
         match (quote, c) {
@@ -1412,7 +1387,6 @@ fn ansi_c(chars: &mut Peekable<Chars>, out: &mut Vec<Vec<u8>>) -> Option<()> {
     Some(())
 }
 
-/// Up to `most` digits in `radix` from `chars`, added to `value`, and how many there were.
 fn digits(chars: &mut Peekable<Chars>, radix: u32, most: usize, mut value: u32) -> (u32, usize) {
     for n in 0..most {
         let Some(d) = chars.peek().and_then(|c| c.to_digit(radix)) else { return (value, n) };
@@ -1571,7 +1545,6 @@ mod tests {
         assert_eq!(strip_heredocs("cat <<EOF\nEOFX\nEOF\nls"), "cat \nls");
     }
 
-    /// What bash 5.2 ends each heredoc at: `$'...'` decoded, `$"..."` read as `"..."`, `$` otherwise kept.
     const DELIMITERS: [(&str, &str); 10] = [
         ("$'E'", "E"),
         ("$\"E\"", "E"),
@@ -1596,8 +1569,6 @@ mod tests {
 
     #[test]
     fn the_delimiters_bash_ends_heredocs_at() {
-        // The table above, checked against bash itself: the line after the body runs only when the
-        // heredoc ends at the delimiter.
         for (raw, delimiter) in DELIMITERS {
             let script = format!("cat <<{raw}\nx\n{delimiter}\necho ended\n");
             let out = Command::new("bash").args(["--norc", "--noprofile", "-c", &script]).output().expect("bash");
@@ -1627,7 +1598,6 @@ mod tests {
             assert!(programs(script, None).is_err(), "{script:?}");
             assert!(strip_heredocs(script).contains("git push"), "{script:?}");
         }
-        // Outside one, only the line that is the delimiter ends it.
         let top = "cat <<EOF\nx\nEOF)\ngit push origin main\nEOF\nls";
         assert!(!runs(top, "git push origin main") && runs(top, "ls"));
         assert_eq!(strip_heredocs(top), "cat \nls");
@@ -1642,7 +1612,6 @@ mod tests {
 
     #[test]
     fn a_cd_to_the_directory_stack_goes_somewhere_unknown() {
-        // `~+` is $PWD, `~-` $OLDPWD and `~N`, `~+N`, `~-N` entries of the directory stack.
         for target in ["~-", "~+", "~1", "~+1", "~-2", "~-/x", "~+/x"] {
             for cd in ["cd", "pushd"] {
                 assert_eq!(cwds_of(&format!("{cd} {target}; git push"), "git push"), [Some(UNKNOWN_DIR.into())], "{cd} {target}");

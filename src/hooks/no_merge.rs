@@ -181,20 +181,16 @@ struct Repo {
 
 type GitQuestion = (Option<String>, Option<String>, Vec<String>);
 
-/// git's answer: what it printed, trimmed, when it exited 0, and `None` when it exited otherwise.
-/// `Err(Silent)` when it gave none: it couldn't start, or didn't exit within 5 s.
 type GitAnswer = Result<Option<String>, Silent>;
 
 #[derive(Clone, Copy, Debug)]
 struct Silent;
 
 thread_local! {
-    /// What git answered while deciding the current event.
     static ASKED: RefCell<HashMap<GitQuestion, GitAnswer>> = RefCell::default();
 }
 
-/// What `git args` answers in `repo`. Asked once per event, repository and question: a command that
-/// runs git in 60 directories 200 times took 22 s.
+/// What `git args` answers in `repo`. Asked once per event, repository and question.
 fn git_output(repo: &Repo, args: &[&str]) -> GitAnswer {
     let key = (repo.cwd.clone(), repo.git_dir.clone(), args.iter().map(|a| a.to_string()).collect());
     if let Some(answer) = ASKED.with_borrow(|asked| asked.get(&key).cloned()) {
@@ -247,9 +243,7 @@ impl Repo {
     }
 }
 
-/// Whether HEAD is main, or the walk can't tell which repository git would read, or git didn't answer.
-/// A detached HEAD or a directory that isn't a repository (git exits 128) is not main.
-fn on_protected_branch(repo: &Repo) -> bool {
+fn may_be_on_protected_branch(repo: &Repo) -> bool {
     !repo.known() || git_output(repo, &["symbolic-ref", "--short", "HEAD"]).map_or(true, |b| b.is_some_and(|b| PROTECTED.contains(&b.as_str())))
 }
 
@@ -262,16 +256,10 @@ const GIT_COMMANDS: &[&str] = &[
     "sparse-checkout", "stash", "status", "submodule", "switch", "symbolic-ref", "tag", "update-index", "var", "version", "worktree",
 ];
 
-/// What a command line changes that a push in it reads only when it runs. Each holds for every push
-/// in the command, wherever it sits: a loop, a function or a trap can run a push after the change.
 #[derive(Default)]
 struct Changes {
-    /// HEAD may name main, or a branch the walk can't know: `git checkout main`, `git switch -`.
     head: bool,
-    /// Config a push reads may be set: `push.default`, `remote.*.push`, `branch.*.merge`, an include, or
-    /// a config file or `GIT_CONFIG_*` setting from the environment.
     push_config: bool,
-    /// An alias may be defined, so any git command that isn't git's own may push.
     aliases: bool,
 }
 
@@ -282,9 +270,8 @@ fn config_env() -> &'static Regex {
     re(&R, || r"\bGIT_CONFIG(?:_COUNT|_PARAMETERS|_GLOBAL|_SYSTEM)?\b|\bXDG_CONFIG_HOME\b|\bHOME=".into())
 }
 
-/// Whether a push reads config `key`, set to `value` when known: where it pushes, and what it pushes with
-/// no refspec. `push.default` of current, simple or nothing pushes HEAD to its own name, which the
-/// on-main check reads.
+/// `push.default` current and simple push HEAD only to a branch of the same name, and nothing pushes
+/// nothing without a refspec, so the on-main check covers them.
 fn push_reads(key: &str, value: Option<&str>) -> bool {
     let key = key.to_ascii_lowercase();
     if key == "push.default" && value.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "current" | "simple" | "nothing")) {
@@ -306,7 +293,6 @@ fn defines_alias(key: &str, _: Option<&str>) -> bool {
     runners::unresolved(key) || key.to_ascii_lowercase().starts_with("alias.")
 }
 
-/// Whether `git config <args>` may set a key `wanted` picks, given the key and the word after it.
 fn config_sets(args: &[String], wanted: fn(&str, Option<&str>) -> bool) -> bool {
     const READS: &[&str] =
         &["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "-l", "--list", "--unset", "--unset-all", "get", "list", "unset"];
@@ -316,7 +302,6 @@ fn config_sets(args: &[String], wanted: fn(&str, Option<&str>) -> bool) -> bool 
     !args.iter().any(|a| READS.contains(&a.as_str())) && (0..args.len()).any(|i| wanted(&args[i], args.get(i + 1).map(String::as_str)))
 }
 
-/// Whether git subcommand `command` may leave HEAD on main or on a branch the walk can't know.
 fn moves_head(command: &[String]) -> bool {
     let unknown = |w: &str| runners::unresolved(w) || w == "-" || w.starts_with("@{") || PROTECTED.contains(&w.rsplit('/').next().unwrap_or(w));
     let args = &command[1..];
@@ -341,10 +326,8 @@ fn moves_head(command: &[String]) -> bool {
     }
 }
 
-/// A program as git reads it: its words, the directories it may run in, and `GIT_DIR`.
 type GitProgram = (Vec<String>, Arc<shell::Cwds>, Vec<(String, String)>);
 
-/// What `command`, whose programs are `programs`, changes for the pushes in it.
 fn changes(command: &str, programs: &[GitProgram]) -> Changes {
     let mut changes = Changes { push_config: config_env().is_match(command), ..Changes::default() };
     for (words, cwds, git_env) in programs {
@@ -375,11 +358,8 @@ fn pushes_to_protected(words: &[String], cwd: &Option<String>, git_env: &[(Strin
     git_run(words, cwd, git_env, changes, 0, &mut |repo, settings, command| command[0] == "push" && push_to_main(repo, settings, &command[1..], changes))
 }
 
-/// Called with a git subcommand's repository, its `-c` settings, and the subcommand with its arguments.
 type GitVisit<'a> = dyn FnMut(&Repo, &[String], &[String]) -> bool + 'a;
 
-/// Calls `visit` with each git subcommand `words` runs (aliases expanded), the repository it reads and
-/// the `-c` settings in front of it. True when `visit` is, or when the walk can't know the subcommand.
 /// A program named by an expansion the walk couldn't resolve may be git, or may run the git after it
 /// (`"$c" git push`, where `c=env`).
 fn git_run(
@@ -452,8 +432,6 @@ fn git_at(
     if depth > 8 {
         return false;
     }
-    // A subcommand or alias the walk can't read may push (`git $sub`; not `$editor $file`, which only may
-    // be git).
     if changes.aliases || !repo.known() || (words[git] == "git" && runners::unresolved(command)) {
         return true;
     }
@@ -462,7 +440,7 @@ fn git_at(
         Some(value) => Some(value),
         None => match git_output(&repo, &["config", "--get", &format!("alias.{command}")]) {
             Ok(value) => value,
-            Err(Silent) => return true, // an alias git didn't name may push
+            Err(Silent) => return true,
         },
     };
     match alias {
@@ -485,7 +463,6 @@ fn git_at(
     }
 }
 
-/// Whether `git push <args>`, run in `repo` with `-c` `settings`, may update main.
 fn push_to_main(repo: &Repo, settings: &[String], args: &[String], changes: &Changes) -> bool {
     if changes.push_config || settings.iter().any(|s| s.split_once('=').map_or(push_reads(s, None), |(k, v)| push_reads(k, Some(v)))) {
         return true;
@@ -508,7 +485,7 @@ fn push_to_main(repo: &Repo, settings: &[String], args: &[String], changes: &Cha
             }
         }
     }
-    let on_main = || changes.head || on_protected_branch(repo);
+    let on_main = || changes.head || may_be_on_protected_branch(repo);
     let refspecs = operands.get(1..).unwrap_or_default(); // operands[0] is the remote
     if refspecs.is_empty() {
         return on_main();
@@ -522,8 +499,6 @@ fn push_to_main(repo: &Repo, settings: &[String], args: &[String], changes: &Cha
     })
 }
 
-/// `word` as bash's brace expansion gives it: `ma{in,}` is `main` and `ma`. A sequence (`{a..c}`), or
-/// more than 64 words, reads as an expansion the walk couldn't resolve.
 fn braces(word: &str) -> Vec<String> {
     fn expand(word: &str, out: &mut Vec<String>) {
         let bytes = word.as_bytes();
@@ -649,8 +624,7 @@ fn merge_problem(args: &str, transcript_path: Option<&Value>) -> Option<String> 
     None
 }
 
-/// Case-insensitive: match against `fold`ed text. Each names a GitHub API call that merges, approves or
-/// updates main (sources in the test `denies_merging_approving_and_updating_main_through_any_api_client`).
+/// Each names a GitHub API call that merges, approves or updates main (sources in the test `denies_merging_approving_and_updating_main_through_any_api_client`).
 fn api_rules() -> &'static [(Regex, &'static str)] {
     static R: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     R.get_or_init(|| {
@@ -664,7 +638,7 @@ fn api_rules() -> &'static [(Regex, &'static str)] {
     })
 }
 
-/// A request that writes: a method other than GET, or a body (which makes `gh api` POST).
+/// `gh api` POSTs when given a field, `--input` or a body.
 fn api_write() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(&R, || {
@@ -672,7 +646,6 @@ fn api_write() -> &'static Regex {
     })
 }
 
-/// Why `text` (already `fold`ed) calls GitHub's API to merge, approve or update main, if it does.
 fn api_problem(text: &str) -> Option<&'static str> {
     static CLIENT: OnceLock<Regex> = OnceLock::new();
     static MAIN_REF: OnceLock<Regex> = OnceLock::new();
@@ -730,10 +703,6 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
     any_push(command, programs).then(|| "pushing to main".into())
 }
 
-/// Whether one of `programs` pushes to main, given what `command` changes for it. A program with a name
-/// the walk couldn't resolve (`$c 'git push origin main'`, where `c='bash -c'`) may be a shell, so its
-/// arguments that read as command lines count as scripts it runs. A program the walk can't read at all
-/// (`"${c[@]}"` after `read -a c`) is read the way main read the whole command.
 fn any_push(command: &str, programs: Vec<shell::Program>) -> bool {
     let unknown: Vec<Arc<shell::Cwds>> = programs.iter().filter(|program| runs_unknown(&program.words)).map(|program| program.cwds.clone()).collect();
     let programs: Vec<GitProgram> = programs
@@ -748,9 +717,6 @@ fn any_push(command: &str, programs: Vec<shell::Program>) -> bool {
     })
 }
 
-/// Whether `words` is one expansion that may split into a whole command the walk can't read:
-/// `"${c[@]}"`, or `$c` or `$(...)` unquoted. The positional parameters (`"$@"` in a helper) come from its callers'
-/// arguments, which the walk reads where they're written.
 fn runs_unknown(words: &[shell::Word]) -> bool {
     static POSITIONAL: OnceLock<Regex> = OnceLock::new();
     let [word] = words else { return false };
@@ -759,8 +725,6 @@ fn runs_unknown(words: &[shell::Word]) -> bool {
         && !re(&POSITIONAL, || r"\A\$\{?[@*0-9]".into()).is_match(&word.text)
 }
 
-/// Whether `script`, run as a command line from `cwd`, pushes to main. One the walk can't read (past
-/// its limits, or brush-parser can't but bash can) may push; one bash itself refuses runs nothing.
 fn script_pushes(script: &str, cwd: &Option<String>) -> bool {
     match shell::programs(script, cwd.clone()) {
         Ok(programs) => any_push(script, programs),
