@@ -14,7 +14,6 @@ use serde_json::Value;
 use crate::out;
 use crate::shell::{self, SimpleCommand, Word};
 
-/// Heavy work, matched against a simple command with its program's path cut to the file name.
 const HEAVY: &str = r"^(?x)(
     (npx\s+|pnpm\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
   | pnpm\s+(install|i|add|build|test|run|dlx|-r|--recursive|--filter)\b
@@ -22,20 +21,17 @@ const HEAVY: &str = r"^(?x)(
   | npm\s+(install|ci|i|run|test)\b
   | yarn(\s+(install|build|test))?\s*$
   | colcon\s+(build|test)\b
-  | west\s+(build|twister)\b | twister\b
-  | cmake\s+--build\b | make\b | ninja\b
+  | west\s+(build|twister)\b | twister(\s|$)
+  | cmake\s+--build\b | make(\s|$) | ninja(\s|$)
   | cargo\s+(build|test|run|bench|clippy)\b
   | go\s+(build|test)\b
-  | (python3?(\.\d+)?\s+-m\s+|uv\s+run\s+)?pytest\b
+  | (python3?(\.\d+)?\s+-m\s+|uv\s+run\s+)?pytest(\s|$)
   | uv\s+(sync|pip\s+install)\b | pip3?\s+install\b
   | docker(\s+compose|-compose)?\s+(build|run|create|up)\b | docker\s+buildx\s+build\b
   | podman\s+(build|run)\b
   | ros2\s+launch\b | gz\s+sim\b
-  | next\s+build\b | tsc\b | gradle\b | mvn\b
+  | next\s+build\b | tsc(\s|$) | gradle(\s|$) | mvn(\s|$)
 )";
-/// The programs HEAVY starts with: a helper merely named like one (`./scripts/make-release`) isn't heavy.
-const PROGRAMS: &str = r"^(npx|pnpm|nx|corepack|npm|yarn|colcon|west|twister|cmake|make|ninja|cargo|go|python3?(\.\d+)?|uv|pip3?|pytest|docker|docker-compose|podman|ros2|gz|next|tsc|gradle|mvn)$";
-/// Heavy work launched through another runner (uv run, poetry run), matched anywhere in the command.
 const ANYWHERE: &str = r"\bpython3?(\.\d+)?\s+-m\s+pytest\b|\b(uv|poetry|pdm|hatch)\s+run\b.*\bpytest\b";
 const LIGHT: &str = r"\s--(version|help)\b|\s-h\s*$";
 
@@ -43,33 +39,35 @@ fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("valid regex"))
 }
 
-/// A program that runs the command given after its options (`sudo -u bob make`), and the options that
-/// take a separate argument.
+/// A program that runs the command given after its options (`sudo -u bob make`).
 struct Runner {
     names: &'static [&'static str],
-    short_args: &'static str,
-    long_args: &'static [&'static str],
+    short_with_value: &'static str,
+    long_with_value: &'static [&'static str],
+    operands: usize,
 }
 
 const RUNNERS: &[Runner] = &[
-    Runner { names: &["nohup", "setsid", "exec", "builtin"], short_args: "a", long_args: &[] },
-    Runner { names: &["time"], short_args: "fo", long_args: &["format", "output"] },
+    Runner { names: &["nohup", "setsid", "exec", "builtin"], short_with_value: "a", long_with_value: &[], operands: 0 },
+    Runner { names: &["time"], short_with_value: "fo", long_with_value: &["format", "output"], operands: 0 },
     Runner {
         names: &["sudo", "doas"],
-        short_args: "ughpCDrtTUR",
-        long_args: &["user", "group", "host", "prompt", "close-from", "chdir", "role", "type", "command-timeout", "other-user", "chroot"],
+        short_with_value: "ughpCDrtTUR",
+        long_with_value: &["user", "group", "host", "prompt", "close-from", "chdir", "role", "type", "command-timeout", "other-user", "chroot"],
+        operands: 0,
     },
-    Runner { names: &["env"], short_args: "uCSP", long_args: &["unset", "chdir", "split-string"] },
-    Runner { names: &["stdbuf"], short_args: "ioe", long_args: &["input", "output", "error"] },
-    Runner { names: &["ionice"], short_args: "cnpPu", long_args: &["class", "classdata", "pid", "pgid", "uid"] },
-    Runner { names: &["nice"], short_args: "n", long_args: &["adjustment"] },
-    Runner { names: &["timeout"], short_args: "sk", long_args: &["signal", "kill-after"] },
+    Runner { names: &["env"], short_with_value: "uCSP", long_with_value: &["unset", "chdir", "split-string"], operands: 0 },
+    Runner { names: &["stdbuf"], short_with_value: "ioe", long_with_value: &["input", "output", "error"], operands: 0 },
+    Runner { names: &["ionice"], short_with_value: "cnpPu", long_with_value: &["class", "classdata", "pid", "pgid", "uid"], operands: 0 },
+    Runner { names: &["nice"], short_with_value: "n", long_with_value: &["adjustment"], operands: 0 },
+    Runner { names: &["timeout"], short_with_value: "sk", long_with_value: &["signal", "kill-after"], operands: 1 },
     Runner {
         names: &["xargs"],
-        short_args: "adEILnPs",
-        long_args: &["arg-file", "delimiter", "eof", "replace", "max-lines", "max-args", "max-procs", "max-chars"],
+        short_with_value: "adEILnPs",
+        long_with_value: &["arg-file", "delimiter", "eof", "replace", "max-lines", "max-args", "max-procs", "max-chars"],
+        operands: 0,
     },
-    Runner { names: &["command"], short_args: "", long_args: &[] },
+    Runner { names: &["command"], short_with_value: "", long_with_value: &[], operands: 0 },
 ];
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
 
@@ -77,41 +75,38 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Skip a runner's options: the words after them, and the option words.
-fn skip_options<'a>(words: &'a [Word], runner: &Runner) -> (&'a [Word], Vec<&'a str>) {
-    let mut options = Vec::new();
+/// The words after a runner's options and operands.
+fn after_options<'a>(words: &'a [Word], runner: &Runner) -> &'a [Word] {
     let mut i = 0;
     while let Some(word) = words.get(i) {
         let text = word.text.as_str();
-        if word.var.is_some() || !text.starts_with('-') || text == "-" {
+        if word.lone_var.is_some() || !text.starts_with('-') || text == "-" {
             break;
         }
         if text == "--" {
-            return (&words[i + 1..], options);
+            i += 1;
+            break;
         }
-        options.push(text);
-        i += match text.strip_prefix("--") {
-            Some(long) if !long.contains('=') && runner.long_args.contains(&long) => 2,
-            Some(_) => 1,
-            // `-u bob` takes the next word; `-ubob` holds its argument.
-            None => match text[1..].char_indices().find(|(_, c)| runner.short_args.contains(*c)) {
-                Some((at, c)) if 1 + at + c.len_utf8() == text.len() => 2,
-                _ => 1,
-            },
-        };
+        i += if takes_next_word(text, runner) { 2 } else { 1 };
     }
-    (&words[i.min(words.len())..], options)
+    words.get(i + runner.operands..).unwrap_or_default()
 }
 
-/// The first heavy command `script` runs outside the wrapper, or why it couldn't be read.
+/// `-u bob` and `--user bob`, not `-ubob` or `--user=bob`.
+fn takes_next_word(option: &str, runner: &Runner) -> bool {
+    match option.strip_prefix("--") {
+        Some(long) => runner.long_with_value.contains(&long),
+        None => option[1..].char_indices().find(|(_, c)| runner.short_with_value.contains(*c)).is_some_and(|(at, c)| 1 + at + c.len_utf8() == option.len()),
+    }
+}
+
 fn unwrapped_heavy(script: &str) -> Result<Option<String>, String> {
     check_script(script, &HashSet::new())
 }
 
-/// `wrappers` are the variables that hold the wrapper's path, from the scripts this one runs inside.
-fn check_script(script: &str, wrappers: &HashSet<String>) -> Result<Option<String>, String> {
+fn check_script(script: &str, wrapper_vars: &HashSet<String>) -> Result<Option<String>, String> {
     let commands = shell::commands(script)?;
-    let mut wrappers = wrappers.clone();
+    let mut wrappers = wrapper_vars.clone();
     for (name, value) in commands.iter().flat_map(|c| &c.assignments) {
         if file_name(&value.text) == "shhtack-run" {
             wrappers.insert(name.clone());
@@ -127,22 +122,19 @@ fn check_script(script: &str, wrappers: &HashSet<String>) -> Result<Option<Strin
 
 fn check_command(command: &SimpleCommand, wrappers: &HashSet<String>) -> Result<Option<String>, String> {
     static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
-    static PROGRAMS_RE: OnceLock<Regex> = OnceLock::new();
     static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
     static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
 
     let mut words: &[Word] = &command.words;
     loop {
         let Some(first) = words.first() else { return Ok(None) };
-        // `$W cargo test`: the wrapper when W holds its path; else the command is the next word, unless
-        // that's quoted (`$PROBE 'cargo test'` passes text to whatever PROBE is).
-        if let Some(var) = &first.var {
+        if let Some(var) = &first.lone_var {
             if wrappers.contains(var) {
                 return Ok(None);
             }
             words = &words[1..];
             match words.first() {
-                Some(next) if !next.quoted => continue,
+                Some(next) if !next.has_quotes => continue,
                 _ => return Ok(None),
             }
         }
@@ -151,17 +143,14 @@ fn check_command(command: &SimpleCommand, wrappers: &HashSet<String>) -> Result<
             return Ok(None);
         }
         if let Some(runner) = RUNNERS.iter().find(|r| r.names.contains(&name)) {
-            let (mut rest, options) = skip_options(&words[1..], runner);
-            if name == "command" && options.iter().any(|o| o.contains(['v', 'V'])) {
+            if name == "command" && words[1..].iter().take_while(|w| w.text.starts_with('-')).any(|w| w.text.contains(['v', 'V'])) {
                 return Ok(None);
             }
+            let mut rest = after_options(&words[1..], runner);
             if name == "env" {
-                while rest.first().is_some_and(|w| w.var.is_none() && is_assignment(&w.text)) {
+                while rest.first().is_some_and(|w| w.lone_var.is_none() && is_assignment(&w.text)) {
                     rest = &rest[1..];
                 }
-            }
-            if name == "timeout" && !rest.is_empty() {
-                rest = &rest[1..]; // the duration
             }
             words = rest;
             continue;
@@ -179,15 +168,13 @@ fn check_command(command: &SimpleCommand, wrappers: &HashSet<String>) -> Result<
     if regex(&LIGHT_RE, LIGHT).is_match(&line) {
         return Ok(None);
     }
-    let heavy = regex(&PROGRAMS_RE, PROGRAMS).is_match(file_name(&words[0].text)) && regex(&HEAVY_RE, HEAVY).is_match(&line);
-    Ok((heavy || regex(&ANYWHERE_RE, ANYWHERE).is_match(&line)).then_some(line))
+    Ok((regex(&HEAVY_RE, HEAVY).is_match(&line) || regex(&ANYWHERE_RE, ANYWHERE).is_match(&line)).then_some(line))
 }
 
 fn is_assignment(text: &str) -> bool {
     text.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
-/// The command string of `bash -c '...'`, given the words after the shell's name.
 fn shell_command_string(args: &[Word]) -> Option<&Word> {
     let mut has_c = false;
     let mut i = 0;
@@ -398,8 +385,6 @@ mod tests {
         assert_eq!(decision("W='/x/bin/shhtack-run'\n$W python3 -m pytest"), None);
     }
 
-    /// Every case in tests/cases/heavy_commands.jsonl: #12's and #15's tables, #15's probes, the
-    /// interrogate repros against #15, and cases for the parser.
     #[test]
     fn case_table() {
         let cases = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cases/heavy_commands.jsonl"));
@@ -421,7 +406,6 @@ mod tests {
         assert!(denied(&format!("x={}echo hi{}", "$(".repeat(2000), ")".repeat(2000))));
         assert!(denied(&format!("{}cargo test; {}", "if true; then ".repeat(3000), "fi; ".repeat(3000))));
         assert!(denied(&format!("{}cargo test; {}", "{ ".repeat(20_000), "}; ".repeat(20_000))));
-        // brush-parser backtracks exponentially on unclosed parentheses.
         assert!(denied(&"(".repeat(40)));
     }
 
