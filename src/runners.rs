@@ -79,6 +79,8 @@ const RUNNERS: &[Runner] = &[
     Runner { names: &["setsid"], short: "cfw", long: &["ctty", "fork", "wait"], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
     Runner { names: &["exec"], short: "a:cl", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
     Runner { names: &["builtin"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
+    // bash's `time -p -- cmd`: brush-parser reads `time -p` and leaves the `--` as the first word.
+    Runner { names: &["--"], short: "", long: &[], permute: false, operands: 0, script: &[], nothing: &[], then: Then::Command },
     Runner {
         names: &["time"],
         short: "f:o:apqvV",

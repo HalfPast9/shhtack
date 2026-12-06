@@ -410,6 +410,30 @@ mod tests {
     }
 
     #[test]
+    fn reads_runner_options_as_getopt_does() {
+        for command in [
+            "su -lc 'cargo build' root",
+            "script -qfc'cargo build' /dev/null",
+            "flock --wait 5 lock cargo build",
+            "timeout --kill-a 1 5 cargo build",
+            "env -a x cargo build",
+            "time -p -- cargo build",
+            "runuser -u bob -- cargo build",
+            "sudo FOO=1 cargo build",
+            "sudo --user=bob --pres make",
+            "parallel --joblog /tmp/l cargo test ::: a",
+            "parallel -j4 --tag make ::: a",
+            "nice --adj 5 make",
+            "stdbuf --out L make",
+            "xargs -n 1 -P4 cargo test <<< a",
+        ] {
+            assert!(denied(command), "{command}");
+        }
+        assert_eq!(decision("su -l bob"), None);
+        assert_eq!(decision("timeout --kill-a 1 5 ls"), None);
+    }
+
+    #[test]
     fn allows_a_wrapped_shell_command_string() {
         assert_eq!(decision("/x/bin/shhtack-run bash -c \"cargo test\""), None);
         assert_eq!(decision("W=/x/bin/shhtack-run; $W bash -c 'cargo test'"), None);
