@@ -82,6 +82,8 @@ bin/shhtack-run cargo test
 bin/shhtack-run claude plugin test .
 ```
 
+To prove a hook change on the real surface, agents use the project skill `.claude/skills/verify-shhtack`: it pipes the same events through a PR's launcher and the installed one, checks what bash itself does with a command using fake git, gh, sudo and ssh, and runs headless Claude Code with the PR's plugin. Its evidence stays in `~/.local/state/shhtack/verify/`.
+
 ## License
 
 MIT, see `LICENSE`.

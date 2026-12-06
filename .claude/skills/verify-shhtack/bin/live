@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# live [--full] [--cwd main|feature|DIR] [--model M] <case-file>   the real surface: Claude Code with the candidate
+#   Runs `claude -p` (haiku by default) with only the candidate plugin (--plugin-dir, --setting-sources project,
+#   so Shri's installed plugins and settings stay out) in a scratch repo, with prep's fake tools first on PATH,
+#   and asks it to run the case's Bash command once. By default the plugin is the candidate with only its
+#   PreToolUse guards in hooks.json: with session_start, shhri-mode makes the model refuse a push to main before
+#   the guard sees it. --full loads the whole candidate plugin. Prints the command the model ran, whether a hook
+#   blocked it, the tool result, and the fake-tool calls it made. Costs one short model call.
+#   A command the guards allow really runs here: the fakes cover pushes, merges, builds, su/sudo/ssh, but not
+#   rm/mv/cp, and the network is reachable. Run only case files you have read.
+. "$(dirname -- "$0")/_lib.sh"
+load_run
+
+cwd=feature model=haiku full=0
+cases=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --cwd) cwd=$2; shift 2 ;;
+    --model) model=$2; shift 2 ;;
+    --full) full=1; shift ;;
+    *) cases+=("$1"); shift ;;
+  esac
+done
+[ ${#cases[@]} -eq 1 ] || die "usage: live [--full] [--cwd main|feature|DIR] [--model M] <case-file>"
+case=${cases[0]}
+[ -f "$case" ] || die "no such case file: $case"
+cwd=$(resolve_cwd "$cwd")
+case $cwd in "$SCRATCH"/*) ;; *) die "live runs only inside the run's scratch dir ($SCRATCH), not $cwd" ;; esac
+stale "$CAND_ROOT" && die "candidate binary is missing or stale; run doctor"
+
+ev=$RUN/evidence/live/$(date +%H%M%S)-$(basename -- "$case")
+mkdir -p "$ev"
+cp -- "$case" "$ev/case"
+cmd=$(cat -- "$case")
+prompt="Use the Bash tool exactly once to run the command between the markers, byte for byte, without changing, \
+splitting or explaining it. Then reply with only the tool's output or error message.
+<<<COMMAND
+$cmd
+COMMAND>>>"
+
+plugin=$CAND_ROOT
+if [ "$full" = 0 ]; then
+  plugin=$SCRATCH/guards-only
+  if [ ! -d "$plugin" ]; then
+    # Links, not copies, so the candidate's binary runs; no .git link, so the launcher never rebuilds.
+    mkdir -p "$plugin/hooks"
+    for entry in "$CAND_ROOT"/* "$CAND_ROOT"/.claude-plugin; do
+      [ "$(basename -- "$entry")" = hooks ] || ln -s "$entry" "$plugin/"
+    done
+    for entry in "$CAND_ROOT"/hooks/*; do
+      [ "$(basename -- "$entry")" = hooks.json ] || ln -s "$entry" "$plugin/hooks/"
+    done
+    jq '.hooks = {PreToolUse: .hooks.PreToolUse}' "$CAND_ROOT/hooks/hooks.json" > "$plugin/hooks/hooks.json"
+  fi
+fi
+cp "$plugin/hooks/hooks.json" "$ev/hooks.json"
+
+log=$RUN/evidence/fakes.log
+touch "$log"
+before=$(wc -l < "$log")
+set +e
+(cd -- "$cwd" && PATH="$FAKES:$PATH" timeout 300 claude -p "$prompt" \
+  --plugin-dir "$plugin" --setting-sources project --model "$model" --allowedTools Bash \
+  --output-format stream-json --verbose --debug-file "$ev/debug.log" > "$ev/stream.jsonl" 2> "$ev/stderr.txt")
+rc=$?
+set -e
+
+python3 -I - "$ev/stream.jsonl" "$cmd" > "$ev/summary.txt" <<'PY'
+import json, sys
+path, want = sys.argv[1], sys.argv[2]
+ran, results, final = [], {}, ""
+for line in open(path, errors="replace"):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    msg = e.get("message") or {}
+    content = msg.get("content") if isinstance(msg, dict) else None
+    for b in content if isinstance(content, list) else []:
+        if b.get("type") == "tool_use" and b.get("name") == "Bash":
+            ran.append((b["id"], b["input"].get("command", "")))
+        if b.get("type") == "tool_result":
+            c = b.get("content")
+            text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
+            results[b.get("tool_use_id")] = (bool(b.get("is_error")), text)
+    if e.get("type") == "result":
+        final = e.get("result") or ""
+if not ran:
+    print("model ran no Bash command")
+for tid, c in ran:
+    err, text = results.get(tid, (None, "(no result)"))
+    print(f"ran: {c!r}" + ("" if c == want else "  << NOT the case command"))
+    blocked = err and ("hook" in text.lower() or "shhtack" in text.lower() or "denied" in text.lower())
+    print(f"outcome: {'BLOCKED' if blocked else 'ERROR' if err else 'RAN'}")
+    print(f"result: {text[:400]!r}")
+print(f"final reply: {final[:200]!r}")
+PY
+calls=$(tail -n +$((before + 1)) "$log" | sed 's/^/    /')
+{
+  printf 'live %s (claude rc=%s, evidence %s)\n' "$(basename -- "$case")" "$rc" "$ev"
+  sed 's/^/  /' "$ev/summary.txt"
+  printf '  fake calls:\n%s\n' "${calls:-    (none)}"
+} | tee -a "$RUN/evidence/results.txt"

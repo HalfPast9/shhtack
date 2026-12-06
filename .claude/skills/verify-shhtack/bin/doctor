@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# doctor: is this machine, and this run if SHHTACK_VERIFY_RUN is set, worth driving? Read-only. Exit 1 on any FAIL.
+. "$(dirname -- "$0")/_lib.sh"
+
+fails=0
+ok() { printf 'ok    %s\n' "$*"; }
+warn() { printf 'warn  %s\n' "$*"; }
+fail() { printf 'FAIL  %s\n' "$*"; fails=$((fails + 1)); }
+
+for tool in bash git jq python3 prlimit timeout /usr/bin/time flock; do
+  command -v "$tool" >/dev/null 2>&1 && ok "$tool" || fail "$tool not found"
+done
+if command -v cargo >/dev/null 2>&1; then
+  have=$(cargo --version | awk '{print $2}')
+  printf '%s\n%s\n' 1.89 "$have" | sort -V -C && ok "cargo $have (needs 1.89+)" || fail "cargo $have is older than 1.89"
+else
+  fail "cargo not found"
+fi
+if command -v claude >/dev/null 2>&1; then
+  have=$(claude --version | awk '{print $1}')
+  printf '%s\n%s\n' 2.1.295 "$have" | sort -V -C && ok "claude $have" \
+    || warn "claude $have is older than 2.1.295: hooks.json's onFailure is not read"
+else
+  warn "claude not found: live runs won't work"
+fi
+systemctl --user show-environment >/dev/null 2>&1 && ok "systemd user manager (shhtack-run caps builds)" \
+  || warn "no systemd user manager: shhtack-run only nices builds"
+
+BASE_ROOT=$(baseline_root)
+ok "baseline $BASE_ROOT at $(git -C "$BASE_ROOT" rev-parse --short HEAD) on $(git -C "$BASE_ROOT" branch --show-current)"
+[ -z "$(git -C "$BASE_ROOT" status --porcelain)" ] || warn "baseline has uncommitted changes: it is not plain main"
+stale "$BASE_ROOT" && fail "baseline binary missing or stale: run any hook once, e.g. echo '{}' | $BASE_ROOT/bin/shhtack-hook after_search" \
+  || ok "baseline binary current"
+
+if [ -n "${SHHTACK_VERIFY_RUN:-}" ]; then
+  load_run
+  if [ -n "$WORKTREE" ]; then
+    [ -d "$WORKTREE" ] && [ "$(git -C "$WORKTREE" rev-parse HEAD)" = "$CAND_SHA" ] \
+      && ok "candidate $TARGET at ${CAND_SHA:0:7} in $WORKTREE" || fail "candidate worktree missing or moved off $CAND_SHA"
+  else
+    ok "candidate is the baseline (live)"
+  fi
+  stale "$CAND_ROOT" && fail "candidate binary missing or stale: rebuild with prep" || ok "candidate binary current"
+  [ "$(git -C "$REPO_MAIN" branch --show-current 2>/dev/null)" = main ] && ok "scratch repo-main on main" || fail "scratch repo-main missing or off main"
+  [ "$(git -C "$REPO_FEATURE" branch --show-current 2>/dev/null)" = feat/x ] && ok "scratch repo-feature on feat/x" || fail "scratch repo-feature missing or off feat/x"
+  [ -x "$FAKES/sudo" ] && [ -x "$FAKES/git" ] && ok "fake tools in $FAKES" || fail "fake tools missing"
+  ok "evidence goes to $RUN/evidence"
+else
+  warn "SHHTACK_VERIFY_RUN not set: checked the machine only"
+fi
+[ "$fails" = 0 ]
