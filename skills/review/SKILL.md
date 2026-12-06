@@ -53,6 +53,7 @@ Shri decided this on 2026-12-06 ([1](https://github.com/HalfPast9/shhtack/pull/3
 - `bin/shhtack-hook` and `bin/shhtack-run`;
 - the critical-block path in `src/hooks/session_start.rs` and its preview test;
 - the never-merge pin test in `tests/context.rs`;
+- `prompt_nudges`' shared injected list (`INJECTED_TAGS`, `INJECTED_TEXTS` and `injected` in `src/hooks/prompt_nudges.rs`), which `no_merge` reads after #38;
 - the tests of all of the above.
 
 **What blocks the merge:**
