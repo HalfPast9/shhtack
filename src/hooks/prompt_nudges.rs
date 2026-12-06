@@ -1120,17 +1120,25 @@ mod tests {
     #[test]
     fn every_listed_tag_and_text_is_injected() {
         let swap = |text: &str| text.chars().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect::<String>();
-        let openers = INJECTED_TAGS.iter().map(|tag| format!("<{tag}>")).chain(INJECTED_TEXTS.iter().map(|text| text.to_string()));
-        for opener in openers {
-            let mut chars = opener.chars();
-            let first = chars.next().unwrap();
-            let rest: String = chars.collect();
-            let variants = case_variants(first).chars().map(|v| format!("{v}{rest}")).collect::<Vec<_>>();
-            for prompt in [opener.clone(), swap(&opener), format!(" \n\x1c{opener} and more")].into_iter().chain(variants) {
+        let tags = INJECTED_TAGS.iter().flat_map(|tag| ["<{tag}>", "<{tag} x=\"1\">", "<{tag}/>", "<{tag}\n"].map(|f| f.replace("{tag}", tag)));
+        for opener in tags.chain(INJECTED_TEXTS.iter().map(|text| text.to_string())) {
+            let chars: Vec<char> = opener.chars().collect();
+            // each character swapped for each of its case variants, one position at a time
+            let variants = (0..chars.len()).flat_map(|i| {
+                let chars = chars.clone();
+                case_variants(chars[i]).chars().map(move |v| chars.iter().enumerate().map(|(j, &c)| if i == j { v } else { c }).collect::<String>()).collect::<Vec<_>>()
+            });
+            for prompt in [opener.clone(), opener.to_uppercase(), swap(&opener), format!(" \n\x1c{opener} and more")].into_iter().chain(variants) {
                 assert!(injected(&prompt), "{prompt:?}");
             }
         }
-        assert!(!injected("look at the planner"));
+    }
+
+    #[test]
+    fn a_typed_prompt_that_starts_with_a_bracket_is_not_injected() {
+        for prompt in ["look at the planner", "<tick-tock> is the test name", "<ticker> broke", "< tick> spacing", "<b>bold</b> is fine", "<", "<channel-id>"] {
+            assert!(!injected(prompt), "{prompt:?}");
+        }
     }
 
     #[test]
