@@ -50,11 +50,19 @@ failed() {
   [ "$bin" -ef "$bin.failed" ] && [ ! "$bin" -nt "$bin.failed-mtime" ] && [ ! "$bin" -ot "$bin.failed-mtime" ]
 }
 
+# A build that failed runs again only once the binary or a source is newer than it.
+retry() {
+  [ ! -e "$bin.build-failed" ] || [ "$bin" -nt "$bin.build-failed" ] || { [ -e "$root/.git" ] \
+    && [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -type f -newer "$bin.build-failed" 2>/dev/null | head -1)" ]; }
+}
+
 refresh() {
   failed && built && return 1
   check && { built && return 0; stale_but_answers=1; }
-  touch "$bin.started"
-  build build || return 1
+  retry || return 1
+  : > "$root/build.log"
+  mkdir -p "${bin%/*}" && touch "$bin.started"
+  build build || { command -v cargo > /dev/null && mv -f "$bin.started" "$bin.build-failed"; return 1; }
   stale_but_answers=
   # Date the binary when its build started. cargo leaves it alone when no real input changed (an editor's
   # swap file, a touched Cargo.toml), and a source saved during the build stays newer, so it's built next.
@@ -79,7 +87,7 @@ unbuilt() {
 locked() {
   flock 9
   checked && built && return 0
-  { command exec 8> "$root/build.log"; } 2> /dev/null || { unbuilt; return; }
+  { command exec 8>> "$root/build.log"; } 2> /dev/null || { unbuilt; return; }
   refresh >&8 2>&1
 }
 
