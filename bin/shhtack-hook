@@ -68,17 +68,21 @@ refresh() {
   return 1
 }
 
+# A plugin root the launcher can't write can't build, so only a binary that answers and is current runs.
+unbuilt() {
+  check 2> /dev/null && built
+}
+
 locked() {
   flock 9
   checked && built && return 0
-  # A read-only plugin root can't build, so a binary that answers runs, as when there's no lock.
-  { command exec 8> "$root/build.log"; } 2> /dev/null || { check 2> /dev/null; return; }
+  { command exec 8> "$root/build.log"; } 2> /dev/null || { unbuilt; return; }
   refresh >&8 2>&1
 }
 
 if { command exec 9>> "$root/.build.lock"; } 2> /dev/null; then
   locked && exec "$bin" "$name" 8>&- 9>&-
-elif check 2> /dev/null; then
+elif unbuilt; then
   exec "$bin" "$name"
 fi
 
