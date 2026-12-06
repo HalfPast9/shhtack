@@ -36,7 +36,7 @@ done
 cwd=$(resolve_cwd "$cwd")
 
 for root in "$CAND_ROOT" "$BASE_ROOT"; do
-  stale "$root" && die "$root/target/release/shhtack-hooks is missing or older than its sources; run doctor"
+  launcher_stale "$root" && die "$root/bin/shhtack-hook would build its binary before running the hook; run doctor"
 done
 
 ev=$RUN/evidence/hook

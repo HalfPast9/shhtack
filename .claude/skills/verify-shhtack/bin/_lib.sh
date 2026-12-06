@@ -20,11 +20,10 @@ baseline_root() {
   dirname "$common"
 }
 
-# bin/shhtack-hook's staleness test, except a zero-byte binary counts as missing (the launcher runs it).
-stale() {
-  bin=$1/target/release/shhtack-hooks
-  [ ! -s "$bin" ] && return 0
-  [ -n "$(find "$1/src" "$1/Cargo.toml" "$1/Cargo.lock" -newer "$bin" 2>/dev/null | head -1)" ]
+launcher_stale() {
+  fn=$(sed -n '/^stale() {$/,/^}$/p' "$1/bin/shhtack-hook")
+  [ -n "$fn" ] || die "$1/bin/shhtack-hook has no stale() to ask"
+  (root=$1 bin=${CARGO_TARGET_DIR:-$1/target}/release/shhtack-hooks; eval "$fn"; stale)
 }
 
 load_run() {

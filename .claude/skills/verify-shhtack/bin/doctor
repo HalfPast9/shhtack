@@ -29,7 +29,7 @@ systemctl --user show-environment >/dev/null 2>&1 && ok "systemd user manager (s
 BASE_ROOT=$(baseline_root)
 ok "baseline $BASE_ROOT at $(git -C "$BASE_ROOT" rev-parse --short HEAD) on $(git -C "$BASE_ROOT" branch --show-current)"
 [ -z "$(git -C "$BASE_ROOT" status --porcelain)" ] || warn "baseline has uncommitted changes: it is not plain main"
-stale "$BASE_ROOT" && fail "baseline binary missing or stale: run any hook once, e.g. echo '{}' | $BASE_ROOT/bin/shhtack-hook after_search" \
+launcher_stale "$BASE_ROOT" && fail "baseline binary missing or stale: run any hook once, e.g. echo '{}' | $BASE_ROOT/bin/shhtack-hook after_search" \
   || ok "baseline binary current"
 
 if [ -n "${SHHTACK_VERIFY_RUN:-}" ]; then
@@ -40,7 +40,7 @@ if [ -n "${SHHTACK_VERIFY_RUN:-}" ]; then
   else
     ok "candidate is the baseline (live)"
   fi
-  stale "$CAND_ROOT" && fail "candidate binary missing or stale: rebuild with prep" || ok "candidate binary current"
+  launcher_stale "$CAND_ROOT" && fail "candidate binary missing or stale: rebuild with prep" || ok "candidate binary current"
   [ "$(git -C "$REPO_MAIN" branch --show-current 2>/dev/null)" = main ] && ok "scratch repo-main on main" || fail "scratch repo-main missing or off main"
   [ "$(git -C "$REPO_FEATURE" branch --show-current 2>/dev/null)" = feat/x ] && ok "scratch repo-feature on feat/x" || fail "scratch repo-feature missing or off feat/x"
   [ -x "$FAKES/sudo" ] && [ -x "$FAKES/git" ] && ok "fake tools in $FAKES" || fail "fake tools missing"

@@ -26,7 +26,7 @@ case=${cases[0]}
 [ -f "$case" ] || die "no such case file: $case"
 cwd=$(resolve_cwd "$cwd")
 case $cwd in "$SCRATCH"/*) ;; *) die "live runs only inside the run's scratch dir ($SCRATCH), not $cwd" ;; esac
-stale "$CAND_ROOT" && die "candidate binary is missing or stale; run doctor"
+launcher_stale "$CAND_ROOT" && die "candidate binary is missing or stale; run doctor"
 
 ev=$RUN/evidence/live/$(date +%H%M%S)-$(basename -- "$case")
 mkdir -p "$ev"
