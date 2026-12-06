@@ -8,4 +8,6 @@ Non-blocking findings that were not fixed in their PR (`shhtack:review`'s Finish
 - Compaction is tested only at the hook level, with `source: compact`. (#33)
 - An unreadable `skills/shhri-mode/SKILL.md` gives no hook output at all. (#33, pre-existing)
 - `skills/shhri-mode/agent-rules.md`'s stop-list and never-merge lines aren't pinned by a test; the critical block and `agents/shhri-agent.md` are. (#33)
+- A paragraph in shhri-mode's `SKILL.md` outside the critical markers that contradicts the block passes the tests. (#33)
+- `agents/shhri-agent.md`'s frontmatter description isn't pinned; its body is. (#33)
 - The `no_merge` guard can't tell a merge request relayed in a brief from Shri's own message. The merge rule's text is the guard. (#33, pre-existing)
