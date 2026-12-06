@@ -39,13 +39,8 @@ seen=$(wc -l < "$CLAUDE_PLUGIN_DATA/events.jsonl")
 field() { printf '%s' "$event" | jq -r "$1"; }
 said=-
 [ "$(field .transcript_path)" = /dev/null ] || said=$(jq -r .message.content "$(field .transcript_path)")
-under=- p=$PPID
-for _ in 1 2 3; do
-  [ "$(ps -o comm= -p "$p")" = timeout ] && { under=$(ps -o args= -p "$p" | cut -d' ' -f1,2 | tr ' ' _); break; }
-  p=$(ps -o ppid= -p "$p" | tr -d ' ')
-done
-printf 'cwd=%s evcwd=%s said=%s as=%s under=%s\n' "$(pwd -P)" "$(field .cwd)" "$said" "$(ulimit -v)" "$under" \
-  >> "$CLAUDE_PLUGIN_DATA/env.log"
+printf 'cwd=%s evcwd=%s said=%s as=%s under=%s\n' "$(pwd -P)" "$(field .cwd)" "$said" "$(ulimit -v)" \
+  "$(ps -o args= -p "$PPID" | cut -d' ' -f1,2 | tr ' ' _)" >> "$CLAUDE_PLUGIN_DATA/env.log"
 case $(field '.tool_input.command // ""') in
   *quiet*) exit 0 ;;
   *denycrash*) echo '{"hookSpecificOutput":{"permissionDecision":"deny"}}'; exit 3 ;;
@@ -55,6 +50,8 @@ case $(field '.tool_input.command // ""') in
   *jsonarray*) echo '[1]'; exit 0 ;;
   *hsostring*) echo '{"hookSpecificOutput":"deny"}'; exit 0 ;;
   *pdnumber*) echo '{"hookSpecificOutput":{"permissionDecision":1}}'; exit 0 ;;
+  *ctxnumber*) echo '{"hookSpecificOutput":{"additionalContext":1}}'; exit 0 ;;
+  *reasonnumber*) echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":1}}'; exit 0 ;;
 esac
 printf '%s' "$event" | jq -c --arg side "$(cat "$root/side")" --argjson seen "$seen" '
   "\($side) chat=\(.session_id) seen=\($seen) now=\(.now // "-")" as $r
@@ -285,6 +282,8 @@ corpus_lines_are_checked() {
     printf "${bad#*|}\n" > "$tmp/bad.jsonl"
     helper_refuses "line ${bad%%|*}" hook heavy_commands --corpus "$tmp/bad.jsonl" || return 1
   done
+  printf '{"want":"allow",\r"cmd":"a"}\r\n{"want":"allow","cmd":"b"}\r\n' > "$tmp/cr-whitespace.jsonl"
+  shook heavy_commands --corpus "$tmp/cr-whitespace.jsonl" | grep -q ': 2/2 as wanted' || { echo "  a raw CR read as a line break"; return 1; }
   printf '{"want":"allow","cmd":"two lines\\n"}\n' > "$tmp/newline.jsonl"
   got=$(shook heavy_commands --corpus "$tmp/newline.jsonl" | sed -n 's/.*(evidence: \(.*\))$/\1/p')
   [ "$(jq -c .tool_input.command "$got/cand/events.jsonl")" = '"two lines\n"' ] || { echo "  cmd not sent exactly"; return 1; }
@@ -442,6 +441,9 @@ each_option_once() {
     && helper_refuses "--fresh is given twice" hook prompt_nudges --fresh --fresh "$cases/hello" \
     && helper_refuses "--side is given twice" hook prompt_nudges --side cand --side base "$cases/hello"
 }
+an_unknown_option_is_refused() {
+  helper_refuses "unknown option --sied" hook prompt_nudges --sied cand "$cases/hello"
+}
 the_hook_name_is_always_checked() {
   helper_refuses "no hook named heavy_comands" hook heavy_comands --event "$cases/at-1000.json" \
     && helper_refuses "no hook named heavy_comands" hook heavy_comands "$cases/hello"
@@ -496,9 +498,9 @@ a_timeout_says_so() {
 }
 odd_json_reads_as_json() {
   local c
-  for c in jsonarray hsostring pdnumber; do printf '%s\n' "$c" > "$cases/$c"; done
-  [ "$(shook no_merge --side cand "$cases/jsonarray" "$cases/hsostring" "$cases/pdnumber" | cut -d' ' -f3 | paste -sd' ')" \
-    = "JSON JSON JSON" ]
+  for c in jsonarray hsostring pdnumber ctxnumber reasonnumber; do printf '%s\n' "$c" > "$cases/$c"; done
+  [ "$(shook no_merge --side cand "$cases/jsonarray" "$cases/hsostring" "$cases/pdnumber" "$cases/ctxnumber" \
+      "$cases/reasonnumber" | cut -d' ' -f3 | paste -sd' ')" = "JSON JSON JSON JSON DENY" ]
 }
 corpus_counts_a_deny_that_crashed_as_a_crash() {
   printf '%s\n' '{"want":"deny","cmd":"denycrash"}' > "$tmp/denycrash.jsonl"
@@ -605,12 +607,13 @@ check "live refuses a cwd outside the scratch dir" live_runs_only_in_scratch
 check "oracle --run and live refuse a link in the scratch dir that leads out of it" a_link_out_of_scratch_is_refused
 check "every option is refused when given twice" each_option_once
 check "the hook name is checked, with --event too" the_hook_name_is_always_checked
+check "an unknown option is refused by name" an_unknown_option_is_refused
 check "--said reaches no_merge too" said_reaches_no_merge
 check "a call that can't read a case, event or corpus refuses before it claims a call dir or fixes a session's side" a_bad_first_call_commits_nothing
 check "two first calls of a session at once: one runs and fixes the side, the other is refused" first_calls_of_a_session_agree_on_its_side
 check "a CR in a case file or a --corpus cmd reaches the event exactly" a_cr_reaches_the_event_exactly
 check "a hook that times out reads TIMEOUT, and the call goes on" a_timeout_says_so
-check "JSON of another shape reads as JSON" odd_json_reads_as_json
+check "JSON of another shape reads as JSON, and a deny with an odd reason as DENY" odd_json_reads_as_json
 check "--corpus counts a deny with a non-zero exit as a crash" corpus_counts_a_deny_that_crashed_as_a_crash
 check "no_attribution reads no output as ALLOW" no_attribution_reads_quiet_as_allow
 check "oracle --run and live refuse a dir whose name only starts with the scratch dir's" a_dir_named_like_scratch_is_outside_it
