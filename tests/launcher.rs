@@ -361,6 +361,19 @@ fn a_root_that_cant_be_written_denies_a_binary_older_than_a_source() {
 }
 
 #[test]
+fn a_root_that_cant_be_written_says_so() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for how in UNWRITABLE {
+        let plugin = Plugin::cached(how);
+        unwritable(&plugin, how);
+        let reason = denial(how, &plugin.run("no_merge", "ls"));
+        let root = plugin.root.display();
+        assert!(reason.contains(&format!("the launcher can't write {root}/.build.lock or {root}/build.log")), "{how}: {reason}");
+        assert!(!reason.contains("(log:"), "{how}: {reason}");
+    }
+}
+
+#[test]
 fn the_repair_command_runs_from_a_path_with_spaces() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::cached("my plugin");
