@@ -11,18 +11,18 @@ Reviewers try to break a change. A finding survives only when a run proves it. T
 
 ## Frame
 
-- **Scope**: what Shri names, else the PR's diff from its merge base with the base branch.
+- **Scope**: what Shri names, else the PR's diff from its merge base with the base branch. For uncommitted work, copy the working tree into the review's own clone (Build once), never into a shared build.
 - **Intent**: restate it from Shri's message, the commits and the PR description (pstack's `in-your-own-words`). Ask Shri when it's unclear.
 - **Rules that must keep holding**: from the PR's Owner notes, when it has them.
 - **Corpus**: `/var/tmp/review/<repo>-<pr>/`. `cases/round-<n>/` holds every earlier round's repro scripts. Each takes the build's path as its first argument and exits non-zero while its finding reproduces. Cases are permanent: every later round reruns them all. Make the folder in round 1.
 
 ## Build once
 
-Make one clone at the PR head and one release build through `shhtack-run`, under the corpus folder, and give reviewers its path to use read-only. Reviewers don't clone or build. Each keeps its own scratch repos, data and fake tools under `/var/tmp/review/<repo>-<pr>/scratch/<round>-<seat>/`.
+Make one clone at the PR head (with the uncommitted work copied in, when the scope has any) and one release build through `shhtack-run`, under the corpus folder, and give reviewers its path to use read-only. Reviewers don't clone or build. Each keeps its own scratch repos, data and fake tools under `/var/tmp/review/<repo>-<pr>/scratch/<round>-<seat>/`.
 
 ## Fan out
 
-Every round spawns three new `shhtack:shhri-agent` reviewers in one message, with model and effort per seat from the `interrogate reviewers` line (shhri-mode, Agents). A reviewer is never the fix owner or an earlier round's reviewer. Give each the scope, the intent, the rules, the build path, the corpus path, its scratch path and this brief:
+Every round spawns three new `shhtack:shhri-agent` reviewers in one message, with model and effort per seat from the `interrogate reviewers` line (shhri-mode, Agents). A reviewer is never the fix owner or an earlier round's reviewer. Give each the scope, the intent, the rules, the fix-round commits from the Owner notes (for the fix-induced tag), the build path, the corpus path, its scratch path and this brief:
 
 > First run every case in the corpus against the build. Each one that exits non-zero is a regression: report it first. Then break this change. Prove each finding with a run against the real code: a failing test, a repro script, or command output that shows the wrong behavior. For a design, prototype it or probe the current tree. Save each repro as a script in your scratch folder that takes the build path as its first argument and exits non-zero while the finding reproduces. Report each finding with a title, the exact command, the output it printed, the output the intent requires, and these tags:
 >
@@ -36,15 +36,15 @@ Every round spawns three new `shhtack:shhri-agent` reviewers in one message, wit
 
 ## Verify
 
-Rerun each finding's command yourself. Keep it when the output shows the failure and the failure breaks the intent. Drop the rest, and say why. Merge findings that share a root cause. Copy each kept repro into `cases/round-<n>/`.
+Rerun each finding's command yourself. Keep it when the output shows the failure and the failure breaks the intent. Drop the rest, and say why. Merge findings that share a root cause.
 
 ## Hand off
 
-The moment verification ends, run shhri-mode's merit check on each kept finding, then send the findings to the PR's fix owner with SendMessage, or to a new owner when the PR has none. Log the round (shhri-mode, Leading fix rounds).
+The moment verification ends, run shhri-mode's merit check on each kept finding. Copy the repro of each finding that passes into `cases/round-<n>/`; a finding that fails it goes to Shri and stays out of the corpus. Send the passing findings to the PR's fix owner with SendMessage, or to a new owner when the PR has none. Log the round (shhri-mode, Leading fix rounds).
 
 ## Finish line
 
-Rounds repeat until one ends with no verified findings. Every verified finding is fixed in the PR, pre-existing and low ones included: no severity floor and no round cap. Shri deferred anything more on 2026-12-06. A finish line goes in this section and nowhere else.
+Rounds repeat until one ends with no verified findings. Every finding that passes the merit check is fixed in the PR, pre-existing and low ones included: no severity floor and no round cap. Shri deferred anything more on 2026-12-06. A finish line goes in this section and nowhere else.
 
 ## Output
 

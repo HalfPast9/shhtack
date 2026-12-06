@@ -16,40 +16,43 @@ pub fn run(event: &Value) -> Option<Value> {
         Value::Object(map) => map.get("source").map_or_else(|| "startup".to_string(), py::str),
         _ => return None,
     };
-    mode_context("SessionStart", &format!(
-        "shhri-mode is loaded (shhtack SessionStart hook, source: {source}). Follow it for this whole session.\n"
+    mode_context("SessionStart", |mode, rules| format!(
+        "shhri-mode is loaded (shhtack SessionStart hook, source: {source}). Claude Code shows only the first \
+         2,000 characters of this. Before your first reply or tool call, Read {} in full and follow it for this \
+         whole session. A teammate also reads shhtack's agent rules, {}.\n",
+        mode.display(), rules.display()
     ))
 }
 
 pub fn run_subagent(event: &Value) -> Option<Value> {
     let agent = event.get("agent_type").and_then(Value::as_str).unwrap_or("unknown");
-    mode_context("SubagentStart", &format!(
-        "shhri-mode is loaded (shhtack SubagentStart hook, agent type: {agent}). You are a subagent in Shri's \
-         session, and shhri-mode below binds you too. Before any work, read shhtack's agent rules (the path \
-         below). With shhri-mode they replace pstack's poteto-mode and worker.md, which you don't read. Where \
-         they conflict, shhri-mode wins, then your brief, then the agent rules. Your brief is the go for its \
-         task only. Anything outside it is Talk. \
-         When you reach a stop-list item, don't do it: put it in your report as an open item for the agent \
-         that started you. Your report goes to that agent, not to Shri.\n"
+    mode_context("SubagentStart", |mode, rules| format!(
+        "shhri-mode is loaded (shhtack SubagentStart hook, agent type: {agent}). Claude Code shows only \
+         the first 2,000 characters of this. Before any work, Read in full {} and then shhtack's agent rules, \
+         {}. They replace pstack's poteto-mode and worker.md, which you \
+         don't read. Where they conflict, shhri-mode wins, then your brief, then the agent rules. Your brief is \
+         the go for its task only. A stop-list item goes in your report, as an open item for the agent that \
+         started you.\n",
+        mode.display(), rules.display()
     ))
 }
 
 /// The hook output for `event_name`: `first_line`, the paths shhri-mode refers to, then shhri-mode.
-fn mode_context(event_name: &str, first_line: &str) -> Option<Value> {
+fn mode_context(event_name: &str, first_line: impl Fn(&Path, &Path) -> String) -> Option<Value> {
     let root = plugin_root()?;
     let mode = root.join("skills").join("shhri-mode").join("SKILL.md");
+    let rules = mode.with_file_name("agent-rules.md");
     let pstack = pstack_skills_with_playbooks();
     let shown = |p: Option<PathBuf>| p.map_or_else(|| "not installed".to_string(), |p| p.display().to_string());
     let header = format!(
-        "{first_line}\
+        "{}\
          pstack skills: {}\n\
          pstack playbooks: {}\n\
-         shhtack agent rules: {}\n\
          shhtack-run (capped wrapper for heavy commands): {}\n\
          shhtack playbooks: {}\n",
+        first_line(&mode, &rules),
         shown(pstack.clone()),
         shown(pstack.map(|s| s.join("poteto-mode").join("playbooks"))),
-        mode.with_file_name("agent-rules.md").display(),
         root.join("bin").join("shhtack-run").display(),
         mode.parent().expect("SKILL.md has a parent").join("playbooks").display(),
     );

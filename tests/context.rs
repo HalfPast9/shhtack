@@ -645,7 +645,7 @@ fn subagent_start_gives_subagents_the_mode() {
     assert!(text.contains("shhri-mode wins"), "{text}");
     assert!(text.contains("which you don't read"), "{text}");
     let rules = format!("{ROOT}/skills/shhri-mode/agent-rules.md");
-    assert!(text.contains(&format!("shhtack agent rules: {rules}\n")), "{text}");
+    assert!(text.contains(&format!("Read in full {ROOT}/skills/shhri-mode/SKILL.md and then shhtack's agent rules, {rules}.")), "{text}");
     assert!(Path::new(&rules).is_file());
     assert!(text.contains("**Stop list.**"), "{text}");
     assert!(text.contains("Agents never merge on their own"), "{text}");
@@ -657,5 +657,30 @@ fn subagent_start_gives_subagents_the_mode() {
 fn the_delegate_definition_names_the_hooks_agent_rules() {
     let agent = fs::read_to_string(Path::new(ROOT).join("agents/shhri-agent.md")).unwrap();
     assert!(agent.contains("skills/shhri-mode/agent-rules.md"), "{agent}");
-    assert!(agent.contains("shhtack agent rules:"), "{agent}");
+    assert!(agent.contains("the first line of the shhri-mode header"), "{agent}");
+}
+
+/// Claude Code shows a long hook context only as a 2,000-character preview, so the read-first line, the
+/// stop list and the merge rule must fit in it, even with pstack and shhtack installed at long paths.
+#[test]
+fn the_stop_list_and_merge_rule_fit_the_preview() {
+    const PREVIEW: usize = 2000;
+    const INSTALL_PATH: usize = 60;
+    let home = TempDir::new();
+    let install = home.0.join("p".repeat(INSTALL_PATH.saturating_sub(home.0.as_os_str().len())));
+    fs::create_dir_all(install.join("skills/poteto-mode/playbooks")).unwrap();
+    fs::create_dir_all(home.0.join(".claude/plugins")).unwrap();
+    let installed = json!({"plugins": {"pstack@cursor-plugins": [{"installPath": install.display().to_string()}]}});
+    fs::write(home.0.join(".claude/plugins/installed_plugins.json"), installed.to_string()).unwrap();
+    for (hook, event) in [("session_start", json!({"source": "startup"})), ("subagent_start", json!({"agent_type": "shhtack:shhri-agent"}))] {
+        let out = run_hook(hook, &event, &[("HOME", &home.0)]).unwrap();
+        let text = context(&out);
+        let first = text.lines().next().unwrap();
+        assert!(first.contains("in full") && first.contains(&format!("{ROOT}/skills/shhri-mode/SKILL.md")), "{hook}: {first}");
+        let end = text.find("A hook enforces this.").expect("merge rule") + "A hook enforces this.".len();
+        let shown = &text[..end];
+        let longer_root = shown.matches(ROOT).count() * INSTALL_PATH.saturating_sub(ROOT.len());
+        assert!(shown.contains("**Stop list.**"), "{hook}");
+        assert!(shown.chars().count() + longer_root <= PREVIEW, "{hook}: merge rule ends at {} (+{longer_root})", shown.chars().count());
+    }
 }
