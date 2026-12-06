@@ -230,3 +230,34 @@ fn a_cd_follows_the_cdpath_the_hook_inherits() {
     let _ = std::fs::remove_dir_all(&parent);
     assert!(String::from_utf8_lossy(&out.stdout).contains("\"deny\""), "{}", String::from_utf8_lossy(&out.stdout));
 }
+
+#[test]
+fn a_variable_set_in_a_way_the_walk_cannot_follow_is_unknown() {
+    // Each sets W to `env` in bash (bash 5.2), so cargo runs without the wrapper.
+    let w = "W=/x/bin/shhtack-run; ";
+    for set in [
+        "builtin printf -v W env",
+        "command printf -v W env",
+        "builtin declare W=env",
+        "command export W=env",
+        "builtin read W <<< env",
+        "e=env; builtin declare -n W=e",
+        "declare -n R=W; R=env",
+        "declare -n R=W; read R <<< env",
+        "declare -n R=W; W=/y/bin/shhtack-run; R=env",
+        "n=W; printf -v \"$n\" env",
+        "n=W; declare \"$n=env\"",
+        "n=W; export \"$n\"=env",
+        "f() { local -n r=W; r=env; }; f",
+        "declare -l W; W=ENV",
+    ] {
+        assert_eq!(decision("heavy_commands", &format!("{w}{set}; $W cargo build")), "deny", "{set}");
+    }
+    for lastpipe in ["bash -O lastpipe -c '{}'", "bash -eO lastpipe -c '{}'", "o=lastpipe; shopt -s $o; {}"] {
+        let command = lastpipe.replace("{}", "W=/x/bin/shhtack-run; true | W=env; $W cargo build");
+        assert_eq!(decision("heavy_commands", &command), "deny", "{command}");
+    }
+    for set in ["declare X=1", "export W", "local x", "read -r line <<< x", "printf -v x %s y", "shopt -s extglob; true | W=env"] {
+        assert_eq!(decision("heavy_commands", &format!("{w}{set}; $W cargo build")), "allow", "{set}");
+    }
+}
