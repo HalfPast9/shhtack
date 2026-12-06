@@ -10,8 +10,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::out;
 use crate::shell::{self, SimpleCommand, State, Word};
+use crate::{out, text_reading};
 
 const HEAVY: &str = r"^(?x)(
     (npx\s+|pnpm\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
@@ -205,8 +205,10 @@ fn wrapper_path() -> String {
 
 pub fn run(event: &Value) -> Option<Value> {
     let run = wrapper_path();
-    let found = match unwrapped_heavy(out::bash_command(event)) {
+    let command = out::bash_command(event);
+    let found = match unwrapped_heavy(command) {
         Ok(found) => found?,
+        Err(_) if shell::bash_accepts(command) => text_reading::unwrapped_heavy(command)?,
         Err(why) => {
             return Some(out::deny(&format!(
                 "shhtack: heavy_commands couldn't read this command as bash ({why}), and guards fail closed. \
@@ -340,6 +342,29 @@ mod tests {
         assert_eq!(decision("W=$HOME/s/bin/shhtack-run; $W cargo test"), None);
         assert_eq!(decision("R=/x/bin/shhtack-run; for t in a b; do $R cargo test $t; done"), None);
         assert_eq!(decision("W=/x/bin/shhtack-run; time $W cargo test"), None);
+    }
+
+    #[test]
+    fn reads_what_brush_parser_cannot_the_way_main_did() {
+        // bash -n accepts each of these; brush-parser 0.5 rejects them or takes past the time limit.
+        let deep = format!("{}echo hi; {}", "( ".repeat(28), "); ".repeat(28));
+        for command in [
+            "v=$(case $1 in a) echo 1;; *) echo 2;; esac)",
+            "( case x in x) echo y;; esac )",
+            "echo \"$(case x in x) echo y;; esac)\"",
+            "[[ $line =~ ^(#|$) ]] && echo skip",
+            "git commit -F - <<EOF\nfix: handle `foo\nEOF",
+            "git commit -F - <<EOF\nfix: handle $(foo\nEOF",
+            "git commit -F - <<EOF\nfix: handle $((1+\nEOF",
+            "for f in *.txt; { echo $f; }",
+            "select x in a b; do echo $x; done",
+            &deep,
+        ] {
+            assert_eq!(decision(command), None, "{command}");
+        }
+        assert!(denied("[[ $line =~ ^(#|$) ]] && make"));
+        assert!(denied("select x in a b; do cargo test; done"));
+        assert!(denied("echo \"open && make"));
     }
 
     #[test]

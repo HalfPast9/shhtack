@@ -3,9 +3,11 @@
 //! dropped from the text, and Python's shlex.split.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brush_parser::ast;
 use brush_parser::word::{Parameter, ParameterExpr, WordPiece, WordPieceWithSource};
@@ -94,6 +96,40 @@ pub fn commands(script: &str, start: State) -> Result<Vec<SimpleCommand>, String
         })
         .map_err(|e| format!("it couldn't start reading it ({e})"))?;
     receive.recv_timeout(READ_TIME).unwrap_or_else(|_| Err("it took too long to read".into()))
+}
+
+/// Whether bash itself reads `script` as commands: `bash -n` parses it without running anything.
+pub fn bash_accepts(script: &str) -> bool {
+    if script.contains('\0') {
+        return false;
+    }
+    let bash = Command::new("bash")
+        .args(["--norc", "--noprofile", "-O", "extglob", "-n"])
+        .env_remove("BASH_ENV")
+        .env_remove("ENV")
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut bash) = bash else {
+        return false;
+    };
+    let mut stdin = bash.stdin.take().expect("piped stdin");
+    let script = script.as_bytes().to_vec();
+    thread::spawn(move || stdin.write_all(&script));
+    let deadline = Instant::now() + READ_TIME;
+    loop {
+        match bash.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(1)),
+            _ => {
+                let _ = bash.kill();
+                let _ = bash.wait();
+                return false;
+            }
+        }
+    }
 }
 
 fn options() -> ParserOptions {
