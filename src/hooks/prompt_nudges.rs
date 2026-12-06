@@ -148,6 +148,8 @@ const INJECTED_TEXTS: [&str; 7] = [
     "# /loop tick \u{2014}",
     "[SCHEDULED TASK - AUTOMATED FIRING OF A CONFIGURED PROMPT]",
 ];
+/// Python's `\s` (str.isspace): Unicode White_Space plus the \x1c-\x1f separators.
+const PY_SPACE: &str = r"[\s\x1c-\x1f]";
 
 /// A literal matched the way Python's re.IGNORECASE matches it: each ASCII letter also matches its
 /// other case and the non-ASCII letters that lowercase (or case-fold) to it.
@@ -254,7 +256,7 @@ pub fn run(event: &Value) -> Option<Value> {
     let injected = INJECTED_RE.get_or_init(|| {
         let tags: Vec<String> = INJECTED_TAGS.iter().map(|t| ignore_case(t)).collect();
         let texts: Vec<String> = INJECTED_TEXTS.iter().map(|t| ignore_case(t)).collect();
-        let pattern = format!(r"\A[\s\x1c-\x1f]*(<({})[\s/>]|{})", tags.join("|"), texts.join("|"));
+        let pattern = format!(r"\A{PY_SPACE}*(<({})[\s/>]|{})", tags.join("|"), texts.join("|"));
         Regex::new(&pattern).expect("valid regex")
     });
     if injected.is_match(prompt) {
