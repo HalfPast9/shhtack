@@ -198,7 +198,8 @@ pub fn run(event: &Value) -> Option<Value> {
     };
     let now_f = py::num(&now);
     let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
-    let text = normalize(prompt);
+    // A slash command's arguments go to the command, so no trigger reads them.
+    let typed = (!prompt.trim_start_matches(py::is_space).starts_with('/')).then(|| normalize(prompt));
     let cwd = match str_field(event, "cwd") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir().expect("cwd"),
@@ -226,7 +227,7 @@ pub fn run(event: &Value) -> Option<Value> {
     let first_prompt = existing.is_none();
 
     let mut by_priority: Vec<Nudge> = Vec::new();
-    if let Some(p) = phrase(&text, first_prompt) {
+    if let Some(p) = typed.as_deref().and_then(|text| phrase(text, first_prompt)) {
         by_priority.push(Nudge { skill: p.skill, context: format!("Shri's prompt fits /pstack:{}.", p.skill), why: p.why.into() });
     }
     let last = session.key("last").num();
@@ -239,7 +240,7 @@ pub fn run(event: &Value) -> Option<Value> {
     }
 
     // A correction corrects something done earlier in this chat, so a chat's first prompt never counts.
-    let cls = if session.key("prompts").num() > 0.0 { classify(&text) } else { None };
+    let cls = typed.as_deref().filter(|_| session.key("prompts").num() > 0.0).and_then(classify);
     let short: String = prompt.chars().take(200).collect();
     if let Some(cls) = cls {
         let corrections = py::add_one(session.get("corrections").unwrap_or(&Json::Leaf(0.into())));
@@ -268,7 +269,7 @@ pub fn run(event: &Value) -> Option<Value> {
 
     let Some(Json::Arr(nudged)) = session.get_mut("nudged") else { panic!("session has no nudged list") };
     let suggested = |skill: &str| nudged.iter().any(|n| matches!(n, Json::Leaf(Value::String(s)) if s == skill));
-    let nudge = by_priority.into_iter().find(|n| !suggested(n.skill));
+    let nudge = by_priority.into_iter().find(|n| !suggested(n.skill)).filter(|_| typed.is_some());
     if let Some(n) = &nudge {
         nudged.push(Json::Leaf(Value::String(n.skill.into())));
     }

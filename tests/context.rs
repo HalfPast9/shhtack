@@ -213,6 +213,22 @@ fn recall_on_pickup_in_new_chat() {
 }
 
 #[test]
+fn a_slash_command_is_not_nudged() {
+    let t = Nudges::new();
+    assert_eq!(t.prompt_at("  /pstack:recall where were we", "a", 1_000_000), "");
+    for cmd in [
+        "/pstack:ketchup catch me up",
+        "/pstack:teach walk me through the watchdog",
+        "/pstack:how how does the planner work",
+        "/pstack:interrogate tear this apart",
+        "/pstack:reframe new project: ground station",
+    ] {
+        assert_eq!(t.prompt_at(cmd, "a", 1_000_010), "", "{cmd}");
+    }
+    assert!(t.prompt_at("how does the planner work", "a", 1_000_020).contains("/pstack:how"));
+}
+
+#[test]
 fn plain_first_prompt_has_no_nudge() {
     let t = Nudges::new();
     assert_eq!(t.prompt("add a watchdog test"), "");
