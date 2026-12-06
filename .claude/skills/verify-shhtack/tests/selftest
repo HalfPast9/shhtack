@@ -29,17 +29,28 @@ mkdir -p "$stub/bin"
 cat > "$stub/bin/shhtack-hook" <<'EOF'
 #!/bin/sh
 stale() {
-  return 1
+  [ -e "$root/STALE" ]
 }
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 event=$(cat)
 printf '%s\n' "$event" >> "$CLAUDE_PLUGIN_DATA/events.jsonl"
 seen=$(wc -l < "$CLAUDE_PLUGIN_DATA/events.jsonl")
+field() { printf '%s' "$event" | jq -r "$1"; }
+said=-
+[ "$(field .transcript_path)" = /dev/null ] || said=$(jq -r .message.content "$(field .transcript_path)")
+printf 'cwd=%s evcwd=%s said=%s as=%s under=%s\n' "$(pwd -P)" "$(field .cwd)" "$said" "$(ulimit -v)" \
+  "$(ps -o comm= -p "$(ps -o ppid= -p "$PPID" | tr -d ' ')")" >> "$CLAUDE_PLUGIN_DATA/env.log"
+case $(field '.tool_input.command // ""') in
+  *quiet*) exit 0 ;;
+  *crash*) exit 3 ;;
+  *garbage*) echo garbage; exit 0 ;;
+esac
 printf '%s' "$event" | jq -c --arg side "$(cat "$root/side")" --argjson seen "$seen" '
   "\($side) chat=\(.session_id) seen=\($seen) now=\(.now // "-")" as $r
-  | if .tool_input then {hookSpecificOutput: {permissionDecisionReason: $r,
-      permissionDecision: (if (.tool_input.command | test("deny")) then "deny" else "allow" end)}}
+  | if .tool_input then .tool_input.command as $c | {hookSpecificOutput: {permissionDecisionReason: $r,
+      permissionDecision: (if ($c | test("deny")) or (($c | test("differs")) and $side == "cand") then "deny"
+        elif ($c | test("ask")) then "ask" else "allow" end)}}
     else {hookSpecificOutput: {additionalContext: $r}} end'
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$stub/bin/shhtack-run"
@@ -59,6 +70,12 @@ unset SHHTACK_VERIFY_BASELINE
 ln -s "$stub" "$tmp/stub-link"
 other=$tmp/other
 git init -q "$other"
+mkdir -p "$tmp/outside" "$tmp/fake-claude"
+cat > "$tmp/fake-claude/claude" <<EOF
+#!/bin/sh
+{ pwd -P; printf '%s\n' "\${PATH%%:*}" "\$@"; } > "$tmp/claude.log"
+EOF
+chmod +x "$tmp/fake-claude/claude"
 
 cases=$tmp/cases
 mkdir -p "$cases"
@@ -271,6 +288,121 @@ every_helper_refuses_another_baseline() {
   done
   [ -d "$scratch" ]
 }
+said_reaches_the_hook() {
+  local out d
+  out=$(shook prompt_nudges --said said-marker "$cases/hello")
+  d=$(call_dir "$out")
+  [ "$(cut -d' ' -f3 "$d/cand/env.log" "$d/base/env.log" | sort -u)" = said=said-marker ] \
+    && grep -q said-marker "$d/transcript.jsonl" \
+    && [ "$(cut -d' ' -f3 "$(call_dir "$(shook prompt_nudges --side cand "$cases/hello")")/cand/env.log")" = said=- ]
+}
+differs_marks_a_changed_decision() {
+  printf 'differs\n' > "$cases/differs"
+  local out
+  out=$(shook no_merge "$cases/differs" "$cases/hello")
+  [ "$(grep -c '<< differs$' <<< "$out")" = 1 ] && grep -q '^differs cand DENY .*<< differs$' <<< "$out"
+}
+hook_runs_in_the_cwd_given() {
+  local main feature d
+  main=$(. "$srun/run.env" && cd -- "$REPO_MAIN" && pwd -P)
+  feature=$(. "$srun/run.env" && cd -- "$REPO_FEATURE" && pwd -P)
+  d=$(call_dir "$(shook no_merge --cwd main "$cases/hello")")
+  [ "$(cut -d' ' -f1,2 "$d/cand/env.log" "$d/base/env.log" | sort -u)" = "cwd=$main evcwd=$main" ] || return 1
+  d=$(call_dir "$(shook no_merge --cwd "$main/." "$cases/hello")")
+  [ "$(cut -d' ' -f1,2 "$d/cand/env.log" | sort -u)" = "cwd=$main evcwd=$main" ] || return 1
+  d=$(call_dir "$(shook no_merge "$cases/hello")")
+  [ "$(cut -d' ' -f1,2 "$d/cand/env.log" | sort -u)" = "cwd=$feature evcwd=$feature" ]
+}
+each_side_runs_capped() {
+  local d
+  d=$(call_dir "$(shook no_merge "$cases/hello")")
+  [ "$(cut -d' ' -f4,5 "$d/cand/env.log" "$d/base/env.log" | sort -u)" = "as=2097152 under=timeout" ]
+}
+decisions_read_as_themselves() {
+  local c
+  for c in deny ask quiet garbage crash; do printf '%s\n' "$c" > "$cases/$c"; done
+  [ "$(shook no_merge --side cand "$cases/deny" "$cases/ask" "$cases/quiet" "$cases/garbage" "$cases/crash" "$cases/hello" \
+      | cut -d' ' -f3,6 | paste -sd' ')" = "DENY rc=0 ASK rc=0 ALLOW rc=0 NONJSON rc=0 ALLOW rc=3 ALLOW rc=0" ] \
+    && [ "$(shook prompt_nudges --side cand "$cases/hello" | cut -d' ' -f3)" = CONTEXT ]
+}
+doctor_run() {
+  local rc=0
+  "$@" > "$tmp/doctor.out" 2>&1 || rc=$?
+  if grep -q '^FAIL' "$tmp/doctor.out"; then [ "$rc" != 0 ]; else [ "$rc" = 0 ]; fi \
+    || { echo "  doctor exited $rc, which disagrees with its FAIL lines"; return 1; }
+}
+a_stale_launcher_stops_hook_and_fails_doctor() {
+  local wt rc=0
+  wt=$(. "$srun/run.env" && printf '%s' "$WORKTREE")
+  doctor_run s "$bin/doctor" || return 1
+  ! grep -q '^FAIL  candidate binary' "$tmp/doctor.out" || { echo "  doctor fails a current candidate"; return 1; }
+  touch "$wt/STALE"
+  helper_refuses "run doctor" hook prompt_nudges "$cases/hello" || rc=1
+  doctor_run s "$bin/doctor" && grep -q '^FAIL  candidate binary missing or stale' "$tmp/doctor.out" || rc=1
+  rm -f -- "$wt/STALE"
+  return $rc
+}
+results_keep_every_line() {
+  local out
+  out=$(shook no_merge "$cases/hello")
+  [ "$(tail -n 2 "$sev/results.txt")" = "$out" ]
+}
+oracle_reports_what_bash_parses() {
+  printf 'if then\n' > "$cases/bad-syntax"
+  [ "$(s "$bin/oracle" "$cases/bad-syntax" "$cases/hello" | cut -d' ' -f1-4 | paste -sd' ')" \
+    = "bad-syntax bash -n rejected: hello bash -n ok" ]
+}
+oracle_runs_bash_with_the_fakes() {
+  local out
+  printf 'git push --dry-run origin HEAD:main\nmake --version > /dev/null\nprintf "%%s\\n" "$HOME"\n' > "$cases/push"
+  out=$(s "$bin/oracle" --run --cwd main "$cases/push")
+  grep -q '^    FAKE git cwd=.* branch=main push --dry-run origin HEAD:main$' <<< "$out" \
+    && grep -q '^    FAKE make cwd=' <<< "$out" && [ "$(tail -1 "$sev/oracle-push.out")" = "$scratch/home" ]
+}
+oracle_runs_only_in_scratch() {
+  printf 'touch ran-here\n' > "$cases/touch"
+  helper_refuses "--run only inside the run's scratch dir" oracle --run --cwd "$tmp/outside" "$cases/touch" \
+    && [ ! -e "$tmp/outside/ran-here" ]
+}
+live() { PATH=$tmp/fake-claude:$PATH "$bin/live" "$@"; }
+live_drives_claude_in_the_scratch_repo() {
+  local want plugin
+  rm -f -- "$tmp/claude.log"
+  live "$cases/hello" > /dev/null || return 1
+  want=$(. "$run/run.env" && cd -- "$REPO_FEATURE" && pwd -P && printf '%s\n' "$FAKES")
+  plugin=$(. "$run/run.env" && printf '%s' "$SCRATCH/guards-only")
+  [ "$(head -2 "$tmp/claude.log")" = "$want" ] \
+    && [ "$(grep -A1 -x -- --plugin-dir "$tmp/claude.log" | tail -1)" = "$plugin" ] \
+    && [ "$(grep -A1 -x -- --setting-sources "$tmp/claude.log" | tail -1)" = project ] \
+    && [ "$(jq -c '.hooks | keys' "$plugin/hooks/hooks.json")" = '["PreToolUse"]' ]
+}
+live_runs_only_in_scratch() {
+  local err
+  rm -f -- "$tmp/claude.log"
+  if err=$(live --cwd "$tmp/outside" "$cases/hello" 2>&1 > /dev/null); then return 1; fi
+  case $err in *"live runs only inside the run's scratch dir"*) ;; *) return 1 ;; esac
+  [ ! -e "$tmp/claude.log" ]
+}
+fake_run() {
+  local d=$tmp/fake-run-$1 kv
+  shift
+  mkdir -p "$d"
+  cp "$srun/run.env" "$d/run.env"
+  for kv in "$@"; do sed -i "s|^${kv%%=*}=.*|$kv|" "$d/run.env"; done
+  printf '%s' "$d"
+}
+doctor_checks_the_candidate_commit() {
+  local d
+  d=$(fake_run moved CAND_SHA=0000000000000000000000000000000000000000)
+  doctor_run env SHHTACK_VERIFY_RUN="$d" "$bin/doctor" && grep -q '^FAIL  candidate worktree missing or moved' "$tmp/doctor.out"
+}
+cleanup_removes_only_the_runs_scratch() {
+  local d
+  mkdir -p "$tmp/not-scratch"
+  touch "$tmp/not-scratch/keep"
+  d=$(fake_run guarded "SCRATCH=$tmp/not-scratch" WORKTREE=)
+  ! SHHTACK_VERIFY_RUN=$d "$bin/cleanup" > /dev/null 2>&1 && [ -e "$tmp/not-scratch/keep" ]
+}
 cleanup_keeps_the_evidence() {
   shook prompt_nudges --session keep --side cand "$cases/hello" > /dev/null
   local chat
@@ -312,5 +444,19 @@ check "each case keeps its event, outputs, stderr and time in its call's dir" ho
 check "a hook call never reuses a call dir that is already taken" a_call_skips_a_taken_call_dir
 check "prep stores the baseline as a physical path" baseline_stored_physical
 check "every helper refuses a baseline other than the run's" every_helper_refuses_another_baseline
+check "--said reaches the hook as the transcript's last user message" said_reaches_the_hook
+check "<< differs marks a candidate whose decision differs from the baseline's" differs_marks_a_changed_decision
+check "--cwd sets the event's cwd and where the hook runs" hook_runs_in_the_cwd_given
+check "each side runs under prlimit --as=2G and timeout" each_side_runs_capped
+check "each decision reads as itself, and a crash keeps its exit code" decisions_read_as_themselves
+check "a stale launcher stops hook, and doctor exits non-zero exactly when it prints a FAIL" a_stale_launcher_stops_hook_and_fails_doctor
+check "results.txt gets every result line" results_keep_every_line
+check "oracle reports what bash -n makes of each case" oracle_reports_what_bash_parses
+check "oracle --run runs bash with the fakes first on PATH and a scratch HOME" oracle_runs_bash_with_the_fakes
+check "oracle --run refuses a cwd outside the scratch dir" oracle_runs_only_in_scratch
+check "live runs claude in the scratch repo with the fakes and the guards-only plugin" live_drives_claude_in_the_scratch_repo
+check "live refuses a cwd outside the scratch dir" live_runs_only_in_scratch
+check "doctor fails a candidate worktree off the prepped commit" doctor_checks_the_candidate_commit
+check "cleanup removes only the run's own scratch dir" cleanup_removes_only_the_runs_scratch
 check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
 [ "$fails" = 0 ]
