@@ -267,6 +267,17 @@ fn a_hanging_binary_is_denied_and_frees_the_lock() {
 }
 
 #[test]
+fn a_read_only_plugin_runs_a_binary_that_answers() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::new("read-only");
+    plugin.install_hooks();
+    for dir in [&plugin.root, &plugin.root.join("target"), &plugin.root.join("target/release")] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    assert_guard_runs("read-only", &plugin);
+}
+
+#[test]
 fn a_broken_binary_is_rebuilt() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let cached_target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("launcher-built");
