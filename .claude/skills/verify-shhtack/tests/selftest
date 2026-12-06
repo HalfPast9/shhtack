@@ -21,9 +21,6 @@ run=${runs[0]}
 export SHHTACK_VERIFY_RUN=$run
 base_root=$(. "$run/run.env" && printf '%s' "$BASE_ROOT")
 
-# A stub plugin whose two sides differ: its hook logs each event to its data dir and prints its side
-# (from the file `side`), the event's session_id, how many events its data dir has seen and the
-# event's clock. A guard case denies when the command says "deny". The candidate is a local commit.
 stub=$tmp/stub
 g() { git -c user.name=selftest -c user.email=selftest@example.invalid -c init.defaultBranch=main "$@"; }
 g init -q --bare "$stub.git"
