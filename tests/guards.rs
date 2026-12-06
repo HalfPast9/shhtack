@@ -215,3 +215,18 @@ fn a_heredoc_in_a_substitution_cannot_hide_what_runs_after_it() {
     assert_eq!(decision("no_merge", "git commit -m \"$(cat <<'EOF'\nfix: x\nEOF)\"\ngit push origin main\nEOF\n)\""), "deny");
     assert_eq!(decision("heavy_commands", "git commit -m \"$(cat <<'EOF'\nfix: x\n\nRan cargo build.\nEOF\n)\""), "allow");
 }
+
+#[test]
+fn a_cd_follows_the_cdpath_the_hook_inherits() {
+    // bash takes CDPATH from its environment, which the hook shares with Claude Code's shell.
+    let parent = std::env::temp_dir().join(format!("shhtack-cdpath-{}", std::process::id()));
+    let repo = parent.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git").args(["init", "-q", "-b", "main"]).arg(&repo).status().unwrap().success());
+    let event = json!({"tool_name": "Bash", "tool_input": {"command": "cd repo && git push"}, "cwd": "/"});
+    let mut child = Command::new(BIN).arg("no_merge").env("CDPATH", &parent).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&parent);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"deny\""), "{}", String::from_utf8_lossy(&out.stdout));
+}

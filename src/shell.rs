@@ -1066,8 +1066,9 @@ fn quoted(text: &str) -> String {
 /// Where `cd`, `pushd` or `popd` (also after `builtin` or `command`) moves the shell from `state`'s
 /// directories, or None when it doesn't move it. A target the walk can't resolve, `cd -`, `popd` and a
 /// `pushd` that rotates the stack move it to [`UNKNOWN_DIR`]; `$(git rev-parse --show-toplevel)` is the
-/// top of the repository it's in, on the same branch, so it's read as staying. With `CDPATH` set in
-/// the command, a relative target may be under any of its entries.
+/// top of the repository it's in, on the same branch, so it's read as staying. With `CDPATH` set, by
+/// the command or else in the environment bash inherits with the hook, a relative target may be under
+/// any of its entries.
 fn cd(words: &[Word], state: &State) -> Option<Cwds> {
     let start = words.iter().position(|w| w.lone_var.is_some() || !matches!(w.text.as_str(), "builtin" | "command"))?;
     let (name, args) = (words.get(start)?, &words[start + 1..]);
@@ -1115,7 +1116,8 @@ fn cd(words: &[Word], state: &State) -> Option<Cwds> {
     }
     let target = expanduser(&target);
     let relative = !target.starts_with('/') && !target.starts_with("./") && !target.starts_with("../") && target != "." && target != "..";
-    let cdpath: Vec<String> = match state.vars.get("CDPATH") {
+    let inherited = std::env::var("CDPATH").ok();
+    let cdpath: Vec<String> = match state.vars.get("CDPATH").or(inherited.as_ref()) {
         Some(path) if relative && runners::unresolved(path) => return unknown(),
         Some(path) if relative => path.split(':').map(str::to_string).collect(),
         _ => Vec::new(),
