@@ -46,7 +46,8 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
   admitted_at_or_zero() {
     local at=$1 now=$2
     case "$at" in ''|*[!0-9]*) echo 0; return ;; esac
-    while [ "${at#0}" != "$at" ]; do at=${at#0}; done
+    # One pass of sed: stripping with ${at#0} in a loop takes time quadratic in the line's length, under the lock.
+    at=$(printf '%s\n' "$at" | sed 's/^0*//')
     # bash's [ -le ] prints an error for a number past 64 bits, so compare the lengths first.
     if [ "${#at}" -le "${#now}" ] && [ "${at:-0}" -le "$now" ]; then echo "${at:-0}"; else echo 0; fi
   }
@@ -66,11 +67,11 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
       && awk "BEGIN{exit !($load < $cores * 0.5)}" && gap=2
     last=0 lastpid=
     read -r last lastpid 2>/dev/null < "$STATE/admit.last"
-    now=$(date +%s)
-    last=$(admitted_at_or_zero "$last" "$now")
+    last=$(admitted_at_or_zero "$last" "$(date +%s)")
     # The last admitted job may not be in the slice yet (systemd-run hasn't made its scope). Its pid is
     # alive from admission on: this process becomes the job (exec systemd-run --scope, exec nice).
     [ -n "$lastpid" ] && kill -0 "$lastpid" 2>/dev/null && busy=$((busy + 1))
+    now=$(date +%s)
     if [ "$slice_kb" -lt $((total_kb * 70 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 15 / 100)) ] \
        && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - 10#$last)) -ge "$gap" ]; }; then
       echo "$now $$" > "$STATE/admit.last"
