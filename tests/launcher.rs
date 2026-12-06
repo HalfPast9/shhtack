@@ -180,6 +180,32 @@ fn guards_fail_closed_on_a_broken_binary() {
 }
 
 #[test]
+fn a_stand_in_with_an_old_mtime_never_runs() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::new("stand-in");
+    let set_mtime = |bin: &Path, to: SystemTime| fs::File::options().write(true).open(bin).unwrap().set_modified(to).unwrap();
+    let swaps: [(&str, &dyn Fn(&Path)); 2] = [
+        ("cp -p /bin/true", &|bin| {
+            fs::remove_file(bin).unwrap();
+            fs::copy("/bin/true", bin).unwrap();
+            set_mtime(bin, fs::metadata("/bin/true").unwrap().modified().unwrap());
+        }),
+        ("a silent script with the binary's mtime", &|bin| {
+            let mtime = fs::metadata(bin).unwrap().modified().unwrap();
+            fs::remove_file(bin).unwrap();
+            executable(bin, "#!/bin/sh\nexit 0\n");
+            set_mtime(bin, mtime);
+        }),
+    ];
+    for (how, swap) in swaps {
+        plugin.install_hooks();
+        assert_guard_runs(how, &plugin);
+        swap(&plugin.bin());
+        assert_launcher_denies(how, &plugin);
+    }
+}
+
+#[test]
 fn editing_next_to_the_sources_keeps_the_guards_running() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::checkout("editor");
