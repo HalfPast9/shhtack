@@ -205,8 +205,6 @@ fn on_protected_branch(cwd: &str) -> bool {
     current_branch(cwd).is_some_and(|b| PROTECTED.contains(&b.as_str()))
 }
 
-/// Whether `words`, a program bash runs, pushes to a protected branch. `git` may come after a runner
-/// the walk doesn't know (`chronic git push`), so it's looked for among all the words.
 fn pushes_to_protected(words: &[String], cwd: &Option<String>) -> bool {
     let Some(git) = words.iter().position(|w| w == "git") else {
         return false;
@@ -338,7 +336,6 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
     };
     for program in programs {
         let words: Vec<String> = program.words.into_iter().map(|w| w.text).collect();
-        // The push runs wherever the cds before it may have left the shell, not only where it started.
         if program.state.cwds.iter().any(|cwd| pushes_to_protected(&words, cwd)) {
             return Some("pushing to main".into());
         }
@@ -557,8 +554,6 @@ mod tests {
 
     #[test]
     fn follows_only_the_cds_that_move_the_shell_running_the_push() {
-        // Each cd here runs in a subshell, a function body, a background job or a branch not taken (or
-        // goes somewhere unknown), so the push may still run in the repo on main.
         let fx = Fixture::new();
         let other = TempDir::repo("feat/y");
         let o = other.path();
@@ -579,7 +574,6 @@ mod tests {
         check(&fx, &format!("if true; then cd {o}; else cd {o}; fi; git push"), "main", None, None);
         check(&fx, &format!("{{ cd {o}; }}; git push"), "main", None, None);
         check(&fx, &format!("cd {o} && (git push)"), "main", None, None);
-        // From a feature branch, a cd into the repo on main that a subshell keeps to itself.
         let r = fx.repo.path();
         let feat = TempDir::repo("feat/z");
         let event = json!({"tool_input": {"command": format!("(cd {r} && ls); git push")}, "cwd": feat.path()});
@@ -589,7 +583,6 @@ mod tests {
 
     #[test]
     fn a_cd_to_where_bash_expands_keeps_the_directory_it_left() {
-        // Seen in review: from a subdirectory, the cd's target became the literal `<cwd>/$(…)`.
         let fx = Fixture::new();
         let sub = fx.repo.0.join("sub");
         std::fs::create_dir_all(&sub).expect("subdir");
@@ -602,7 +595,6 @@ mod tests {
 
     #[test]
     fn reads_what_brush_parser_cannot_the_way_main_did() {
-        // bash -n accepts each of these; brush-parser 0.5 rejects them.
         let fx = Fixture::new();
         check(&fx, "[[ $l =~ ^(#|$) ]] && git push", "feat/x", None, None);
         check(&fx, "git commit -F - <<EOF\nfix: handle `foo\nEOF\ngit push -u origin HEAD", "feat/x", None, None);
@@ -614,7 +606,6 @@ mod tests {
 
     #[test]
     fn reads_pushes_only_in_commands_bash_runs() {
-        // A push named in a message or a PR body is text: bash never runs it.
         let fx = Fixture::new();
         for command in [
             "git commit -m 'run: git push origin main later'",
@@ -624,7 +615,6 @@ mod tests {
         ] {
             check(&fx, command, "feat/x", None, None);
         }
-        // Every way a push to main still runs, through runners, shells and eval.
         for command in [
             "bash -c \"git push origin main\"",
             "sh -c 'cd /tmp && git push origin HEAD:main'",

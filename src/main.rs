@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-/// The second argument that makes this binary run a guard itself instead of supervising a copy that does.
 const SUPERVISED: &str = "--supervised";
 /// How long a guard may take before it's denied: well under the 600 s Claude Code waits for a hook.
 const GUARD_TIME: Duration = Duration::from_secs(30);
@@ -43,7 +42,6 @@ fn main() {
 
 fn run(name: &str, raw: &[u8]) -> Option<Value> {
     let event = serde_json::from_slice(raw).unwrap_or(Value::Null);
-    // A guard that panics must not let the command through: fail closed with the reason.
     panic::set_hook(Box::new(|_| {}));
     match panic::catch_unwind(|| hooks::run(name, &event)) {
         Ok(output) => output,

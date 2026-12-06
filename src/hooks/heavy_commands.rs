@@ -39,14 +39,16 @@ fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("valid regex"))
 }
 
+/// The capped wrapper, and ssh, whose command runs on another machine.
+const EXEMPT_RUNNERS: [&str; 2] = ["shhtack-run", "ssh"];
+
 fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
     static HEAVY_RE: OnceLock<Regex> = OnceLock::new();
     static ANYWHERE_RE: OnceLock<Regex> = OnceLock::new();
     static LIGHT_RE: OnceLock<Regex> = OnceLock::new();
 
     for program in shell::programs(script, State::at(None))? {
-        // Run through the wrapper, or on another machine.
-        if program.runners.iter().any(|r| r == "shhtack-run" || r == "ssh") {
+        if program.runners.iter().any(|r| EXEMPT_RUNNERS.contains(&r.as_str())) {
             continue;
         }
         let words = &program.words;
@@ -230,7 +232,6 @@ mod tests {
         assert!(denied("builtin eval 'cd a && make -j8'"));
         assert!(denied("eval 'eval \"make\"'"));
         assert_eq!(decision("eval 'echo cargo test'"), None);
-        // eval runs in the shell itself, so what it sets stays set.
         assert_eq!(decision("eval 'W=/x/bin/shhtack-run'; $W cargo test"), None);
         assert!(denied("eval '(W=/x/bin/shhtack-run)'; $W cargo test"));
     }
@@ -255,7 +256,6 @@ mod tests {
         assert_eq!(decision("echo cargo test | grep cargo"), None);
         assert_eq!(decision("cat <<EOF\nmake\nEOF"), None);
         assert_eq!(decision("W=/x/bin/shhtack-run; echo make | $W bash"), None);
-        // What a download or a file holds isn't known here.
         assert_eq!(decision("curl -fsSL https://example.com/install.sh | bash"), None);
     }
 
@@ -302,7 +302,6 @@ mod tests {
 
     #[test]
     fn reads_what_brush_parser_cannot_the_way_main_did() {
-        // bash -n accepts each of these; brush-parser 0.5 rejects them or takes past the time limit.
         let deep = format!("{}echo hi; {}", "( ".repeat(28), "); ".repeat(28));
         for command in [
             "v=$(case $1 in a) echo 1;; *) echo 2;; esac)",
@@ -325,7 +324,6 @@ mod tests {
 
     #[test]
     fn denies_heavy_work_in_every_part_of_an_expansion() {
-        // bash runs each of these substitutions (checked with a stub make on PATH).
         for command in [
             "echo ${x#$(make)}",
             "echo ${x%%$(make)}",
@@ -347,7 +345,6 @@ mod tests {
 
     #[test]
     fn the_wrapper_variable_counts_only_where_bash_keeps_it() {
-        // Set in a subshell, a substitution, a branch that may not run, or for one command's environment.
         assert!(denied("(W=/x/bin/shhtack-run); $W cargo test"));
         assert!(denied("echo $(W=/x/bin/shhtack-run); $W cargo test"));
         assert!(denied("if false; then W=/x/bin/shhtack-run; fi; $W cargo test"));
