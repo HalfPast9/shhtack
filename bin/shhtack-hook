@@ -43,18 +43,24 @@ check() {
   return 0
 }
 
+failed() {
+  [ "$bin" -ef "$bin.failed" ] && [ ! "$bin" -nt "$bin.failed-mtime" ] && [ ! "$bin" -ot "$bin.failed-mtime" ]
+}
+
 refresh() {
-  [ "$bin" -ef "$bin.failed" ] && built && return 1
+  failed && built && return 1
   check && built && return 0
   build build || return 1
   # cargo leaves the binary alone when no real input changed (an editor's swap file, a touched Cargo.toml).
   touch -c "$bin"
   check && return 0
-  [ "$bin" -ef "$bin.failed" ] && return 1
-  # A binary broken in place (emptied, truncated) breaks cargo's hard-linked copy in deps/ too, and
-  # cargo still counts the build fresh and writes nothing.
-  build clean -p shhtack-hooks && build build && check && return 0
-  ln -f "$bin" "$bin.failed"
+  if [ ! "$bin" -ef "$bin.failed" ]; then
+    # A binary broken in place (emptied, truncated) breaks cargo's hard-linked copy in deps/ too, and
+    # cargo still counts the build fresh and writes nothing.
+    build clean -p shhtack-hooks && build build && check && return 0
+    ln -f "$bin" "$bin.failed"
+  fi
+  touch -r "$bin" "$bin.failed-mtime"
   return 1
 }
 
