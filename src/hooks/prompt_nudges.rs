@@ -450,13 +450,12 @@ pub fn run(event: &Value) -> Option<Value> {
         None => sessions.push((session_id, session)),
     }
     if let Some((lines, first_lines)) = command_lines {
-        fs::create_dir_all(base.join("commands")).expect("create commands dir");
-        write_json(&lines_path, &Json::Arr(lines));
-        if first_lines {
+        let written = fs::create_dir_all(base.join("commands")).and_then(|()| write_json(&lines_path, &Json::Arr(lines)));
+        if written.is_ok() && first_lines {
             remove_expired_command_lines(&base, &sessions); // one sweep per chat that starts running commands
         }
     }
-    write_json(&state_path, &Json::Obj(sessions));
+    write_json(&state_path, &Json::Obj(sessions)).expect("write state");
 
     let Nudge { skill, context, why } = nudge?;
     let ask = if SKILLS_AGENTS_RUN_THEMSELVES.contains(&skill) {
@@ -610,10 +609,10 @@ fn try_lock_state(path: &Path) -> Option<fs::File> {
     }
 }
 
-fn write_json(path: &Path, value: &Json) {
+fn write_json(path: &Path, value: &Json) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, value.dumps()).expect("write state");
-    fs::rename(&tmp, path).expect("replace state");
+    fs::write(&tmp, value.dumps())?;
+    fs::rename(&tmp, path)
 }
 
 /// How many entries of this class the log has for this repo within CORRECTION_WINDOW, and whether
