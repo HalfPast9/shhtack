@@ -28,4 +28,6 @@ Non-blocking findings that were recorded instead of fixed. Each entry says where
 - `skills/shhri-mode/agent-rules.md`'s stop-list and never-merge lines aren't pinned by a test; the critical block and `agents/shhri-agent.md` are.
 - A paragraph in shhri-mode's `SKILL.md` outside the critical markers that contradicts the block passes the tests.
 - `agents/shhri-agent.md`'s frontmatter description isn't pinned; its body is.
+- Moving the critical block to the end of shhri-mode's `SKILL.md` passes the tests. It doesn't fail open: the hook still puts the block first.
+- Deleting the SubagentStart entry from `hooks/hooks.json` passes the tests, and subagents would then get no shhri-mode. Pre-existing.
 - The `no_merge` guard can't tell a merge request relayed in a brief from Shri's own message. The merge rule's text is the guard. Pre-existing.
