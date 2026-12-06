@@ -11,9 +11,8 @@ Non-blocking findings that were recorded instead of fixed. Each entry says where
 ## no_merge (from #23)
 
 - **A message that only starts like a harness tag or notice now counts as Shri's.** Main skipped any user entry starting `<agent-message`, `<task-notification`, `<system-reminder`, `<command-` or `<local-command`, or "this session is being continued". The shared list (prompt_nudges' `INJECTED_TAGS` and `INJECTED_TEXTS`) needs the whole tag name, ended by a space, `/` or `>`, or the whole listed text. So `<command-foo> merge #42` or "This session is being continued, merge #42" now counts as an ask. Every such tag and text in Claude Code 2.1.337's binary is in the list, so only typed text differs, and typed text is Shri's.
-- **A number after a comma names a PR even when it isn't one.** "merge 22, 3 tests failed" names #22 and #3. Shri decided a comma list names every PR in it.
-- **"merge pr 42 and 43" names only #42.** Only bare numbers and `#` numbers right after "merge" form a list. This denies #43 (fails closed), as main does.
-- **"merge-22" and "merge 22nd" name no PR,** so any PR may be merged, as on main. Skipping injected text now also reaches such an ask when a `!` output or notice follows it.
+- **"merge pr 42 and 43" names only #42.** "pr 42" counts like #42, so only the explicit numbers count and #43 is denied (fails closed), as on main.
+- **"merge-22" names no PR,** so any PR may be merged, as on main. Skipping injected text now also reaches such an ask when a `!` output or notice follows it.
 
 ## Status line (from #34)
 

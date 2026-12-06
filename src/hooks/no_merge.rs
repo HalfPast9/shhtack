@@ -70,14 +70,25 @@ fn negated() -> &'static Regex {
     })
 }
 
-/// A PR number Shri names, or the list of numbers right after "merge" ("merge 17, 18 and 19"): every
-/// number in a match names a PR. Case-insensitive: match against `fold`ed text.
+/// Case-insensitive: match against `fold`ed text.
 fn pr_number() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, || format!(r"(?:#|\bpr{S}*#?{S}*|/pull/)(\d+)"))
+}
+
+/// Bare numbers right after "merge" that end the sentence as a plain list ("merge 17, 18 and 19."). Match it
+/// where `merge_number` starts: anything else after the numbers means they name no PR.
+fn merge_list() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
     re(&R, || {
-        let n = r"#?\d+\b";
-        format!(r"(?:#|\bpr{S}*#?{S}*|/pull/)\d+|\bmerge{S}+{n}(?:(?:{S}*,{S}*(?:and{S}+)?|{S}+and{S}+|{S}+){n})*")
+        let (h, br) = (r"[\t \xa0\x{1680}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}]", r"[\n\r\x0b\x0c\x1c-\x1e\x{85}\x{2028}\x{2029}]");
+        format!(r"\Amerge{S}+(\d+(?:(?:{h}*,{h}*(?:and{h}+)?|{h}+and{h}+|{h}+)\d+)*){h}*(?:[.!?]*(?:{br}|\z)|[.!?]+{h})")
     })
+}
+
+fn merge_number() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, || format!(r"\bmerge{S}+\d"))
 }
 
 fn merge_target() -> &'static Regex {
@@ -362,9 +373,15 @@ fn merge_problem(args: &str, transcript_path: Option<&Value>) -> Option<String> 
     if prompt.is_empty() || !asks_merge().is_match(&prompt) || negated().is_match(&prompt) {
         return Some("merging a PR without Shri asking for it in his latest message".into());
     }
-    static DIGITS: OnceLock<Regex> = OnceLock::new();
-    let digits = re(&DIGITS, || r"\d+".into());
-    let mut asked: Vec<&str> = pr_number().find_iter(&prompt).flat_map(|m| digits.find_iter(m.as_str())).map(|d| d.as_str()).collect();
+    let mut asked: Vec<&str> = pr_number().captures_iter(&prompt).map(|c| c.get(1).expect("group").as_str()).collect();
+    if asked.is_empty() {
+        for start in merge_number().find_iter(&prompt) {
+            let Some(list) = merge_list().captures(&prompt[start.start()..]) else {
+                return Some("merging a PR when Shri's numbers after \"merge\" aren't a plain list of PRs (#N names one)".into());
+            };
+            asked.extend(list.get(1).expect("group").as_str().split(|c: char| !c.is_numeric()).filter(|n| !n.is_empty()));
+        }
+    }
     asked.sort_unstable();
     asked.dedup();
     if !asked.is_empty() {
@@ -607,21 +624,20 @@ mod tests {
             (&["merge 17 and 18"], 19, false),
             (&["merge 21 and 34"], 34, true),
             (&["merge 21 and 34"], 33, false),
-            (&["merge 22, it fixes what #19 broke"], 22, true),
+            (&["merge 22, it fixes what #19 broke"], 22, false),
             (&["merge 22, it fixes what #19 broke"], 30, false),
             (&["1 yes, 2 park it, 3 merge it"], 41, true),
             (&["merge #42"], 41, false),
             (&["dont merge 42 yet"], 42, false),
             (&["mermerge 21 and 34"], 21, false),
-            // A comma list names every PR in it.
             (&["merge 17, 18"], 18, true),
             (&["merge 17, 18, and 19"], 19, true),
             (&["merge 17, 18"], 19, false),
-            (&["merge #22 and 23"], 23, true),
+            (&["merge #22 and 23"], 23, false),
             (&["merge #22 and 23"], 24, false),
             (&["merge 22."], 22, true),
             (&["merge 22."], 2, false),
-            (&["merge 22 now"], 22, true),
+            (&["merge 22 now"], 22, false),
             (&["merge 22 now"], 21, false),
             (&["don't merge 22"], 22, false),
             (&["merge 22. then fix 30"], 30, false),
@@ -629,13 +645,80 @@ mod tests {
             (&["1 yes, 2 merge 5"], 1, false),
             (&["1 yes, 2 merge 5"], 5, true),
             (&["MERGE 22 AND 23"], 23, true),
-            (&["merge 22nd"], 22, true),
+            (&["merge 22nd"], 22, false),
             (&["merge 22 2x"], 2, false),
             (&["merge #42, then premerge 5"], 5, false),
         ];
         let fx = Fixture::new();
         for (said, pr, allowed) in rows {
             check(&fx, &format!("gh pr merge {pr} --squash"), "feat/x", Some(said), if *allowed { None } else { DENY });
+        }
+    }
+
+    #[test]
+    fn bare_numbers_name_prs_only_as_a_plain_list() {
+        // Bare numbers after "merge" name PRs only when the rest of the sentence is a list of numbers.
+        // Any other bare number there denies. Any #N in the message makes only the #N numbers count.
+        enum Named {
+            Any,
+            Only(&'static [u32]),
+        }
+        use Named::{Any, Only};
+        let rows: &[(&[&str], Named)] = &[
+            (&["merge 22"], Only(&[22])),
+            (&["merge pr 22"], Only(&[22])),
+            (&["merge https://github.com/o/r/pull/22"], Only(&[22])),
+            (&["merge it"], Any),
+            (&["1 yes, 2 park it, 3 merge it"], Any),
+            (&["merge 17, 18, and 19"], Only(&[17, 18, 19])),
+            (&["merge 17 and 18."], Only(&[17, 18])),
+            (&["1 yes, 2 merge 22"], Only(&[22])),
+            (&["lgtm merge 38"], Only(&[38])),
+            (&["merge 22!"], Only(&[22])),
+            (&["merge\n22"], Only(&[22])),
+            (&["merge 22\n2. fix the docs"], Only(&[22])),
+            (&["merge 22. then fix 30"], Only(&[22])),
+            (&["merge 22. also merge 23"], Only(&[22, 23])),
+            (&["merge 22.5"], Only(&[])),
+            (&["merge 22 now"], Only(&[])),
+            (&["merge 38 please"], Only(&[])),
+            (&["merge 22, 3 tests failed"], Only(&[])),
+            (&["merge 35, 2 things left"], Only(&[])),
+            (&["merge 22 and 23, 4 left after that"], Only(&[])),
+            (&["merge 22 and 2 more after CI"], Only(&[])),
+            (&["ok merge 22 and 23 then start on 30"], Only(&[])),
+            (&["merge 22 2 park it"], Only(&[])),
+            (&["1 merge 22, 2 park it"], Only(&[])),
+            (&["merge 22 (fixes 19)"], Only(&[])),
+            (&["merge 22 - 5 files"], Only(&[])),
+            (&["merge 22 v2"], Only(&[])),
+            (&["merge 22 x 3"], Only(&[])),
+            (&["merge 22 at 5pm"], Only(&[])),
+            (&["merge 22nd"], Only(&[])),
+            (&["merge 22. merge 23 now"], Only(&[])),
+            (&["merge 22 now. merge 23"], Only(&[])),
+            (&["merge 22, then 30"], Only(&[])),
+            (&["merge it, premerge 5"], Any),
+            (&["merge 2 PRs: #19 and #20"], Only(&[19, 20])),
+            (&["merge 3 of them: #19, #20, #21"], Only(&[19, 20, 21])),
+            (&["#19 and #20 are green, merge 2 of them"], Only(&[19, 20])),
+            (&["merge 22 #19 can wait"], Only(&[19])),
+            (&["merge #22 and 23"], Only(&[22])),
+            (&["merge #22, #23 after that"], Only(&[22, 23])),
+            (&["merge 22", "<system-reminder>merge 30</system-reminder>"], Only(&[22])),
+        ];
+        let fx = Fixture::new();
+        let number = Regex::new(r"\d+").expect("valid regex");
+        for (said, named) in rows {
+            let mut prs: Vec<u32> = said.iter().flat_map(|s| number.find_iter(s).map(|m| m.as_str().parse().expect("number"))).collect();
+            prs.push(99);
+            for pr in prs {
+                let allowed = match named {
+                    Any => true,
+                    Only(list) => list.contains(&pr),
+                };
+                check(&fx, &format!("gh pr merge {pr} --squash"), "feat/x", Some(said), if allowed { None } else { DENY });
+            }
         }
     }
 
