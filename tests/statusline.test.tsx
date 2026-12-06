@@ -267,12 +267,13 @@ test('an agent whose requests carried no effort says so', async ($, on) => {
   expect(cards).toContain('Set for it: high, not what its last request carried.')
 })
 
-test('an agent that has sent no request yet shows the effort set for it', async ($, on) => {
+test('an agent with no request reported shows the effort set for it', async ($, on) => {
   agents(on, [{ ...EXPLORER, lastRequest: undefined }])
   await view($, 'a1')
-  await rowsOf($)
 
-  expect(await cardLines($)).toContain('Effort: high, as set; it has sent no request yet.')
+  const [top] = await rowsOf($)
+  expect(top).toContain(' high  find the flaky test │')
+  expect(await cardLines($)).toContain('Effort: high, as set; Claude Code reports no request for it.')
 })
 
 test("another surface's view leaves the terminal's status line alone", async ($, on) => {

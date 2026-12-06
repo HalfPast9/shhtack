@@ -268,7 +268,7 @@ function agentBar(agent: AgentInfo | undefined, main: Bar): Bar {
     cards.push({
       seg: 'effort',
       lines: [
-        `Effort: ${carried ?? set}${carried === undefined ? ', as set; it has sent no request yet.' : ', as its last request carried it.'}`,
+        `Effort: ${carried ?? set}${carried === undefined ? ', as set; Claude Code reports no request for it.' : ', as its last request carried it.'}`,
         set === undefined ? 'None set for it: it takes the session’s.' : `Set for it: ${set}${differs ? ', not what its last request carried.' : '.'}`,
       ],
     })
