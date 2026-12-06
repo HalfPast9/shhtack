@@ -271,3 +271,13 @@ fn an_admission_time_in_the_future_does_not_hold_the_next_one() {
     let status = t.start().exits_within(Duration::from_secs(8));
     assert!(status.success(), "exited {status}");
 }
+
+#[test]
+fn a_recent_admission_time_with_leading_zeros_still_holds_the_gap() {
+    let Some(t) = Admission::setup("zeros") else { return };
+    t.procs(&format!("{}\n", std::process::id()));
+    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
+    t.admitted(&format!("000{}\n", now()));
+    let mut proc = t.start();
+    assert!(proc.still_waiting_after(Duration::from_secs(3)), "a recent admit.last with leading zeros let a job in inside the gap");
+}
