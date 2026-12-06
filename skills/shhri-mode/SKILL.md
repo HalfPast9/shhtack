@@ -64,6 +64,14 @@ Run these pstack skills yourself, without offering. They are user-only in Claude
 - **show-me-your-work** for long or unattended runs: multi-agent or multi-phase work.
 - **no-comments** before opening a PR: spawn `pstack:comment-sicko` over the PR diff, then act on accepted findings per the skill's steps.
 
+## Spending tokens
+
+Review depth stays full: interrogate keeps three reviewers every round. Cut the waste around the reviews instead:
+
+- **One build per review.** The interrogate lead makes one clone and one release build through `shhtack-run`, and gives reviewers its path to use read-only. Reviewers don't clone or build. They start from earlier rounds' case files, and each keeps its own scratch repos, data and fake tools.
+- **Split big fix rounds by file.** When findings live in separate files, give each group its own delegate, on a branch cut from the PR head. One integrator merges the branches, then runs the full suite and the before/after tables once. Keep one delegate when findings share a function.
+- **Short reports.** A delegate's final report stays under about 60 lines. Long tables go in a comment on its own PR, with a link.
+
 ## Standard first
 
 When a task produces a deliverable or makes a quality claim ("comprehensive", "production-ready", "strong", "for judges"), follow the standard-first skill (`../standard-first/SKILL.md` from this file) during Talk. The proposal carries its Standard block.
