@@ -116,7 +116,7 @@ const CORRECTION_CLASSES: [(&str, &str); 5] = [
 ];
 // The regex crate is built without unicode-case, so INJECTED's re.IGNORECASE is spelled out by
 // `ignore_case`. Python's \s also matches \x1c-\x1f; Rust's (Unicode White_Space) doesn't.
-const INJECTED_TAGS: [&str; 12] = [
+const INJECTED_TAGS: [&str; 14] = [
     "agent-message",
     "task-notification",
     "system-reminder",
@@ -125,9 +125,11 @@ const INJECTED_TAGS: [&str; 12] = [
     "command-args",
     "local-command-caveat",
     "local-command-stdout",
+    "local-command-stderr",
     "bash-input",
     "bash-stdout",
     "bash-stderr",
+    "bash-exit-code",
     "artifact-content",
 ];
 const INJECTED_TEXTS: [&str; 2] =
