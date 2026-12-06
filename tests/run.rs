@@ -132,9 +132,12 @@ impl Admission {
         self.command_running(&["true"])
     }
 
+    /// The wrapper dies with the test's thread, so a test that fails or is killed while the wrapper
+    /// waits (on room, or on the pipe in the lock test) leaves nothing running.
     fn command_running(&self, job: &[&str]) -> Command {
-        let mut cmd = Command::new(RUN);
-        cmd.args(job)
+        let mut cmd = Command::new("setpriv");
+        cmd.args(["--pdeathsig", "KILL", RUN])
+            .args(job)
             .env("SHHTACK_CGROUP_ROOT", self.root.join("cg"))
             .env("XDG_STATE_HOME", self.root.join("state"))
             .stderr(Stdio::piped());
@@ -299,8 +302,13 @@ fn checks_and_claims_under_the_admission_lock() {
         assert!(!free, "the lock was free between the check and the claim");
         sleep(Duration::from_millis(100));
     }
-    let mut claim = String::new();
-    fs::File::open(&last).unwrap().read_to_string(&mut claim).unwrap();
+    let (done, read) = mpsc::channel();
+    thread::spawn(move || {
+        let mut claim = String::new();
+        let r = fs::File::open(last).and_then(|mut f| f.read_to_string(&mut claim));
+        let _ = done.send(r.map(|_| claim).unwrap_or_default());
+    });
+    let claim = read.recv_timeout(LOADED).expect("the wrapper never wrote its claim");
     assert!(!claim.trim().is_empty(), "no claim written");
     let status = proc.exits_within(LOADED);
     assert!(status.success(), "exited {status}");
