@@ -1129,6 +1129,56 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_fires_its_prompt_after_or_before_each_interval_form() {
+        let mut misses = Vec::new();
+        for (args, want) in [
+            ("5m check", Some("check")),
+            ("check the build", None),
+            ("check every open PR", None),
+            ("check every 5m", Some("check")),
+            ("check EVERY 5 Minutes.", Some("check")),
+            ("check every 5 mins!?", Some("check")),
+            ("check every 5m .", Some("check")),
+            ("check every 5m. .", None),
+            ("check every 5 minutesx", None),
+            ("check every 5 m", Some("check")),
+            ("check\u{3000}every\u{a0}12\u{2003}h", Some("check")),
+            ("check every\n2\nhrs", Some("check")),
+            ("check every minute", Some("check")),
+            ("check every 5 secs", Some("check")),
+            ("check every ſec", Some("check")),
+            ("check every 2 hr", Some("check")),
+            ("check every day", Some("check")),
+            ("check every 3 days!", Some("check")),
+            ("check every ſecond", Some("check")),
+            ("check every 5 ſ", Some("check")),
+            ("check every 5 m\u{130}ns", None),
+            ("check every \u{661}\u{660}m", Some("check")),
+            ("check every \u{b2}m", None),
+            ("check, every 1 minute", Some("check")),
+            ("check ; every 2 hrs", Some("check")),
+            ("check ;, every 5m", Some("check ;")),
+            ("checkevery 5m", None),
+            ("every 5m", None),
+            ("check every day every 5m", Some("check every day")),
+            ("every 5m check", Some("check")),
+            ("Every minute check", Some("check")),
+            ("every 5mcheck", None),
+            ("every 5m check every 5m", Some("check every 5m")),
+            ("everyday check", None),
+            ("every m check", None),
+            ("check every m", None),
+        ] {
+            let firings = loop_firings(args);
+            let fixed = firings.get(1).map(String::as_str);
+            if firings[0] != format!("/loop {args}") || fixed != want {
+                misses.push(format!("{args:?}: got {firings:?}, want {want:?}"));
+            }
+        }
+        assert!(misses.is_empty(), "{misses:#?}");
+    }
+
+    #[test]
     fn classifies_corrections() {
         assert_eq!(classify("why are u changing the site? no one said to"), Some("acted before go"));
         assert_eq!(classify("dont stop now"), Some("stopped early"));
