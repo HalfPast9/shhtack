@@ -722,7 +722,7 @@ fn tmux_command(words: &[Word]) -> Option<String> {
         _ => match operands {
             [] => None,
             [line] => Some(line.text.clone()),
-            words => Some(words.iter().map(|w| format!("'{}'", w.text.replace('\'', "'\\''"))).collect::<Vec<_>>().join(" ")),
+            words => Some(words.iter().map(|w| crate::shell::quoted(&w.text)).collect::<Vec<_>>().join(" ")),
         },
     }
 }
