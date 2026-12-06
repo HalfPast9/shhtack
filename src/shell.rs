@@ -199,6 +199,11 @@ struct Walk {
     past_limit: bool,
     /// `shopt -s lastpipe` may have run: the last command of a pipe may run in this shell.
     lastpipe: bool,
+    /// Aliases defined so far (whether or not `expand_aliases` is on: reading one that bash wouldn't
+    /// expand only adds programs).
+    aliases: BTreeMap<String, String>,
+    /// Trap actions set so far: each may run in whatever directory the shell is in later.
+    traps: Vec<String>,
     bytes_left: usize,
     deadline: Instant,
 }
@@ -213,6 +218,8 @@ impl Default for Walk {
             nested: 0,
             past_limit: false,
             lastpipe: false,
+            aliases: BTreeMap::new(),
+            traps: Vec::new(),
             bytes_left: usize::MAX,
             deadline: Instant::now() + READ_TIME,
         }
@@ -549,6 +556,9 @@ impl Walk {
                     let target = expanduser(target);
                     let moved = after.cwds.iter().map(|cwd| cwd.as_ref().map(|cwd| join(cwd, &target))).collect();
                     self.set_cwds(&mut after, moved)?;
+                    for action in self.traps.clone() {
+                        self.nested_script(&action, &after)?;
+                    }
                 }
             }
             _ => {}
@@ -574,7 +584,11 @@ impl Walk {
     }
 
     fn run(&mut self, words: &[Word], state: &State, stdin: Option<&str>) -> Result<Option<State>, String> {
-        let (peeled, runs) = runners::peel(words, &state.vars, stdin);
+        let alias = words.first().filter(|w| !w.has_quotes && w.lone_var.is_none()).and_then(|w| self.aliases.get(&w.text));
+        let (peeled, runs) = match alias {
+            Some(text) => (vec![], Runs::Eval(std::iter::once(text.clone()).chain(words[1..].iter().map(|w| quoted(&w.text))).collect::<Vec<_>>().join(" "))),
+            None => runners::peel(words, &state.vars, stdin),
+        };
         let runners: Vec<String> = self.enclosing_runners.iter().cloned().chain(peeled).collect();
         let outer = std::mem::replace(&mut self.enclosing_runners, runners);
         let walked = match runs {
@@ -584,15 +598,35 @@ impl Walk {
             Runs::Commands(commands) => commands.iter().try_for_each(|words| self.run(words, state, None).map(drop)).map(|()| None),
             Runs::Script(text) => self.nested_script(&text, state).map(|_| None),
             Runs::Eval(text) => self.nested_script(&text, state).map(Some),
+            Runs::Trap { action, exit_only } => self.trap(action, exit_only, state).map(|()| None),
         };
         self.enclosing_runners = outer;
         walked
+    }
+
+    /// A trap's action runs later in this shell, wherever it is by then: it's read now and after every
+    /// `cd`. One that can run before any later command (a signal's or DEBUG's) and changes directory or
+    /// variables leaves nothing the walk knows for sure, so it's a deny.
+    fn trap(&mut self, action: String, exit_only: bool, state: &State) -> Result<(), String> {
+        let after = self.nested_script(&action, state)?;
+        if !exit_only && (after.cwds != state.cwds || after.vars != state.vars) {
+            return Err(self.past("it sets a trap that changes directory or variables, which the guard can't follow".into()));
+        }
+        self.charge(action.len())?;
+        self.traps.push(action);
+        Ok(())
     }
 
     /// Add a program to what bash runs, under the enclosing runners.
     fn keep(&mut self, words: Vec<Word>, state: &State, stdin: Option<&str>) -> Result<(), String> {
         if words[0].text == "shopt" && words.iter().any(|w| w.text == "lastpipe") {
             self.lastpipe = true;
+        }
+        if words[0].text == "alias" {
+            for (name, text) in words[1..].iter().filter_map(|w| w.text.split_once('=')) {
+                self.charge(name.len() + text.len())?;
+                self.aliases.insert(name.into(), text.into());
+            }
         }
         let runners = self.enclosing_runners.clone();
         let word_bytes = std::mem::size_of::<Word>() + std::mem::size_of::<String>();
@@ -796,6 +830,15 @@ fn set_unknowably(words: &[Word]) -> Vec<&str> {
         }
         "declare" | "typeset" | "local" if args().take_while(|a| a.starts_with('-')).any(|a| a.contains('n')) => names().collect(),
         _ => Vec::new(),
+    }
+}
+
+/// `text` as one shell word.
+fn quoted(text: &str) -> String {
+    if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
     }
 }
 

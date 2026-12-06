@@ -655,6 +655,49 @@ mod tests {
     }
 
     #[test]
+    fn reads_what_runs_an_argument_or_stdin_as_code() {
+        let fx = Fixture::new();
+        for command in [
+            "bash - <<< 'git push origin main'",
+            "bash /dev/stdin <<< 'git push origin main'",
+            "echo 'git push origin main' | bash -",
+            "sh /dev/fd/0 <<< 'git push origin main'",
+            "source /dev/stdin <<< 'git push origin main'",
+            ". /dev/stdin <<< 'git push origin main'",
+            "trap 'git push origin main' EXIT",
+            "trap -- 'git push origin main' INT TERM",
+            "mapfile -c1 -C 'git push origin main #' <<< x",
+            "readarray -C 'git push origin main #' -c 1 <<< x",
+            "shopt -s expand_aliases\nalias p=' git push origin main'\np",
+            "xargs git push origin <<< main",
+            "echo main | xargs git push origin",
+            "su -lc 'git push origin main' bob",
+            "su --comm 'git push origin main' bob",
+            "su --session-command 'git push origin main'",
+            "su bob -c 'git push origin main'",
+            "runuser -u bob -- git push origin main",
+            "script --comm 'git push origin main' /dev/null",
+            "script -qfc'git push origin main' /dev/null",
+            "env -vS 'git push origin main'",
+            "env -vS'git push origin main'",
+            "parallel git push origin ::: main",
+            "parallel 'git push origin {}' ::: feat main",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        for command in [
+            "su -c 'git status' bob",
+            "xargs git push origin <<< feat/x",
+            "trap 'rm -f /tmp/x' EXIT",
+            "parallel echo ::: main",
+            "mapfile -t lines <<< 'git push origin main'",
+        ] {
+            check(&fx, command, "feat/x", None, None);
+        }
+        check(&fx, "trap 'git push' EXIT; true", "main", None, DENY);
+    }
+
+    #[test]
     fn cds_past_the_limit_are_denied_not_read_as_main_did() {
         // Main's reading misses a push through a variable: past the walk's own limit, deny.
         let cds: String = (0..7).map(|i| format!("true || cd d{i}; ")).collect();
