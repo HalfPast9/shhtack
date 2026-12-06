@@ -17,7 +17,7 @@ Needs pstack first:
 /plugin install shhtack@shhtack
 ```
 
-The hooks are one Rust binary. Install [Rust](https://rustup.rs) 1.89 or newer (cargo) first: the first hook after an install or update builds it under the resource cap (about 10 seconds on a recent laptop), and later ones run it directly. If it can't be built, the guards block Bash commands and say why, rather than letting them through unchecked.
+The hooks are one Rust binary. Install [Rust](https://rustup.rs) 1.89 or newer (cargo) first: the first hook after an install or update builds it under the resource cap (about 30 seconds on a recent laptop), and later ones run it directly. If it can't be built, the guards block Bash commands and say why, rather than letting them through unchecked.
 
 The three guard hooks also set `"onFailure": "block"` in `hooks/hooks.json`, so Claude Code (v2.1.295 or later) blocks the command itself when a guard can't start, exits with a code other than 0 or 2, prints JSON that fails validation, or times out.
 
