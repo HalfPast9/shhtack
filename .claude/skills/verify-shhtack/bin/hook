@@ -11,8 +11,9 @@
 #   --fresh                  every case is a new chat (default: the call's cases are one new chat)
 #   --now SECONDS            prompt_nudges: the event's clock, in Unix seconds
 #   --side cand|base|both    default both, or cand with --corpus
-#   --corpus FILE            a .jsonl of {"want": "allow"|"deny", "cmd": ...} lines (e.g. tests/cases/*.jsonl), in place
-#                            of case files: prints each case and side whose decision differs from want, then a count
+#   --corpus FILE            guards only: a .jsonl of {"want": "allow"|"deny", "cmd": ...} lines (e.g. tests/cases/*.jsonl),
+#                            in place of case files: prints each case and side whose outcome differs from want (only
+#                            ALLOW is allow and DENY deny; ASK, NONJSON or a crash is a mismatch), then a count
 # Output: one line per case and side, "<case> <side> <DECISION> <secs>s <maxrss>kB rc=<n> <reason>", with
 # "<< differs" after a candidate line whose decision class differs from the baseline's. Every event, output and
 # stderr is kept under $SHHTACK_VERIFY_RUN/evidence/hook/call-<n>/, a dir each call claims for itself.
@@ -41,6 +42,7 @@ done
 if [ -n "$corpus" ]; then
   [ ${#cases[@]} -eq 0 ] || die "--corpus takes its cases from $corpus, so it can't run case files too"
   [ "$raw" = 0 ] || die "--corpus builds each line's event, so it can't take --event"
+  case $hook in no_merge | heavy_commands | no_attribution) ;; *) die "--corpus wants allow or deny, which only no_merge, heavy_commands and no_attribution decide" ;; esac
   : "${side:=cand}"
 fi
 : "${side:=both}"
@@ -163,7 +165,7 @@ run_side() {
   read -r secs kb < <(tail -1 "$dir/$tag.time" 2>/dev/null || echo "? ?")
   local s
   s=$(summary "$dir/$tag.out" "$rc" "$event")
-  printf '%s\t%s\n' "${s%% *}" "$(printf '%s %ss %skB %s' "${s%% *}" "$secs" "$kb" "${s#* }")"
+  printf '%s\t%s\t%s\n' "${s%% *}" "$rc" "$(printf '%s %ss %skB %s' "${s%% *}" "$secs" "$kb" "${s#* }")"
 }
 
 if [ -n "$session" ]; then chat=$session data=$ev/sessions/$session; else chat=call-$k data=$call; fi
@@ -205,9 +207,15 @@ for case in "${cases[@]}"; do
   if [ -n "$corpus" ]; then
     want=${wants[i - 1]}
     for s in cand base; do
-      if [ $s = cand ]; then got=${c%%	*}; else got=${b%%	*}; fi
+      if [ $s = cand ]; then got=$c; else got=$b; fi
       [ -n "$got" ] || continue
-      [ "$got" = DENY ] && got=deny || got=allow
+      IFS=$'\t' read -r class rc _ <<< "$got"
+      case $class:$rc in
+        ALLOW:0) got=allow ;;
+        DENY:0) got=deny ;;
+        *:0) got=$class ;;
+        *) got="crash(rc=$rc)" ;;
+      esac
       [ "$got" != "$want" ] || continue
       bad[$s]=$((${bad[$s]} + 1))
       line+="MISMATCH #$i $s want=$want got=$got $(jq -Rsc . < "$case" | cut -c1-120)"$'\n'
@@ -215,8 +223,8 @@ for case in "${cases[@]}"; do
   else
     mark=
     [ -n "$c" ] && [ -n "$b" ] && [ "${c%%	*}" != "${b%%	*}" ] && mark='  << differs'
-    [ -n "$c" ] && line+=$(printf '%s cand %s%s' "$(basename -- "$case")" "${c#*	}" "$mark")$'\n'
-    [ -n "$b" ] && line+=$(printf '%s base %s' "$(basename -- "$case")" "${b#*	}")$'\n'
+    [ -n "$c" ] && line+=$(printf '%s cand %s%s' "$(basename -- "$case")" "${c#*	*	}" "$mark")$'\n'
+    [ -n "$b" ] && line+=$(printf '%s base %s' "$(basename -- "$case")" "${b#*	*	}")$'\n'
   fi
   printf '%s' "$line" | tee -a "$RUN/evidence/results.txt"
 done
