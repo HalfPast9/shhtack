@@ -16,6 +16,7 @@
 set -u
 SLICE=shhtack-work.slice
 CGROUP_ROOT="${SHHTACK_CGROUP_ROOT:-/sys/fs/cgroup}"   # overridable for tests
+PROC_ROOT="${SHHTACK_PROC_ROOT:-/proc}"                # MemAvailable and load, overridable for tests
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/shhtack"
 mkdir -p "$STATE"
 
@@ -51,8 +52,8 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
     busy=0
     [ -n "$cg" ] && [ -d "$CGROUP_ROOT$cg" ] \
       && busy=$(find "$CGROUP_ROOT$cg" -name cgroup.procs -exec cat {} + 2>/dev/null | wc -l)
-    avail_kb=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
-    load=$(cut -d' ' -f1 /proc/loadavg)
+    avail_kb=$(awk '/^MemAvailable:/{print $2}' "$PROC_ROOT/meminfo")
+    load=$(cut -d' ' -f1 "$PROC_ROOT/loadavg")
     gap=10
     [ "$slice_kb" -lt $((total_kb * 40 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 30 / 100)) ] \
       && awk "BEGIN{exit !($load < $cores * 0.5)}" && gap=2
@@ -64,7 +65,7 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
     [ -n "$lastpid" ] && kill -0 "$lastpid" 2>/dev/null && busy=$((busy + 1))
     now=$(date +%s)
     if [ "$slice_kb" -lt $((total_kb * 70 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 15 / 100)) ] \
-       && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - last)) -ge "$gap" ]; }; then
+       && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - 10#$last)) -ge "$gap" ]; }; then
       echo "$now $$" > "$STATE/admit.last"
       break
     fi

@@ -20,20 +20,23 @@ fn has_user_systemd() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn meminfo_kb(key: &str) -> u64 {
+fn mem_total_kb() -> u64 {
     let info = fs::read_to_string("/proc/meminfo").unwrap();
-    let line = info.lines().find(|l| l.starts_with(key)).unwrap();
+    let line = info.lines().find(|l| l.starts_with("MemTotal:")).unwrap();
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
-fn mem_total_kb() -> u64 {
-    meminfo_kb("MemTotal:")
-}
-
-fn machine_has_headroom() -> bool {
-    let load: f64 = fs::read_to_string("/proc/loadavg").unwrap().split(' ').next().unwrap().parse().unwrap();
-    let cores = std::thread::available_parallelism().unwrap().get() as f64;
-    meminfo_kb("MemAvailable:") > mem_total_kb() * 35 / 100 && load < cores * 0.4
+/// Every wrapper these tests start reads an idle machine (90% of RAM available, no load), so the
+/// real machine's load can't hold a test past its time limit. Set once, before any test spawns.
+fn fake_an_idle_machine() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let proc = std::env::temp_dir().join(format!("shhtack-run-{}-proc", std::process::id()));
+        fs::create_dir_all(&proc).unwrap();
+        fs::write(proc.join("meminfo"), format!("MemAvailable: {} kB\n", mem_total_kb() * 90 / 100)).unwrap();
+        fs::write(proc.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
+        std::env::set_var("SHHTACK_PROC_ROOT", proc);
+    });
 }
 
 fn now() -> u64 {
@@ -52,6 +55,7 @@ struct Admission {
 impl Admission {
     /// None (after saying why) when the test can't run here: there's no built-in skip.
     fn setup(test: &str) -> Option<Self> {
+        fake_an_idle_machine();
         if !has_user_systemd() {
             eprintln!("skipped {test}: admission runs only under a systemd user manager");
             return None;
@@ -151,14 +155,39 @@ fn starts_at_once_when_the_last_job_has_finished() {
 #[test]
 fn admits_2_s_after_the_last_job_when_there_is_headroom() {
     let Some(t) = Admission::setup("headroom") else { return };
-    if !machine_has_headroom() {
-        eprintln!("skipped admits_2_s_after_the_last_job_when_there_is_headroom: the machine is busy");
-        return;
-    }
     t.procs(&format!("{}\n", std::process::id()));
-    t.admitted(&format!("{} {}\n", now() - 3, std::process::id()));
-    let status = t.start().exits_within(Duration::from_secs(2));
+    let mut proc = t.start();
+    assert!(proc.still_waiting_after(Duration::from_millis(500)), "admitted inside the 2 s gap");
+    let status = proc.exits_within(Duration::from_secs(4));
     assert!(status.success(), "exited {status}");
+}
+
+#[test]
+fn admits_10_s_after_the_last_job_near_the_limits() {
+    let Some(t) = Admission::setup("near") else { return };
+    t.procs(&format!("{}\n", std::process::id()));
+    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
+    t.admitted(&format!("{}\n", now() - 8));
+    let mut proc = t.start();
+    assert!(proc.still_waiting_after(Duration::from_millis(500)), "admitted inside the 10 s gap");
+    let status = proc.exits_within(Duration::from_secs(5));
+    assert!(status.success(), "exited {status}");
+}
+
+#[test]
+fn an_admission_time_with_a_leading_zero_is_read_as_decimal() {
+    let Some(t) = Admission::setup("zero") else { return };
+    t.procs(&format!("{}\n", std::process::id()));
+    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
+    t.admitted("0999\n");
+    let before = now();
+    let out = t.command().output().unwrap();
+    assert!(out.status.success(), "exited {}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    let last = fs::read_to_string(t.state.join("admit.last")).unwrap();
+    let at: u64 = last.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(at >= before, "admit.last not rewritten: {last}");
 }
 
 #[test]
@@ -167,7 +196,14 @@ fn a_waiting_job_does_not_hold_the_next_one_while_it_sleeps() {
     t.procs("");
     t.slice_holds(OVER_THE_70_PERCENT_GATE);
     let _first = t.start();
-    sleep(Duration::from_secs(1));
+    let lock = t.state.join("admit.lock");
+    let free = (0..10)
+        .filter(|_| {
+            sleep(Duration::from_millis(200));
+            Command::new("flock").args(["-n"]).arg(&lock).arg("true").status().unwrap().success()
+        })
+        .count();
+    assert!(free >= 7, "the lock was free {free} of 10 times while the first job waited");
     fs::remove_file(t.slice.join("memory.stat")).unwrap();
     let t0 = Instant::now();
     let status = t.start().exits_within(Duration::from_secs(8));
