@@ -210,7 +210,7 @@ fn loop_prompt(args: &str) -> &str {
     static TRAILING_EVERY: OnceLock<Regex> = OnceLock::new();
     let every = TRAILING_EVERY.get_or_init(|| {
         let units = "s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?";
-        Regex::new(&format!(r"\s+every\s+\d+\s*(?:{units})\s*\z")).expect("valid regex")
+        Regex::new(&format!(r"(?i)\s+every\s+\d+\s*(?:{units})\s*[[:punct:]]*\s*\z")).expect("valid regex")
     });
     let args = args.trim();
     let is_interval = |token: &str| {
