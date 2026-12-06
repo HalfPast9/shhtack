@@ -88,8 +88,7 @@ const PHRASES: [Phrase; 7] = [
     },
 ];
 
-/// shhri-mode's "Skills agents run themselves": a nudge for one asks the agent to run it, not to offer it.
-const AGENT_RUNS: [&str; 5] = ["architect", "blast-radius", "interrogate", "show-me-your-work", "no-comments"];
+const SKILLS_AGENTS_RUN_THEMSELVES: [&str; 5] = ["architect", "blast-radius", "interrogate", "show-me-your-work", "no-comments"];
 
 struct Nudge {
     skill: &'static str,
@@ -151,7 +150,6 @@ fn classify(text: &str) -> Option<&'static str> {
     classes().iter().find(|(_, re)| re.is_match(text)).map(|(name, _)| *name)
 }
 
-/// The PHRASES entries a normalized prompt fits, in order.
 fn phrases(text: &str, first_prompt: bool) -> impl Iterator<Item = &'static Phrase> + '_ {
     static COMPILED: OnceLock<Vec<Regex>> = OnceLock::new();
     let compile = |p: &str| Regex::new(p).expect("valid regex");
@@ -162,15 +160,16 @@ fn phrases(text: &str, first_prompt: bool) -> impl Iterator<Item = &'static Phra
             Scope::LaterPrompt => !first_prompt,
             Scope::AnyPrompt => true,
         };
-        // Compiling a regex costs more than matching one, so `unless` compiles only when needed.
         let fits = in_scope && when.is_match(text) && !p.unless.is_some_and(|u| compile(u).is_match(text));
         fits.then_some(p)
     })
 }
 
-/// The prompt without what Shri pasted or quoted: Claude Code puts a paste between
-/// `<pasted_content id="…">` and `</pasted_content id="…">` lines, and a quote starts with `>`.
-fn own_words(prompt: &str) -> String {
+fn is_slash_command(prompt: &str) -> bool {
+    prompt.trim_start_matches(py::is_space).starts_with('/')
+}
+
+fn without_pastes_or_quotes(prompt: &str) -> String {
     static PASTE: OnceLock<Regex> = OnceLock::new();
     let paste = PASTE.get_or_init(|| Regex::new(r"(?s)<pasted_content\b[^>]*>.*?(</pasted_content\b[^>]*>|\z)").expect("valid regex"));
     let unpasted = paste.replace_all(prompt, "\n");
@@ -211,8 +210,7 @@ pub fn run(event: &Value) -> Option<Value> {
     };
     let now_f = py::num(&now);
     let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
-    // A slash command's arguments go to the command, so no trigger reads them.
-    let typed = (!prompt.trim_start_matches(py::is_space).starts_with('/')).then(|| normalize(&own_words(prompt)));
+    let typed = (!is_slash_command(prompt)).then(|| normalize(&without_pastes_or_quotes(prompt)));
     let cwd = match str_field(event, "cwd") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir().expect("cwd"),
@@ -222,12 +220,11 @@ pub fn run(event: &Value) -> Option<Value> {
     let base = data_dir();
     let state_path = base.join("sessions.json");
     let log = base.join("corrections.jsonl");
-    // Chats submitting at once each run this hook: one at a time, or the last write drops the others'.
-    let _state_lock = lock(&base.join("state.lock"));
+    let _state_guard = lock_exclusive(&base.join("state.lock"));
     let mut sessions: Vec<(String, Json)> = match load_json(&state_path) {
         Some(Json::Obj(stored)) => stored
             .into_iter()
-            .filter_map(|(sid, s)| Some((sid, session_record(s)?)))
+            .filter_map(|(sid, s)| Some((sid, repaired_session(s)?)))
             .filter(|(_, s)| now_f - s.key("last").num() <= SESSION_TTL)
             .collect(),
         _ => Vec::new(),
@@ -244,7 +241,6 @@ pub fn run(event: &Value) -> Option<Value> {
     let first_prompt = existing.is_none();
 
     let mut by_priority: Vec<Nudge> = Vec::new();
-    // The gap goes first: this prompt resets "last", so it can't wait for a later one.
     let last = session.key("last").num();
     if !first_prompt && now_f - last >= KETCHUP_GAP && worked_while_away(event.get("transcript_path"), last, now_f).unwrap_or(true) {
         by_priority.push(Nudge {
@@ -316,7 +312,7 @@ pub fn run(event: &Value) -> Option<Value> {
     write_json(&state_path, &Json::Obj(sessions));
 
     let Nudge { skill, context, why } = nudge?;
-    let ask = if AGENT_RUNS.contains(&skill) {
+    let ask = if SKILLS_AGENTS_RUN_THEMSELVES.contains(&skill) {
         format!("shhri-mode has you run /pstack:{skill} yourself rather than offer it: read its SKILL.md and follow it.")
     } else {
         format!("End your reply with this line, unless it plainly doesn't fit: Skill: /pstack:{skill} \u{2014} {why}")
@@ -326,7 +322,6 @@ pub fn run(event: &Value) -> Option<Value> {
 
 fn worked_while_away(transcript: Option<&Value>, since: f64, now: f64) -> Option<bool> {
     let file = fs::File::open(transcript?.as_str()?).ok()?;
-    // A line that isn't UTF-8 is read lossily rather than ending the scan.
     let worked = BufReader::new(file).split(b'\n').map_while(Result::ok).any(|bytes| {
         let line = String::from_utf8_lossy(&bytes);
         if !line.contains(r#""type":"assistant""#) {
@@ -415,9 +410,7 @@ fn read_text(path: &Path) -> std::io::Result<Result<String, ()>> {
     Ok(String::from_utf8(bytes).map(|t| t.replace("\r\n", "\n").replace('\r', "\n")).map_err(|_| ()))
 }
 
-/// A stored session with every field run() reads, or None when it has no numeric "last". A
-/// malformed field gets a new session's value, so a bad record can't stop the hook.
-fn session_record(mut record: Json) -> Option<Json> {
+fn repaired_session(mut record: Json) -> Option<Json> {
     let is_number = |v: Option<&Json>| matches!(v, Some(Json::Leaf(Value::Number(_))));
     if !matches!(record, Json::Obj(_)) || !is_number(record.get("last")) {
         return None;
@@ -439,8 +432,7 @@ fn load_json(path: &Path) -> Option<Json> {
     Json::parse(&read_text(path).ok()?.ok()?)
 }
 
-/// An exclusive flock on `path`, held until the returned file is dropped.
-fn lock(path: &Path) -> fs::File {
+fn lock_exclusive(path: &Path) -> fs::File {
     let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).expect("open state lock");
     file.lock().expect("lock state");
     file

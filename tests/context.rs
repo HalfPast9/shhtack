@@ -325,9 +325,8 @@ fn bad_stored_records_are_skipped() {
     assert_eq!(fs::read_to_string(&state).unwrap(), r#"{"a": {"last": 1000200, "prompts": 1, "nudged": []}}"#);
 }
 
-/// Starts one hook run per chat, then releases every stdin at once so the runs overlap.
 fn burst(t: &Nudges, chats: usize, prompt: &str, now: i64) -> Vec<String> {
-    let (children, stdins): (Vec<_>, Vec<_>) = (0..chats)
+    let (children, held_stdins): (Vec<_>, Vec<_>) = (0..chats)
         .map(|i| {
             let mut child = Command::new(BIN)
                 .arg("prompt_nudges")
@@ -343,7 +342,7 @@ fn burst(t: &Nudges, chats: usize, prompt: &str, now: i64) -> Vec<String> {
             (child, stdin)
         })
         .unzip();
-    drop(stdins);
+    drop(held_stdins);
     children.into_iter().map(|c| String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap()).collect()
 }
 
@@ -398,7 +397,6 @@ fn each_skill_once_per_chat() {
 
 #[test]
 fn the_away_ketchup_goes_before_a_phrase() {
-    // This prompt resets the chat's last-seen time, so the gap can't wait; a phrase fits again later.
     let t = Nudges::new();
     t.prompt("start the sim run");
     let nudge = t.prompt_at("how does the sim work", "s1", 1_000_000 + 4 * 3600);
