@@ -33,7 +33,8 @@ stale() {
 }
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-event=$(cat)
+cat > "$CLAUDE_PLUGIN_DATA/stdin"
+event=$(cat "$CLAUDE_PLUGIN_DATA/stdin")
 printf '%s\n' "$event" >> "$CLAUDE_PLUGIN_DATA/events.jsonl"
 seen=$(wc -l < "$CLAUDE_PLUGIN_DATA/events.jsonl")
 field() { printf '%s' "$event" | jq -r "$1"; }
@@ -197,6 +198,7 @@ now_needs_usable_unix_seconds() {
     && shook prompt_nudges --side cand --now 999999999999 "$cases/hello" | grep -q " now=999999999999'$" \
     && shook prompt_nudges --side cand --now 1.5 "$cases/hello" | grep -q " now=1.5'$"
 }
+call_count() { find "$sev/hook" -mindepth 1 -maxdepth 1 -name 'call-*' | wc -l; }
 helper_refuses() {
   local want=$1 helper=$2 err
   shift 2
@@ -232,9 +234,12 @@ relative_baseline_is_kept_absolute() {
   ! (cd "$other" && SHHTACK_VERIFY_RUN=$rrun SHHTACK_VERIFY_BASELINE=. "$bin/hook" prompt_nudges "$cases/hello" > /dev/null 2>&1)
 }
 session_keeps_its_sides() {
+  local n
   shook prompt_nudges --session one-side --side cand "$cases/hello" > /dev/null \
     && [ "$(shook prompt_nudges --session one-side --side cand "$cases/hello" | grep -c ' seen=2 ')" = 1 ] \
+    && n=$(call_count) \
     && helper_refuses "--side" hook prompt_nudges --session one-side "$cases/hello" \
+    && [ "$(call_count)" = "$n" ] \
     && shook prompt_nudges --session two-sides "$cases/hello" > /dev/null \
     && helper_refuses "--side" hook prompt_nudges --session two-sides --side base "$cases/hello"
 }
@@ -431,7 +436,6 @@ a_link_out_of_scratch_is_refused() {
   rm -f -- "$tmp/claude.log"
   ! live --cwd "$lscratch/out-link" "$cases/hello" > /dev/null 2>&1 && [ ! -e "$tmp/claude.log" ]
 }
-call_count() { find "$sev/hook" -mindepth 1 -maxdepth 1 -name 'call-*' | wc -l; }
 each_option_once() {
   local opt
   for opt in "--cwd main" "--said hi" "--session once" "--now 1000" "--side cand" "--corpus $tmp/two.jsonl"; do
@@ -501,6 +505,17 @@ odd_json_reads_as_json() {
   for c in jsonarray hsostring pdnumber ctxnumber reasonnumber; do printf '%s\n' "$c" > "$cases/$c"; done
   [ "$(shook no_merge --side cand "$cases/jsonarray" "$cases/hsostring" "$cases/pdnumber" "$cases/ctxnumber" \
       "$cases/reasonnumber" | cut -d' ' -f3 | paste -sd' ')" = "JSON JSON JSON JSON DENY" ]
+}
+corpus_counts_a_timeout_as_a_timeout() {
+  printf '%s\n' '{"want":"allow","cmd":"timesout"}' > "$tmp/timesout.jsonl"
+  shook heavy_commands --corpus "$tmp/timesout.jsonl" | grep -q '^MISMATCH #1 cand want=allow got=TIMEOUT '
+}
+an_event_is_sent_byte_for_byte() {
+  local d
+  printf '{"hook_event_name": "PreToolUse",\r"tool_input": {"command": "ls \377"}}\n' > "$cases/raw-event"
+  shook no_merge --event --side cand "$cases/raw-event" > /dev/null 2>&1 || true
+  d=$(ls -dt "$sev"/hook/call-* | head -1)
+  cmp -s "$cases/raw-event" "$d/1-raw-event/event.json" && cmp -s "$cases/raw-event" "$d/cand/stdin"
 }
 corpus_counts_a_deny_that_crashed_as_a_crash() {
   printf '%s\n' '{"want":"deny","cmd":"denycrash"}' > "$tmp/denycrash.jsonl"
@@ -615,6 +630,8 @@ check "a CR in a case file or a --corpus cmd reaches the event exactly" a_cr_rea
 check "a hook that times out reads TIMEOUT, and the call goes on" a_timeout_says_so
 check "JSON of another shape reads as JSON, and a deny with an odd reason as DENY" odd_json_reads_as_json
 check "--corpus counts a deny with a non-zero exit as a crash" corpus_counts_a_deny_that_crashed_as_a_crash
+check "--corpus counts a timeout as TIMEOUT" corpus_counts_a_timeout_as_a_timeout
+check "--event sends the case file's bytes as they are" an_event_is_sent_byte_for_byte
 check "no_attribution reads no output as ALLOW" no_attribution_reads_quiet_as_allow
 check "oracle --run and live refuse a dir whose name only starts with the scratch dir's" a_dir_named_like_scratch_is_outside_it
 check "oracle --run checks the cwd before each case" oracle_checks_the_cwd_before_each_case
