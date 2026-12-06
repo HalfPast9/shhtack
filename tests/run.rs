@@ -8,7 +8,6 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const OVER_THE_70_PERCENT_GATE: u64 = 75;
-const PAST_THE_40_PERCENT_HEADROOM: u64 = 50;
 const RUN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bin/shhtack-run");
 
 fn has_user_systemd() -> bool {
@@ -172,7 +171,6 @@ fn waits_10_s_after_the_last_job_even_with_headroom() {
 fn an_admission_time_with_a_leading_zero_is_read_as_decimal() {
     let Some(t) = Admission::setup("zero") else { return };
     t.procs(&format!("{}\n", std::process::id()));
-    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
     t.admitted("0999\n");
     let before = now();
     let out = t.command().output().unwrap();
@@ -225,7 +223,6 @@ fn waits_for_a_job_admitted_but_not_in_the_slice_yet() {
     // hadn't reached the slice when the second checked. The admitted pid closes that window.
     let Some(t) = Admission::setup("admitted") else { return };
     t.procs("");
-    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
     t.admitted(&format!("{} {}\n", now(), std::process::id()));
     let mut proc = t.start();
     assert!(
@@ -238,7 +235,6 @@ fn waits_for_a_job_admitted_but_not_in_the_slice_yet() {
 fn waits_out_the_gap_while_a_job_still_runs() {
     let Some(t) = Admission::setup("busy") else { return };
     t.procs(&format!("{}\n", std::process::id()));
-    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
     let mut proc = t.start();
     assert!(
         proc.still_waiting_after(Duration::from_secs(3)),
