@@ -260,12 +260,11 @@ fn on_protected_branch(cwd: &str) -> bool {
 }
 
 fn pushes_to_protected(words: &[String], cwd: &Option<String>) -> bool {
-    // A quoted command (`bash -c "..."`, `sh -c '...'`) is one word: check it as a command too.
-    let pushes_inside = |word: &String| {
+    let quoted_word_pushes = |word: &String| {
         let inner = shlex_split(word).unwrap_or_else(|| py_split(word));
         inner != [word.clone()] && pushes_to_protected(&inner, cwd)
     };
-    if words.iter().any(|w| w.contains(' ') && pushes_inside(w)) {
+    if words.iter().any(|w| w.contains(' ') && quoted_word_pushes(w)) {
         return true;
     }
     let Some(git) = words.iter().position(|w| w == "git") else {
@@ -378,9 +377,6 @@ fn merge_problem(args: &str, transcript_path: Option<&Value>) -> Option<String> 
 }
 
 fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>) -> Option<String> {
-    // The merge rules read the text without heredoc bodies, which are stdin data (commit messages, PR
-    // bodies). Quoted strings stay checked, so `bash -c "gh pr merge 4"` is still caught. Pushes are looked
-    // for in the commands bash would run, and in the quoted words of those (`bash -c "git push origin main"`).
     let text = shell::strip_heredocs(command);
     for found in pr_merge().captures_iter(&text) {
         if let Some(problem) = merge_problem(&found["args"], transcript_path) {
@@ -694,7 +690,6 @@ mod tests {
 
     #[test]
     fn denies_a_command_bash_would_refuse() {
-        // This used to crash the hook (an open quote), which also denied it.
         let out = run(&json!({"tool_input": {"command": "cd \"open && git push"}})).expect("denied");
         let reason = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
         assert!(reason.contains("so running a command it can't read as bash (unterminated double quote"), "{reason}");

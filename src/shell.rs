@@ -9,16 +9,17 @@ use brush_parser::ast;
 use brush_parser::word::{Parameter, ParameterExpr, WordPiece, WordPieceWithSource};
 use brush_parser::{ParseError, ParserOptions, TokenizerError};
 
-/// One word of a simple command after quote removal. Expansions keep their source text (`$W`), except
-/// that a command substitution reads `$(…)`.
+/// One word of a simple command after quote removal, with its expansions unexpanded.
 #[derive(Debug, Default)]
 pub struct Word {
     pub text: String,
-    /// The variable, when the whole word is one (`$W`, `${W}`, `"$W"`).
-    pub var: Option<String>,
-    /// Some part of the word was quoted.
-    pub quoted: bool,
+    /// `$W`, `${W}`, `"$W"`
+    pub lone_var: Option<String>,
+    pub has_quotes: bool,
 }
+
+/// A command substitution's text in a word: its output is unknown, and its source isn't the word.
+const SUBSTITUTION_OUTPUT: &str = "$(…)";
 
 /// A simple command bash may run: its `NAME=value` assignments and its words.
 #[derive(Debug, Default)]
@@ -28,7 +29,7 @@ pub struct SimpleCommand {
 }
 
 /// How long reading may take: brush-parser backtracks exponentially on some malformed input (30 unclosed
-/// `(` take seconds), and a guard that doesn't answer lets the command through.
+/// `(` take about half a minute), and a guard that doesn't answer lets the command through.
 const READ_TIME: Duration = Duration::from_secs(2);
 /// Stack for each bracket or compound keyword. brush-parser recurses once per nesting level, so input
 /// nested past the default 8 MiB stack would overflow it and abort, letting the command through. A
@@ -37,10 +38,7 @@ const READ_TIME: Duration = Duration::from_secs(2);
 const STACK_PER_OPENER: usize = 16 << 10;
 const MAX_STACK: usize = 1 << 30;
 
-/// Every simple command bash would run for `script`, in order, including those in `$(...)`, backticks,
-/// `<(...)`, unquoted heredoc bodies, compound commands and function bodies. Comments, single-quoted text,
-/// quoted-delimiter heredoc bodies and arithmetic are data. Err says why the script couldn't be read:
-/// bash refuses it too, or it's too deeply nested or too slow to read.
+/// Every simple command bash would run for `script`, in order. Err says why it couldn't be read.
 pub fn commands(script: &str) -> Result<Vec<SimpleCommand>, String> {
     let openers = script.bytes().filter(|b| b"({[`".contains(b)).count()
         + script
@@ -242,7 +240,7 @@ impl Walk {
                 let (ast::AssignmentName::VariableName(name) | ast::AssignmentName::ArrayElementName(name, _)) = &a.name;
                 if !before_name {
                     let arg = self.word(w)?;
-                    simple.words.push(Word { var: None, ..arg });
+                    simple.words.push(Word { lone_var: None, ..arg });
                 }
                 simple.assignments.push((name.clone(), value));
                 Ok(())
@@ -262,7 +260,7 @@ impl Walk {
             },
             _ => &[],
         };
-        word.var = match inner {
+        word.lone_var = match inner {
             [p] => match &p.piece {
                 WordPiece::ParameterExpansion(ParameterExpr::Parameter { parameter: Parameter::Named(n), indirect: false }) => Some(n.clone()),
                 _ => None,
@@ -272,37 +270,27 @@ impl Walk {
         Ok(word)
     }
 
-    /// Append the pieces' text to `word`, and read the commands in their substitutions.
-    fn pieces(&mut self, pieces: &[WordPieceWithSource], src: &str, word: &mut Word) -> Result<(), String> {
+        fn pieces(&mut self, pieces: &[WordPieceWithSource], src: &str, word: &mut Word) -> Result<(), String> {
         for p in pieces {
             let source = src.get(p.start_index..p.end_index).unwrap_or("");
             match &p.piece {
                 WordPiece::Text(t) => word.text.push_str(t),
                 WordPiece::SingleQuotedText(t) | WordPiece::AnsiCQuotedText(t) => {
-                    word.quoted = true;
+                    word.has_quotes = true;
                     word.text.push_str(t);
                 }
                 WordPiece::DoubleQuotedSequence(inner) | WordPiece::GettextDoubleQuotedSequence(inner) => {
-                    word.quoted = true;
+                    word.has_quotes = true;
                     self.pieces(inner, src, word)?;
                 }
                 WordPiece::EscapeSequence(e) => word.text.push_str(e.strip_prefix('\\').unwrap_or(e)),
-                // Its output isn't known, and its source isn't the word's text: a commit message read
-                // from a heredoc there would read as commands.
                 WordPiece::CommandSubstitution(s) | WordPiece::BackquotedCommandSubstitution(s) => {
-                    word.text.push_str("$(…)");
+                    word.text.push_str(SUBSTITUTION_OUTPUT);
                     self.script(s)?;
                 }
                 WordPiece::ParameterExpansion(e) => {
                     word.text.push_str(source);
-                    // `${x:-$(cmd)}`: the default can run a command.
-                    let inner = match e {
-                        ParameterExpr::UseDefaultValues { default_value: v, .. }
-                        | ParameterExpr::AssignDefaultValues { default_value: v, .. }
-                        | ParameterExpr::UseAlternativeValue { alternative_value: v, .. } => v.as_deref(),
-                        _ => None,
-                    };
-                    if let Some(v) = inner {
+                    if let Some(v) = default_or_alternative(e) {
                         let pieces = brush_parser::word::parse(v, &options()).map_err(|e| e.to_string())?;
                         self.pieces(&pieces, v, &mut Word::default())?;
                     }
@@ -321,6 +309,16 @@ impl Walk {
     fn arithmetic(&mut self, e: &ast::UnexpandedArithmeticExpr) -> Result<(), String> {
         let pieces = brush_parser::word::parse_heredoc(&e.value, &options()).map_err(|e| e.to_string())?;
         self.pieces(&pieces, &e.value, &mut Word::default())
+    }
+}
+
+/// `${x:-$(cmd)}`
+fn default_or_alternative(e: &ParameterExpr) -> Option<&str> {
+    match e {
+        ParameterExpr::UseDefaultValues { default_value: v, .. }
+        | ParameterExpr::AssignDefaultValues { default_value: v, .. }
+        | ParameterExpr::UseAlternativeValue { alternative_value: v, .. } => v.as_deref(),
+        _ => None,
     }
 }
 
