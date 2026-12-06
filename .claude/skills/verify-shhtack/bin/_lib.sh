@@ -1,5 +1,5 @@
 set -eu
-unset CARGO_TARGET_DIR
+unset CARGO_TARGET_DIR CDPATH
 
 die() { printf 'verify-shhtack: %s\n' "$*" >&2; exit 1; }
 
@@ -18,6 +18,7 @@ baseline_root() {
     common=$(git -C "$SKILL_DIR" rev-parse --path-format=absolute --git-common-dir) || die "not inside a shhtack checkout"
     root=$(dirname "$common")
   fi
+  root=$(cd -- "$root" && pwd -P) || die "no such baseline directory: $root"
   git -C "$root" rev-parse --git-dir >/dev/null 2>&1 || die "baseline $root is not a git checkout; SHHTACK_VERIFY_BASELINE must be one"
   printf '%s\n' "$root"
 }
