@@ -165,6 +165,31 @@ fn a_newline_in_a_field_stays_on_one_line() {
 }
 
 #[test]
+fn a_carriage_return_in_a_field_stays_on_one_line() {
+    let mut input = session();
+    input["model"]["display_name"] = "Test\rModel".into();
+    let out = render("carriage", input, &[]);
+    assert!(out.lines().next().unwrap().starts_with(" CLAUDE  Test Model  "), "{out:?}");
+}
+
+#[test]
+fn spaces_around_a_field_are_kept() {
+    let mut input = session();
+    input["model"]["display_name"] = " Test Model ".into();
+    let out = render("spaces", input, &[]);
+    assert!(out.lines().next().unwrap().starts_with(" CLAUDE   Test Model   "), "{out:?}");
+}
+
+#[test]
+fn under_two_percent_used_the_window_reads_as_400k() {
+    let mut input = session();
+    input["context_window"]["used_percentage"] = serde_json::json!(1);
+    input["context_window"]["total_input_tokens"] = serde_json::json!(2000);
+    let out = render("small", input, &[]);
+    assert!(out.lines().nth(1).unwrap().contains("free 365k"), "{out}");
+}
+
+#[test]
 fn shows_the_weekly_limit_under_half() {
     let mut input = session();
     input["rate_limits"]["seven_day"]["used_percentage"] = 12.3.into();

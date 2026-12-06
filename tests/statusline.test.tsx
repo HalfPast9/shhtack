@@ -476,8 +476,10 @@ test('a 256-colour index or RGB value out of range draws no invalid colour', asy
   agents(on, [])
   await view($)
 
-  const { texts } = await textsOf($, '\x1b[38;5;300mA\x1b[0m \x1b[38;2;300;0;0mB')
+  const { texts } = await textsOf($, '\x1b[38;5;300mA\x1b[0m \x1b[38;2;300;0;0mB\x1b[0m \x1b[38;5;256mC\x1b[0m \x1b[38;5;255mD')
   expect(texts.find(t => t.text === 'A')?.props.color).toBeUndefined()
+  expect(texts.find(t => t.text === 'C')?.props.color).toBeUndefined()
+  expect(texts.find(t => t.text === 'D')?.props.color).toBe('#eeeeee')
   expect(texts.find(t => t.text === 'B')?.props.color).toBe('#ff0000')
 })
 
@@ -527,4 +529,51 @@ test('a foreign line whose dim run holds the folder and a separator splits there
   const cards = await cardLines($)
   expect(cards).toContain('Working folder: ~/app')
   expect(cards).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
+})
+
+test('an 8-bit control character in an agent field is drawn as a space', async ($, on) => {
+  agents(on, [{ ...EXPLORER, description: 'line one\x85line two' }])
+  await view($, 'a1')
+
+  const [top] = await rowsOf($)
+  expect(top).toContain(' line one line two │')
+})
+
+test('a fractional padding rounds down, and a large one is kept', async ($, on) => {
+  agents(on, [], { statusLine: { type: 'command', command: 'x', padding: 10.6 } })
+  await view($)
+
+  const ui = await $.ui.mount({ ...STATUS, props: { ...STATUS_PROPS, columns: 60 } })
+  expect((await ui.find({ key: 'statusline' }))?.props.paddingX).toBe(10)
+  expect((await ui.find({ key: 'row-0' }))?.text).toBe(`${MAIN_ROWS[0]?.slice(0, 39)}…`)
+  await ui.unmount()
+})
+
+test('a negative padding counts as none', async ($, on) => {
+  agents(on, [], { statusLine: { type: 'command', command: 'x', padding: -4 } })
+  await view($)
+
+  const ui = await $.ui.mount({ ...STATUS, props: STATUS_PROPS })
+  expect((await ui.find({ key: 'statusline' }))?.props.paddingX).toBe(0)
+  expect((await ui.find({ key: 'row-0' }))?.text).toBe(MAIN_ROWS[0])
+  await ui.unmount()
+})
+
+test('a text symbol made emoji by VS16 counts two cells', async ($, on) => {
+  agents(on, [])
+  await view($)
+  const heart = '\u2764\ufe0f'
+  const text = SCRIPT_OUTPUT.replace('~/code/app', `~/${heart}`)
+  const row = MAIN_ROWS[0]?.replace('~/code/app', `~/${heart}`) ?? ''
+
+  expect((await rowsOf($, { text, columns: [...row].length }))[0]).toBe(row)
+  expect((await rowsOf($, { text, columns: [...row].length - 1 }))[0]).toEndWith('…')
+})
+
+test('a foreign line with a dim-wrapped separator but no lone dim │ reads its folder as main does', async ($, on) => {
+  agents(on, [])
+  await view($)
+  await rowsOf($, { text: '\x1b[1mOpus\x1b[0m \x1b[2m~/a│b\x1b[0m\x1b[2m │ \x1b[0m42% 84k \x1b[2m │ \x1b[0m5h 67% ↻2h10m' })
+
+  expect(await cardLines($)).toContain('Working folder: ~/a')
 })
