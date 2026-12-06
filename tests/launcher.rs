@@ -297,6 +297,26 @@ fn a_failed_build_runs_again_only_after_a_change() {
 }
 
 #[test]
+fn a_killed_build_or_a_stale_binary_builds_again() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let killed_once = |product: &Path| {
+        format!("[ -e \"$0.ran\" ] || {{ touch \"$0.ran\"; exit 137; }}\nbin=$CARGO_TARGET_DIR/release/shhtack-hooks\n[ \"$1\" = build ] && cp '{}' \"$bin\"\nexit 0", product.display())
+    };
+    let stale = Plugin::checkout("killed stale");
+    stale.install_hooks();
+    assert_guard_runs("before", &stale);
+    stale.cargo(&killed_once(Path::new(HOOKS)));
+    fs::File::options().write(true).open(stale.root.join("src/main.rs")).unwrap().set_modified(SystemTime::now()).unwrap();
+    denial("stale, killed", &stale.run("no_merge", "ls"));
+    assert_eq!(stale.run("no_merge", "ls"), "", "stale, after the killed build");
+
+    let missing = Plugin::cached("killed missing");
+    missing.cargo(&killed_once(Path::new(HOOKS)));
+    denial("missing, killed", &missing.run("no_merge", "ls"));
+    assert_eq!(missing.run("no_merge", "ls"), "", "missing, after the killed build");
+}
+
+#[test]
 fn a_binary_that_never_answers_is_rebuilt_once() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::cached("never answers");
