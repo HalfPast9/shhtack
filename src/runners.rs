@@ -269,7 +269,6 @@ pub enum Runs {
     Unknown,
 }
 
-/// Whether a word's text holds an expansion the walk didn't resolve.
 pub fn unresolved(text: &str) -> bool {
     text.contains(['$', '`'])
 }
