@@ -418,6 +418,21 @@ fn a_loops_command_firing_leaves_the_away_clock() {
     }
 }
 
+fn self_paced_firings_leave_the_away_clock(opener: &str) {
+    let t = Nudges::new();
+    t.prompt_at("fix the build", "a", 1_000);
+    t.prompt_at(opener, "a", 1_060);
+    for k in 1..=3 {
+        assert_eq!(t.prompt_at("/loop check the deploy", "a", 1_060 + k * 3_600), "", "{opener}");
+    }
+    assert!(t.prompt_at("ok", "a", 1_060 + 3 * 3600 + 20 * 60).contains("/pstack:ketchup"), "{opener}");
+}
+
+#[test]
+fn a_self_paced_proactive_loop_fires_as_loop() {
+    self_paced_firings_leave_the_away_clock("/proactive check the deploy");
+}
+
 #[test]
 fn typing_the_command_a_self_paced_loop_runs_resets_the_away_clock() {
     let t = Nudges::new();
