@@ -111,8 +111,7 @@ summary() {
 import json, math, sys
 out, rc, hook, event = open(sys.argv[1], errors="replace").read(), sys.argv[2], sys.argv[3], sys.argv[4]
 
-def unparseable(path):
-    """Why serde_json, which the hooks parse with, rejects the event as a JSON object; None if it doesn't."""
+def serde_json_rejection(path):
     def number(s):
         if not math.isfinite(float(s)):
             raise ValueError(f"number out of range: {s[:20]}")
@@ -126,7 +125,7 @@ def unparseable(path):
         return str(e)[:100]
     return None if isinstance(ev, dict) else "not a JSON object"
 
-if not out.strip() and (why := unparseable(event)):
+if not out.strip() and (why := serde_json_rejection(event)):
     print(f"NOEVENT rc={rc} (no output; the hook can't parse the event: {why})"); sys.exit()
 if not out.strip():
     word = "ALLOW" if hook in ("no_merge", "heavy_commands", "no_attribution") else "SILENT"
