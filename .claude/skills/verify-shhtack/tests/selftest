@@ -264,6 +264,12 @@ noevent_matches_serde_jsons_depth_limit() {
   out=$("$bin/hook" prompt_nudges --event "$cases/depth-100000" 2>&1)
   [ "$(cut -d' ' -f3 <<< "$out" | paste -sd' ')" = "NOEVENT NOEVENT" ]
 }
+said_only_where_a_transcript_is_read() {
+  local h
+  for h in heavy_commands no_attribution session_start subagent_start after_search; do
+    refuses "--said" "$h" --said hi "$cases/hello" || { echo "  $h took --said"; return 1; }
+  done
+}
 parallel_calls_are_separate_chats() {
   local k out=$tmp/parallel
   mkdir -p "$out"
@@ -485,6 +491,7 @@ check "--now with --event is refused" refuses "--now" prompt_nudges --event --no
 check "--session outside letters, digits, _ and - is refused" session_names_outside_the_charset_refused
 check "a --session call that fails its checks doesn't fix the session's side" a_failed_first_call_leaves_the_session_open
 check "an event nested deeper than serde_json reads (128 levels) is NOEVENT, 127 levels is read" noevent_matches_serde_jsons_depth_limit
+check "--said on a hook that never reads the transcript is refused" said_only_where_a_transcript_is_read
 check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
 check "doctor checks the run's baseline, not the default one" doctor_reports_the_runs_baseline
 check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats
