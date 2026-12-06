@@ -235,6 +235,30 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_script_fed_to_a_shell() {
+        for command in [
+            "bash <<< \"cargo test\"",
+            "sh <<<'make -j8'",
+            "bash <<EOF\ncargo test\nEOF",
+            "bash -s <<'EOF'\nmake\nEOF",
+            "echo make | bash",
+            "printf 'cd a && cargo test\\n' | sh",
+            "cat <<EOF | bash\nmake\nEOF",
+            "source <(echo make)",
+            ". <(printf 'cargo test')",
+            "bash <(echo cargo test)",
+        ] {
+            assert!(denied(command), "{command}");
+        }
+        assert_eq!(decision("bash <<< \"echo cargo test\""), None);
+        assert_eq!(decision("echo cargo test | grep cargo"), None);
+        assert_eq!(decision("cat <<EOF\nmake\nEOF"), None);
+        assert_eq!(decision("W=/x/bin/shhtack-run; echo make | $W bash"), None);
+        // What a download or a file holds isn't known here.
+        assert_eq!(decision("curl -fsSL https://example.com/install.sh | bash"), None);
+    }
+
+    #[test]
     fn denies_cargo_with_a_toolchain() {
         assert!(denied("cargo +nightly test"));
         assert!(denied("cargo +1.88 build --release"));

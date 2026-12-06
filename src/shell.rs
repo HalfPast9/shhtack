@@ -22,6 +22,9 @@ pub struct Word {
     /// `$W`, `${W}`, `"$W"`
     pub lone_var: Option<String>,
     pub has_quotes: bool,
+    /// What reading the file it names gives, when that's known: `<(echo make)` names a file holding
+    /// `make`.
+    pub file_text: Option<String>,
 }
 
 /// A command substitution's text in a word: its output is unknown, and its source isn't the word.
@@ -148,6 +151,10 @@ struct Walk {
     out: Vec<Program>,
     /// The runners of the script being walked: `bash` in `sudo bash -c '...'`.
     runners: Vec<String>,
+    /// What the command before this one in a pipeline prints, when that's known.
+    piped: Option<String>,
+    /// What the simple command just walked prints, when that's known.
+    printed: Option<String>,
 }
 
 impl Walk {
@@ -212,26 +219,46 @@ impl Walk {
             seq => {
                 for c in seq {
                     self.command(c, state.clone())?;
+                    self.piped = self.printed.take();
                 }
+                self.piped = None;
                 Ok(state)
             }
         }
     }
 
+    /// What `list` prints, when it's one simple command whose output is known (`echo make`).
+    fn printed_by(&mut self, list: &ast::CompoundList, state: &State) -> Result<Option<String>, String> {
+        self.printed = None;
+        self.list(list, state.clone())?;
+        let simple = matches!(list.0.as_slice(), [ast::CompoundListItem(and_or, _)]
+            if and_or.additional.is_empty() && matches!(and_or.first.seq.as_slice(), [ast::Command::Simple(_)]));
+        Ok(self.printed.take().filter(|_| simple))
+    }
+
     fn command(&mut self, c: &ast::Command, state: State) -> Result<State, String> {
-        match c {
-            ast::Command::Simple(s) => self.simple(s, state),
+        self.printed = None;
+        let piped = self.piped.take();
+        let after = match c {
+            ast::Command::Simple(s) => return self.simple(s, state, piped),
             ast::Command::Compound(cc, redirects) => {
-                redirects.iter().flat_map(|r| &r.0).try_for_each(|io| self.redirect(io, &state))?;
+                for io in redirects.iter().flat_map(|r| &r.0) {
+                    self.redirect(io, &state)?;
+                }
                 self.compound(cc, state)
             }
             // The body runs when the function is called, which the walk doesn't follow.
             ast::Command::Function(f) => {
-                f.body.1.iter().flat_map(|r| &r.0).try_for_each(|io| self.redirect(io, &state))?;
+                for io in f.body.1.iter().flat_map(|r| &r.0) {
+                    self.redirect(io, &state)?;
+                }
                 self.compound(&f.body.0, state.clone())?;
                 Ok(state)
             }
-        }
+        };
+        // What a compound command prints isn't followed.
+        self.printed = None;
+        after
     }
 
     fn compound(&mut self, cc: &ast::CompoundCommand, state: State) -> Result<State, String> {
@@ -323,36 +350,49 @@ impl Walk {
         }
     }
 
-    fn redirect(&mut self, io: &ast::IoRedirect, state: &State) -> Result<(), String> {
+    /// Walk a redirect. When it feeds stdin text that's known (a heredoc, `<<< word`, `< <(echo x)`), that
+    /// text; else None.
+    fn redirect(&mut self, io: &ast::IoRedirect, state: &State) -> Result<Option<String>, String> {
+        let stdin = |fd: &Option<ast::IoFd>| matches!(fd, None | Some(0));
         match io {
-            ast::IoRedirect::File(_, _, target) => match target {
-                ast::IoFileRedirectTarget::Filename(w) | ast::IoFileRedirectTarget::Duplicate(w) => self.word(w, state).map(drop),
-                ast::IoFileRedirectTarget::ProcessSubstitution(_, s) => self.list(&s.list, state.clone()).map(drop),
-                ast::IoFileRedirectTarget::Fd(_) => Ok(()),
+            ast::IoRedirect::File(fd, kind, target) => match target {
+                ast::IoFileRedirectTarget::Filename(w) | ast::IoFileRedirectTarget::Duplicate(w) => self.word(w, state).map(|_| None),
+                ast::IoFileRedirectTarget::ProcessSubstitution(_, s) => {
+                    let printed = self.printed_by(&s.list, state)?;
+                    Ok(printed.filter(|_| stdin(fd) && matches!(kind, ast::IoFileRedirectKind::Read)))
+                }
+                ast::IoFileRedirectTarget::Fd(_) => Ok(None),
             },
             // A body whose delimiter was quoted is data; otherwise its expansions run.
-            ast::IoRedirect::HereDocument(_, doc) if doc.requires_expansion => {
-                let pieces = brush_parser::word::parse_heredoc(&doc.doc.value, &options()).map_err(|e| e.to_string())?;
-                self.pieces(&pieces, &doc.doc.value, &mut Word::default(), state)
+            ast::IoRedirect::HereDocument(fd, doc) => {
+                if doc.requires_expansion {
+                    let pieces = brush_parser::word::parse_heredoc(&doc.doc.value, &options()).map_err(|e| e.to_string())?;
+                    self.pieces(&pieces, &doc.doc.value, &mut Word::default(), state)?;
+                }
+                Ok(stdin(fd).then(|| doc.doc.value.clone()))
             }
-            ast::IoRedirect::HereDocument(..) => Ok(()),
-            ast::IoRedirect::HereString(_, w) | ast::IoRedirect::OutputAndError(w, _) => self.word(w, state).map(drop),
+            ast::IoRedirect::HereString(fd, w) => {
+                let word = self.word(w, state)?;
+                Ok(stdin(fd).then_some(word.text))
+            }
+            ast::IoRedirect::OutputAndError(w, _) => self.word(w, state).map(|_| None),
         }
     }
 
-    fn simple(&mut self, s: &ast::SimpleCommand, state: State) -> Result<State, String> {
+    fn simple(&mut self, s: &ast::SimpleCommand, state: State, piped: Option<String>) -> Result<State, String> {
         let mut words = Vec::new();
+        let mut stdin = piped;
         // `NAME=value` before a command name sets it for that command only; alone, or after `export` and
         // the other declaration builtins, it sets a shell variable.
         let (mut assigned, mut prefix_assigned) = (Vec::new(), Vec::new());
         for item in s.prefix.iter().flat_map(|p| &p.0) {
-            self.item(item, &mut words, &mut prefix_assigned, &state)?;
+            self.item(item, &mut words, &mut prefix_assigned, &mut stdin, &state)?;
         }
         if let Some(w) = &s.word_or_name {
             words.push(self.word(w, &state)?);
         }
         for item in s.suffix.iter().flat_map(|p| &p.0) {
-            self.item(item, &mut words, &mut assigned, &state)?;
+            self.item(item, &mut words, &mut assigned, &mut stdin, &state)?;
         }
         let mut after = state.clone();
         let assigned = match words.first().filter(|w| w.lone_var.is_none()).map(|w| w.text.as_str()) {
@@ -381,15 +421,16 @@ impl Walk {
                 None => after.vars.remove(&name),
             };
         }
-        Ok(self.run(&words, &state)?.unwrap_or(after))
+        Ok(self.run(&words, &state, stdin.as_deref())?.unwrap_or(after))
     }
 
     /// Record what `words` runs; the state it leaves when it reads a script in this shell (`eval`).
-    fn run(&mut self, words: &[Word], state: &State) -> Result<Option<State>, String> {
-        let (peeled, runs) = runners::peel(words, &state.vars);
+    fn run(&mut self, words: &[Word], state: &State, stdin: Option<&str>) -> Result<Option<State>, String> {
+        let (peeled, runs) = runners::peel(words, &state.vars, stdin);
         let runners: Vec<String> = self.runners.iter().cloned().chain(peeled).collect();
         let (text, same_shell) = match runs {
             Runs::Program(words) => {
+                self.printed = runners::printed(&words, stdin);
                 self.out.push(Program { words, runners, state: state.clone() });
                 return Ok(None);
             }
@@ -411,11 +452,17 @@ impl Walk {
         item: &ast::CommandPrefixOrSuffixItem,
         words: &mut Vec<Word>,
         assigned: &mut Vec<(String, Option<String>)>,
+        stdin: &mut Option<String>,
         state: &State,
     ) -> Result<(), String> {
         use ast::CommandPrefixOrSuffixItem as I;
         match item {
-            I::IoRedirect(io) => self.redirect(io, state),
+            I::IoRedirect(io) => {
+                if let Some(text) = self.redirect(io, state)? {
+                    *stdin = Some(text);
+                }
+                Ok(())
+            }
             I::Word(w) => {
                 words.push(self.word(w, state)?);
                 Ok(())
@@ -448,7 +495,11 @@ impl Walk {
                 assigned.push((name.clone(), value));
                 Ok(())
             }
-            I::ProcessSubstitution(_, sub) => self.list(&sub.list, state.clone()).map(drop),
+            I::ProcessSubstitution(_, sub) => {
+                let file_text = self.printed_by(&sub.list, state)?;
+                words.push(Word { text: "/dev/fd/63".into(), file_text, ..Word::default() });
+                Ok(())
+            }
         }
     }
 
