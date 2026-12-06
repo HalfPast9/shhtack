@@ -64,6 +64,8 @@ printf '%s' "$event" | jq -c --arg side "$(cat "$root/side")" --argjson seen "$s
     else {hookSpecificOutput: {additionalContext: $r}} end'
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$stub/bin/shhtack-run"
+mkdir -p "$stub/src"
+printf 'fn main() {}\n' > "$stub/src/main.rs"
 chmod +x "$stub/bin/shhtack-hook" "$stub/bin/shhtack-run"
 echo base > "$stub/side"
 g -C "$stub" add -A
@@ -74,7 +76,7 @@ echo cand > "$stub/side"
 g -C "$stub" commit -q -am cand
 cand_sha=$(g -C "$stub" rev-parse HEAD)
 g -C "$stub" switch -q main
-SHHTACK_VERIFY_BASELINE=$stub prep "$cand_sha" 2> /dev/null
+SHHTACK_VERIFY_BASELINE=$stub prep "$cand_sha" 2> "$tmp/stub-prep.err"
 srun=${runs[1]}
 unset SHHTACK_VERIFY_BASELINE
 ln -s "$stub" "$tmp/stub-link"
@@ -543,6 +545,39 @@ oracle_checks_the_cwd_before_each_case() {
   ! s "$bin/oracle" --run --cwd "$scratch/sub" "$cases/swap" "$cases/touch" > /dev/null 2>&1 && [ ! -e "$tmp/outside/ran-here" ]
 }
 
+nested() {
+  python3 -I -c 'import sys; d = int(sys.argv[1]) - 1
+print("{\"hook_event_name\": \"UserPromptSubmit\", \"prompt\": \"catch me up\", \"x\": " + "[" * d + sys.argv[2] + "]" * d + "}")' "$@"
+}
+noevent_marks() { "$bin/hook" "$@" | grep -c '  << NOEVENT (' || true; }
+events_the_hook_cant_read_are_marked_noevent() {
+  local f
+  printf 'not json\n' > "$cases/not-json"
+  printf '[{"prompt": "catch me up"}]\n' > "$cases/array"
+  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up", "x": NaN}\n' > "$cases/nan"
+  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up", "x": 1e999}\n' > "$cases/huge"
+  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up \377"}\n' > "$cases/not-utf8.json"
+  nested 128 '"leaf"' > "$cases/depth-128"
+  nested 100000 '' > "$cases/depth-100000"
+  for f in not-json array nan huge not-utf8.json depth-128 depth-100000; do
+    [ "$(noevent_marks prompt_nudges --event "$cases/$f")" = 2 ] || { echo "  $f"; return 1; }
+  done
+}
+events_the_hook_reads_are_not_marked() {
+  nested 127 '"leaf"' > "$cases/depth-127"
+  [ "$(noevent_marks prompt_nudges --event "$cases/depth-127" "$cases/at-1000.json")" = 0 ] \
+    && [ "$(noevent_marks no_merge "$cases/hello")" = 0 ]
+}
+noevent_shows_whatever_the_decision() {
+  local h
+  for h in no_merge heavy_commands no_attribution prompt_nudges session_start; do
+    [ "$(noevent_marks "$h" --event "$cases/not-json")" = 2 ] || { echo "  $h"; return 1; }
+  done
+}
+a_side_whose_main_rs_differs_reads_unknown() {
+  [ "$(grep -c 'event probe .*unknown: .*src/main.rs no longer reads events' "$tmp/stub-prep.err")" = 2 ] \
+    && [ "$(shook prompt_nudges "$cases/hello" | grep -c '  << event read: unknown$')" = 2 ]
+}
 fake_run() {
   local d=$tmp/fake-run-$1 kv
   shift
@@ -645,6 +680,10 @@ check "--event sends the case file's bytes as they are" an_event_is_sent_byte_fo
 check "no_attribution reads no output as ALLOW" no_attribution_reads_quiet_as_allow
 check "oracle --run and live refuse a dir whose name only starts with the scratch dir's" a_dir_named_like_scratch_is_outside_it
 check "oracle --run checks the cwd before each case" oracle_checks_the_cwd_before_each_case
+check "an event the hook can't read (not JSON, not an object, NaN, out of range, not UTF-8, 128 levels deep) is marked NOEVENT" events_the_hook_cant_read_are_marked_noevent
+check "an event the hook reads (127 levels deep too) has no NOEVENT mark" events_the_hook_reads_are_not_marked
+check "NOEVENT marks every line, whatever the decision" noevent_shows_whatever_the_decision
+check "a side whose src/main.rs no longer reads events as the probe does reads unknown" a_side_whose_main_rs_differs_reads_unknown
 check "doctor fails a candidate worktree off the prepped commit" doctor_checks_the_candidate_commit
 check "cleanup removes only the run's own scratch dir" cleanup_removes_only_the_runs_scratch
 check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
