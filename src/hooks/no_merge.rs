@@ -724,17 +724,31 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
 
 /// Whether one of `programs` pushes to main, given what `command` changes for it. A program with a name
 /// the walk couldn't resolve (`$c 'git push origin main'`, where `c='bash -c'`) may be a shell, so its
-/// arguments that read as command lines count as scripts it runs.
+/// arguments that read as command lines count as scripts it runs. A program the walk can't read at all
+/// (`"${c[@]}"` after `read -a c`) is read the way main read the whole command.
 fn any_push(command: &str, programs: Vec<shell::Program>) -> bool {
+    let unknown: Vec<Arc<shell::Cwds>> = programs.iter().filter(|program| runs_unknown(&program.words)).map(|program| program.cwds.clone()).collect();
     let programs: Vec<GitProgram> = programs
         .into_iter()
         .map(|program| (program.words.into_iter().map(shell::Word::resolved).flat_map(|w| braces(&w)).collect(), program.cwds, program.git_env))
         .collect();
     let changes = changes(command, &programs);
-    programs.iter().any(|(words, cwds, git_env)| {
+    let main_reads_a_push = |cwd: &Option<String>| text_reading::any_push(command, cwd.clone(), &|words, cwd| pushes_to_protected(words, cwd, &[], &changes));
+    unknown.iter().any(|cwds| cwds.iter().any(main_reads_a_push)) || programs.iter().any(|(words, cwds, git_env)| {
         let scripts = || words[1..].iter().filter(|w| w.trim().contains(char::is_whitespace));
         cwds.iter().any(|cwd| pushes_to_protected(words, cwd, git_env, &changes) || (runners::unresolved(&words[0]) && scripts().any(|script| script_pushes(script, cwd))))
     })
+}
+
+/// Whether `words` is one expansion that may split into a whole command the walk can't read:
+/// `"${c[@]}"`, or `$c` or `$(...)` unquoted. The positional parameters (`"$@"` in a helper) come from its callers'
+/// arguments, which the walk reads where they're written.
+fn runs_unknown(words: &[shell::Word]) -> bool {
+    static POSITIONAL: OnceLock<Regex> = OnceLock::new();
+    let [word] = words else { return false };
+    runners::unresolved(&word.text)
+        && (!word.has_quotes || word.text.contains("[@]") || word.text.contains("[*]"))
+        && !re(&POSITIONAL, || r"\A\$\{?[@*0-9]".into()).is_match(&word.text)
 }
 
 /// Whether `script`, run as a command line from `cwd`, pushes to main. One the walk can't read (past
@@ -1165,6 +1179,32 @@ mod tests {
         for command in ["git status", "git log -1 --format=%s", "git -C \"$(git rev-parse --show-toplevel)\" status"] {
             check(&fx, command, "feat/x", None, None);
         }
+    }
+
+    #[test]
+    fn a_whole_command_the_walk_cannot_read_is_read_as_main_did() {
+        let fx = Fixture::new();
+        for command in [
+            "read -ra c <<< 'git push origin main'; \"${c[@]}\"",
+            "read c <<< 'git push origin main'; $c",
+            "mapfile -t c <<< 'git push origin main'; ${c[*]}",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        for command in [
+            "read -ra c <<< 'cargo build'; \"${c[@]}\"",
+            "c=(cargo build); c+=(--release); \"${c[@]}\"",
+            "eval \"$(ssh-agent -s)\"",
+            "$(cat cmd.txt)",
+            "retry() { \"$@\"; }; retry git status",
+            "run() { $@; }; run git status",
+            "c='git status'; $c",
+            "c=(git status); \"${c[@]}\"",
+            "\"$c\"",
+        ] {
+            check(&fx, command, "feat/x", None, None);
+        }
+        check(&fx, "read -ra c <<< 'git push'; \"${c[@]}\"", "main", None, DENY);
     }
 
     #[test]
