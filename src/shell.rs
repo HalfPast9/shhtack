@@ -37,7 +37,6 @@ impl Word {
         self.expanded.get_or_insert_default().push_str(expanded);
     }
 
-    /// The text with what the walk knows put in.
     pub fn expanded(&self) -> &str {
         self.expanded.as_deref().unwrap_or(&self.text)
     }
@@ -284,7 +283,6 @@ impl Walk {
         why
     }
 
-    /// Count `bytes` the walk keeps or copies against what it may.
     fn charge(&mut self, bytes: usize) -> Result<(), String> {
         match self.bytes_left.checked_sub(bytes) {
             Some(left) => {
@@ -632,7 +630,6 @@ impl Walk {
 
     fn run(&mut self, words: &[Word], state: &State, stdin: Option<&str>) -> Result<Option<State>, String> {
         let alias = words.first().filter(|w| !w.has_quotes && w.lone_var.is_none()).and_then(|w| self.aliases.get(&w.text));
-        // `"${a[@]}"`, `${a[*]}`: the items of an array the walk knows.
         let array = words.first().and_then(|w| {
             let name = w.text.strip_prefix("${")?.strip_suffix("[@]}").or_else(|| w.text.strip_prefix("${")?.strip_suffix("[*]}"))?;
             state.vars.get(&format!("{name}[@]"))
@@ -670,7 +667,6 @@ impl Walk {
         Ok(())
     }
 
-    /// Add a program to what bash runs, under the enclosing runners.
     fn keep(&mut self, words: Vec<Word>, state: &State, stdin: Option<&str>) -> Result<(), String> {
         if words[0].text == "shopt" && words.iter().any(|w| w.text == "lastpipe") {
             self.lastpipe = true;
@@ -698,7 +694,6 @@ impl Walk {
         Ok(())
     }
 
-    /// Walk `text` as a script inside this one, and what it leaves.
     fn nested_script(&mut self, text: &str, state: &State) -> Result<State, String> {
         if self.nested == MAX_NESTED_SCRIPTS {
             return Err(self.past(format!("it runs scripts inside scripts more than {MAX_NESTED_SCRIPTS} deep")));
@@ -849,7 +844,6 @@ impl Walk {
                 WordPiece::CommandSubstitution(s) | WordPiece::BackquotedCommandSubstitution(s) => {
                     self.echoed = None;
                     self.subshell(s, state)?;
-                    // One command: its output is what it echoed, less trailing newlines.
                     let output = self.echoed.take().filter(|_| !s.contains([';', '&', '|', '\n', '`', '$', '(', '<', '>']));
                     match output.as_deref().map(|o| o.trim_end_matches('\n')) {
                         Some(output) if one_word(output) => word.push(output, output),
@@ -962,7 +956,6 @@ fn set_unknowably(words: &[Word]) -> Vec<&str> {
     }
 }
 
-/// `text` as one shell word.
 fn quoted(text: &str) -> String {
     if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
         text.to_string()
@@ -984,7 +977,7 @@ fn cd(words: &[Word], state: &State) -> Option<Cwds> {
         return None;
     }
     let unknown = || Some(Cwds::from([Some(UNKNOWN_DIR.to_string())]));
-    // Options (`-P`, `-Le`, `-n`) up to `--` or the first operand; `pushd -2` rotates the stack.
+    // `pushd -2` rotates the stack, so a leading -N is not an option.
     let mut i = 0;
     let mut no_move = false;
     while let Some(w) = args.get(i).filter(|w| w.lone_var.is_none() && w.text.len() > 1 && w.text.starts_with('-')) {
@@ -1188,7 +1181,6 @@ fn heredoc_operator(command: &str, start: usize) -> Option<(usize, String, bool)
     Some((i.min(b.len()), delimiter, tabs))
 }
 
-/// Each line's start, by its text and by its text without leading tabs.
 struct Lines<'a> {
     command: &'a str,
     exact: HashMap<&'a str, Vec<usize>>,
@@ -1207,7 +1199,6 @@ impl<'a> Lines<'a> {
         Lines { command, exact, untabbed }
     }
 
-    /// Just past the first line from `from` on that ends a body delimited by `delimiter`.
     fn terminator(&self, delimiter: &str, tabs: bool, from: usize) -> Option<usize> {
         let starts = if tabs { &self.untabbed } else { &self.exact }.get(delimiter)?;
         let start = *starts.get(starts.partition_point(|&at| at < from))?;
@@ -1293,9 +1284,8 @@ mod tests {
         assert_eq!(strip_heredocs("cat <<EOF\nEOF x\nEOF \nEOF\nls"), "cat \nls");
         assert_eq!(strip_heredocs("cat <<E\"O\"F\nx\nEOF\nls\nE"), "cat \nls\nE");
         assert_eq!(strip_heredocs("cat <<EOF\"x\"\nbody\nEOFx\nls"), "cat \nls");
-        // Two on a line: the bodies follow one another.
         assert_eq!(strip_heredocs("cat <<A <<B\nx\nA\ny\nB\nls"), "cat  \nls");
-        // In quotes or a comment it starts no heredoc; in `$(...)` inside quotes it does.
+        // bash runs `$(...)` inside double quotes, so a heredoc there is real.
         assert_eq!(strip_heredocs("echo '<<EOF'\nls\nEOF"), "echo '<<EOF'\nls\nEOF");
         assert_eq!(strip_heredocs("# <<EOF\nls\nEOF"), "# <<EOF\nls\nEOF");
         assert_eq!(strip_heredocs("git commit -m \"$(cat <<'EOF'\nbody\nEOF\n)\""), "git commit -m \"$(cat \n)\"");
@@ -1319,10 +1309,8 @@ mod tests {
         // swallow what follows the real terminator.
         assert!(runs(&format!("cat <<'EOF'\n{pad}cat <<X\nEOF\ngit push origin main\n"), "git push origin main"));
         assert!(!runs(&format!("cat <<'EOF'\n{pad}git push origin main\nEOF\n"), "git push origin main"));
-        // A quote or a compound command across it.
         assert!(!runs(&format!("echo '\n{pad}git push origin main\n'\n"), "git push origin main"));
         assert!(runs(&format!("if true; then\n{pad}git push origin main\nfi\n"), "git push origin main"));
-        // A `\` line join across it.
         let joined = format!("echo {}\necho a \\\ngit push origin main\n", "p".repeat(PIECE - 10));
         assert!(runs(&joined, "echo a git push origin main"));
         assert!(runs(&format!("{pad}{pad}{pad}git push origin main"), "git push origin main"));

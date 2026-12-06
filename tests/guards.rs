@@ -113,7 +113,6 @@ fn memory_grows_with_the_input_not_with_commands_times_variables() {
     assert_eq!(reasoned("no_merge", &format!("{cds}{}", "true\n".repeat(2000)), Some(256 << 20)).0, "allow");
 }
 
-/// What a hook prints for `raw` on stdin, and whether it exited 0.
 fn raw_output(hook: &str, raw: &[u8]) -> (bool, String) {
     let mut child = Command::new(BIN).arg(hook).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(raw).unwrap();

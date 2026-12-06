@@ -247,7 +247,6 @@ fn pushes_from(words: &[String], cwd: &Option<String>, git_env: &[(String, Strin
     let git_dir = git_env.iter().rev().find(|(name, _)| name == "GIT_DIR").map(|(_, dir)| dir.clone());
     let mut repo = Repo { cwd: cwd.clone(), git_dir };
     let mut aliases: Vec<(String, String)> = Vec::new();
-    // git's own options, before its command.
     let mut i = git + 1;
     while let Some(word) = words.get(i) {
         let next = words.get(i + 1);
@@ -422,7 +421,6 @@ fn merge_problem(args: &str, transcript_path: Option<&Value>) -> Option<String> 
     None
 }
 
-/// What the merge, approve and API rules find in `text`.
 fn merge_rules(text: &str, transcript_path: Option<&Value>) -> Option<String> {
     for found in pr_merge().captures_iter(text) {
         if let Some(problem) = merge_problem(&found["args"], transcript_path) {
@@ -698,7 +696,6 @@ mod tests {
             check(&fx, &command, "main", None, DENY);
         }
         check(&fx, &format!("if true; then cd {o}; else cd {o}; fi; git push"), "main", None, None);
-        // The walk knows what `echo` prints.
         check(&fx, &format!("cd $(echo {o}) && git push"), "main", None, None);
         check(&fx, &format!("{{ cd {o}; }}; git push"), "main", None, None);
         check(&fx, &format!("cd {o} && (git push)"), "main", None, None);
