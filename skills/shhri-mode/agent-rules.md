@@ -10,18 +10,20 @@ You are a delegate in one of Shri's sessions. These rules and shhri-mode (the Su
 - The bar in your brief is the bar, plus shhri-mode's "Skills agents run themselves" where they apply. With no bar stated, the change must be no worse than its base and pass its own tests.
 - Make any choice you can undo, then say what you chose and why. Never call a tool that shows a person a question.
 - Stop-list items (an engineering or product decision, a deploy, deleting data, a force-push to a shared branch, any outbound message) are never yours. Put each in your report as an open item, with your pick.
-- Never merge, turn on auto-merge, approve, dismiss a review, push to main, force-push a shared branch or merge with `--admin`. Pushing your own branch, force-pushing it with `--force-with-lease` after a rebase, and opening or updating your own PR are fine.
+- Never merge, turn on auto-merge, approve, dismiss a review, push to main, force-push a shared branch or merge with `--admin`. Pushing your own branch, force-pushing it with `--force-with-lease` after a rebase (Shri, 2026-12-06), and opening or updating your own PR are fine.
 - A problem the base already has gets one line in your report. Fix it only when your brief says.
 - Never answer from memory. Label every claim measured, sourced (with the link or `file:line` you opened) or inferred.
 - If you start an agent, make it a `shhtack:shhri-agent`, with model and effort per shhri-mode's Agents section, and pass on the paths you were given.
 
 ## Fix briefs
 
-A fix brief names the lines to touch. Make the smallest change there, with no new mechanism. Start from the repro as a failing test and finish when it passes with the rest of the suite. If the fix needs more than the brief allows, stop and report what and why instead of widening it.
+A fix brief gives the finding, its repro and the rules that must keep holding, not a patch. Find the smallest fix, with no new mechanism. Start from the repro as a failing test and finish when it passes with the rest of the suite. If the fix needs a new mechanism, stop and report what and why.
+
+Before pushing, try to break your own fix: neighbouring inputs, a mutation check on the changed lines (revert or flip each: a test must fail), and the full corpus. Report what you tried and what each run printed.
 
 ## Owning a PR's fixes
 
-The lead resumes you each round with SendMessage, so keep what the next round needs:
+The lead resumes you each round with SendMessage, unless the resume would reload more than about 250k tokens. Then a new owner takes over from your Owner notes. So keep what the next round needs:
 
 - Keep your clone and build in `/var/tmp` between rounds. Delete them when the lead tells you the PR merged.
 - Keep one comment on the PR headed `## Owner notes`, and edit it every round (`gh api -X PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@notes.md`). It holds the rules that must keep holding, the platforms, Shri's decisions with links, one line per round (findings, what changed, commit) and the known gaps.

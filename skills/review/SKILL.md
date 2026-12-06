@@ -11,7 +11,7 @@ Reviewers try to break a change. A finding survives only when a run proves it. T
 
 ## Frame
 
-- **Scope**: what Shri names, else the PR's diff from its merge base with the base branch. For uncommitted work, copy the working tree into the review's own clone (Build once), never into a shared build.
+- **Scope**: what Shri names, else the PR's diff from its merge base with the base branch. A middle round's scope is the last round's fix commits (Finish line). For uncommitted work, copy the working tree into the review's own clone (Build once), never into a shared build.
 - **Intent**: restate it from Shri's message, the commits and the PR description (pstack's `in-your-own-words`). Ask Shri when it's unclear.
 - **Rules that must keep holding**: from the PR's Owner notes, when it has them.
 - **Corpus**: `/var/tmp/review/<repo>-<pr>/`. `cases/round-<n>/` holds every earlier round's repro scripts. Each takes the build's path as its first argument and exits non-zero while its finding reproduces. Cases are permanent: every later round reruns them all. Make the folder in round 1.
@@ -44,11 +44,33 @@ The moment verification ends, run shhri-mode's merit check on each kept finding.
 
 ## Finish line
 
-Rounds repeat until one ends with no verified findings. Every finding that passes the merit check is fixed in the PR, pre-existing and low ones included: no severity floor and no round cap. Shri deferred anything more on 2026-12-06. A finish line goes in this section and nowhere else.
+Shri adopted this on 2026-12-06 ([decision](https://github.com/HalfPast9/shhtack/pull/33#issuecomment-7460670982)).
+
+**What blocks the merge:**
+- in safety code, any finding the PR introduced;
+- elsewhere, an introduced finding rated medium or higher;
+- a finding the raters disagree on: the reviewer's severity tag and the lead's merit-check rating land on different sides of this bar.
+
+**Safety code** is:
+- the guards: `src/hooks/no_merge.rs`, `no_attribution.rs`, `heavy_commands.rs`, `src/shell.rs`, and the fail-closed crash handler in `src/main.rs`;
+- `bin/shhtack-hook` and `bin/shhtack-run`, and their tests (`tests/launcher.rs`, `run.rs`, `slice.rs`, `shim.rs`);
+- the critical-block path in `src/hooks/session_start.rs` and its preview test (`the_read_first_line_and_critical_block_fit_the_preview`).
+
+**Findings that don't block** (pre-existing ones, and lows outside safety code) are fixed in the same PR, but never hold up the merge. Any still open at merge go under the PR's Known gaps. There are no follow-up PRs.
+
+**Rounds:**
+- Round 1 is a full review of the scope.
+- A middle round reviews the last round's fix commits, plus the full corpus.
+- The last round before merge, once no blocker is open, is a full review by new reviewers. A blocker it finds starts another round.
+- After round 3, step back with pstack's architect: redesign the change or split the PR.
+
+**Merit check depth.** The lead reruns every finding. For a low, it runs the reviewer's repro script as it is. A blocker gets a full reproduction.
+
+**Who found it.** Tag every finding with who found it: the lead (its own tests, shhri-mode's Leading fix rounds) or a reviewer. If after 3 rounds the lead's attacks found nothing the reviewers missed, drop them from middle rounds. Final reviews keep them.
 
 ## Output
 
 - **Intent**: the restatement.
 - **Corpus**: the cases rerun, and each that failed.
-- **Findings**: for each, the command, its output, how it breaks the intent, its tags, and the reviewers that found it. Say "no verified findings" when none survive.
+- **Findings**: for each, the command, its output, how it breaks the intent, its tags, who found it (the lead or which reviewers), and whether it blocks the merge (Finish line). Say "no verified findings" when none survive.
 - **Dropped**: for each reviewer, the count of dropped findings and why.
