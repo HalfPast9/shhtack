@@ -617,8 +617,11 @@ fn try_lock_state(path: &Path) -> Option<fs::File> {
 
 fn write_json(path: &Path, value: &Json) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, value.dumps())?;
-    fs::rename(&tmp, path)
+    let written = fs::write(&tmp, value.dumps()).and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// How many entries of this class the log has for this repo within CORRECTION_WINDOW, and whether
