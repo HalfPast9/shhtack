@@ -92,8 +92,18 @@ fn unwrapped_heavy(script: &str) -> Result<Option<String>, shell::Unread> {
 
 fn prints_help(words: &[shell::Word], light: &Regex) -> bool {
     let args = &words[1..];
-    let own = &args[..args.iter().position(|w| !w.has_quotes && w.expanded() == "--").unwrap_or(args.len())];
-    own.iter().any(|w| !w.has_quotes && light.is_match(w.expanded()))
+    let mut own = &args[..args.iter().position(|w| !w.has_quotes && w.expanded() == "--").unwrap_or(args.len())];
+    // What follows the image of `docker run` and `docker create` is the container's own command line.
+    if matches!(file_name(words[0].expanded()), "docker" | "podman") {
+        if let Some(sub) = own.iter().position(|w| matches!(w.expanded(), "run" | "create")) {
+            let image = own[sub + 1..].iter().position(|w| !w.expanded().starts_with('-')).map_or(own.len(), |at| sub + 1 + at);
+            own = &own[..image];
+        }
+    }
+    // GNU make's -v is --version.
+    let version = file_name(words[0].expanded()) == "make" && matches!(args, [w] if !w.has_quotes && w.expanded() == "-v");
+    version
+        || own.iter().any(|w| !w.has_quotes && light.is_match(w.expanded()))
         || (own.len() == args.len() && args.last().is_some_and(|w| !w.has_quotes && w.expanded() == "-h"))
 }
 
