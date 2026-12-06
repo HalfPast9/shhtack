@@ -156,24 +156,35 @@ const PY_SPACE: &str = r"[\s\x1c-\x1f]";
 fn ignore_case(literal: &str) -> String {
     literal
         .chars()
-        .map(|c| {
-            if !c.is_ascii_alphabetic() {
-                return regex::escape(&c.to_string());
-            }
-            let lower = c.to_ascii_lowercase();
-            let extra = match lower {
-                'i' => "\u{130}\u{131}",
-                'k' => "\u{212a}",
-                's' => "\u{17f}",
-                _ => "",
-            };
-            format!("[{lower}{}{extra}]", lower.to_ascii_uppercase())
-        })
+        .map(|c| if c.is_ascii_alphabetic() { format!("[{}]", case_variants(c)) } else { regex::escape(&c.to_string()) })
         .collect()
 }
 
-/// A prompt Claude Code wrote, not Shri: one that opens with an injected tag or text.
+/// The characters that match `c` under that rule.
+fn case_variants(c: char) -> String {
+    if !c.is_ascii_alphabetic() {
+        return c.to_string();
+    }
+    let lower = c.to_ascii_lowercase();
+    let extra = match lower {
+        'i' => "\u{130}\u{131}",
+        'k' => "\u{212a}",
+        's' => "\u{17f}",
+        _ => "",
+    };
+    format!("{lower}{}{extra}", lower.to_ascii_uppercase())
+}
+
+/// A prompt Claude Code wrote, not Shri: one that opens with an injected tag or text. The regex only runs when the
+/// first character after whitespace could start one, since compiling it costs about 1 ms per hook process.
 fn injected(prompt: &str) -> bool {
+    let Some(opener) = prompt.trim_start_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)).chars().next() else {
+        return false;
+    };
+    let could_open = opener == '<' || INJECTED_TEXTS.iter().filter_map(|t| t.chars().next()).any(|first| case_variants(first).contains(opener));
+    if !could_open {
+        return false;
+    }
     static INJECTED_RE: OnceLock<Regex> = OnceLock::new();
     let injected = INJECTED_RE.get_or_init(|| {
         let tags: Vec<String> = INJECTED_TAGS.iter().map(|t| ignore_case(t)).collect();
@@ -225,7 +236,7 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
 /// interval in one live run, outside the skill's rules, so that loop's line is kept both ways.
 fn loop_firings(args: &str) -> Vec<String> {
     static EVERY: OnceLock<(Regex, Regex)> = OnceLock::new();
-    let (leading, trailing) = EVERY.get_or_init(|| {
+    let every = || EVERY.get_or_init(|| {
         let words = "secs?|seconds?|mins?|minutes?|hrs?|hours?|days?";
         let interval = format!(r"every\s+(?:\d+\s*(?:[smhd]|{words})|{words})");
         let leading = Regex::new(&format!(r"(?i)\A{interval}\s+")).expect("valid regex");
@@ -238,10 +249,10 @@ fn loop_firings(args: &str) -> Vec<String> {
     };
     let fixed = match args.split_once(char::is_whitespace) {
         Some((interval, rest)) if is_interval(interval) => Some(rest.trim_start()),
-        _ => leading
-            .find(args)
-            .map(|clause| &args[clause.end()..])
-            .or_else(|| trailing.find(args).map(|clause| &args[..clause.start()])),
+        _ => {
+            let (leading, trailing) = every();
+            leading.find(args).map(|clause| &args[clause.end()..]).or_else(|| trailing.find(args).map(|clause| &args[..clause.start()]))
+        }
     };
     [format!("/loop {args}")].into_iter().chain(fixed.map(str::to_string)).collect()
 }
@@ -1111,7 +1122,11 @@ mod tests {
         let swap = |text: &str| text.chars().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect::<String>();
         let openers = INJECTED_TAGS.iter().map(|tag| format!("<{tag}>")).chain(INJECTED_TEXTS.iter().map(|text| text.to_string()));
         for opener in openers {
-            for prompt in [opener.clone(), swap(&opener), format!(" \n\x1c{opener} and more")] {
+            let mut chars = opener.chars();
+            let first = chars.next().unwrap();
+            let rest: String = chars.collect();
+            let variants = case_variants(first).chars().map(|v| format!("{v}{rest}")).collect::<Vec<_>>();
+            for prompt in [opener.clone(), swap(&opener), format!(" \n\x1c{opener} and more")].into_iter().chain(variants) {
                 assert!(injected(&prompt), "{prompt:?}");
             }
         }
