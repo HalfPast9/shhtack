@@ -37,6 +37,8 @@ else
   CARGO_TARGET_DIR=$WORKTREE/target "$BASE_ROOT/bin/shhtack-run" \
     cargo build --release --locked --quiet --manifest-path "$WORKTREE/Cargo.toml" > "$RUN/evidence/build.log" 2>&1 \
     || die "build failed: $RUN/evidence/build.log"
+  # The launcher runs a binary only once it has checked it: let it check this one, as the first hook would.
+  echo '{}' | "$WORKTREE/bin/shhtack-hook" after_search > /dev/null
 fi
 
 FAKES=$SCRATCH/fakes
