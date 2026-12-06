@@ -270,6 +270,15 @@ said_only_where_a_transcript_is_read() {
     refuses "--said" "$h" --said hi "$cases/hello" || { echo "  $h took --said"; return 1; }
   done
 }
+bytes_that_are_not_utf8() {
+  local out err
+  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up \377"}\n' > "$cases/not-utf8.json"
+  printf 'catch me up \377\n' > "$cases/not-utf8"
+  out=$("$bin/hook" prompt_nudges --event "$cases/not-utf8.json" 2> "$tmp/utf8.err") || { echo "  --event failed"; return 1; }
+  [ "$(cut -d' ' -f3 <<< "$out" | paste -sd' ')" = "NOEVENT NOEVENT" ] && [ ! -s "$tmp/utf8.err" ] || { echo "  --event: $out"; return 1; }
+  if err=$("$bin/hook" prompt_nudges "$cases/not-utf8" 2>&1 > /dev/null); then return 1; fi
+  case $err in "verify-shhtack: "*"is not UTF-8"*) ;; *) echo "  ${err%%$'\n'*}"; return 1 ;; esac
+}
 parallel_calls_are_separate_chats() {
   local k out=$tmp/parallel
   mkdir -p "$out"
@@ -492,6 +501,7 @@ check "--session outside letters, digits, _ and - is refused" session_names_outs
 check "a --session call that fails its checks doesn't fix the session's side" a_failed_first_call_leaves_the_session_open
 check "an event nested deeper than serde_json reads (128 levels) is NOEVENT, 127 levels is read" noevent_matches_serde_jsons_depth_limit
 check "--said on a hook that never reads the transcript is refused" said_only_where_a_transcript_is_read
+check "an --event that isn't UTF-8 reads NOEVENT, and a case file that isn't is refused" bytes_that_are_not_utf8
 check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
 check "doctor checks the run's baseline, not the default one" doctor_reports_the_runs_baseline
 check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats
