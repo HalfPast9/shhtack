@@ -31,16 +31,18 @@ pub struct SimpleCommand {
 /// How long reading may take: brush-parser backtracks exponentially on some malformed input (30 unclosed
 /// `(` take about half a minute), and a guard that doesn't answer lets the command through.
 const READ_TIME: Duration = Duration::from_secs(2);
-/// Stack for each bracket or compound keyword. brush-parser recurses once per nesting level, so input
-/// nested past the default 8 MiB stack would overflow it and abort, letting the command through. A
-/// release build needs under 6 KiB a level (measured at 20,000 levels of each compound command); test
-/// builds need more.
+/// Stack for each bracket, compound keyword or `[[ ]]` operator. brush-parser recurses once per nesting
+/// level (and per `!`, `&&` and `||` in `[[ ]]`), so input nested past the default 8 MiB stack would
+/// overflow it. A release build needs under 6 KiB a level (measured at 20,000 levels of each compound
+/// command); test builds need more.
 const STACK_PER_OPENER: usize = 16 << 10;
 const MAX_STACK: usize = 1 << 30;
 
 /// Every simple command bash would run for `script`, in order. Err says why it couldn't be read.
 pub fn commands(script: &str) -> Result<Vec<SimpleCommand>, String> {
-    let openers = script.bytes().filter(|b| b"({[`".contains(b)).count()
+    let openers = script.bytes().filter(|b| b"({[`!".contains(b)).count()
+        + script.matches("&&").count()
+        + script.matches("||").count()
         + script
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .filter(|w| matches!(*w, "if" | "while" | "until" | "for" | "case" | "select" | "coproc" | "function"))
