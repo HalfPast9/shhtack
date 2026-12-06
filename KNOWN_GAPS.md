@@ -17,3 +17,10 @@ Non-blocking findings that were recorded instead of fixed. Each entry says where
 - **A NUL inside a JSON field shifts the later statusline.sh fields.** The fields are read NUL-separated, so an escaped `\u0000` in a value splits it.
 - **A non-numeric `used_percentage` loses the context bar.**
 - **`columns` at or below twice the padding gives a lone `…` one cell too wide.**
+
+## Launcher (bin/shhtack-hook, from #25)
+
+- **A binary left by a killed hook's build can run after a broken save.** If a hook is killed mid-build, its cargo finishes on its own and writes a binary dated after a source saved during that build. If the saved source doesn't compile, that binary still counts as current until the next source change. Main does the same (measured with real cargo in #25's step-back). Not fixed because a fix needs a new mechanism: dating a binary that no finished build dated.
+- **A binary written during a build that then fails counts as current** when it is newer than every source. Main does the same. Same reason.
+- **Hooks that fire together each rebuild after a killed build.** With every build killed (a lasting OOM), three guards on two Bash calls run cargo 6 times instead of 2 (measured in #25's step-back). They all deny, so nothing gets through. Not fixed because it needs hooks to share a build's result.
+- **A compile error that quotes `signal: N` from the source reads as a kill.** The launcher reads build.log to tell a real failure from a kill, so such a build reruns cargo at each hook. It still denies.
