@@ -551,16 +551,9 @@ impl Walk {
                     self.set_cwds(&mut after, moved)?;
                 }
             }
-            Some("unset" | "read" | "mapfile" | "readarray") => {
-                if words[1..].iter().any(|w| after.vars.contains_key(&w.text)) {
-                    let vars = self.vars_mut(&mut after)?;
-                    for w in &words[1..] {
-                        vars.remove(&w.text);
-                    }
-                }
-            }
             _ => {}
         }
+        let unknown = set_unknowably(&words);
         if !assigned.is_empty() {
             self.charge(assigned.iter().map(|(name, value)| name.len() + value.as_ref().map_or(0, String::len)).sum())?;
             let vars = self.vars_mut(&mut after)?;
@@ -571,46 +564,68 @@ impl Walk {
                 };
             }
         }
+        if unknown.iter().any(|name| after.vars.contains_key(*name)) {
+            let vars = self.vars_mut(&mut after)?;
+            for name in unknown {
+                vars.remove(name);
+            }
+        }
         Ok(self.run(&words, &state, stdin.as_deref())?.unwrap_or(after))
     }
 
     fn run(&mut self, words: &[Word], state: &State, stdin: Option<&str>) -> Result<Option<State>, String> {
         let (peeled, runs) = runners::peel(words, &state.vars, stdin);
         let runners: Vec<String> = self.enclosing_runners.iter().cloned().chain(peeled).collect();
-        let (text, same_shell) = match runs {
-            Runs::Program(words) => {
-                if words[0].text == "shopt" && words.iter().any(|w| w.text == "lastpipe") {
-                    self.lastpipe = true;
-                }
-                let word_bytes = std::mem::size_of::<Word>() + std::mem::size_of::<String>();
-                let kept = std::mem::size_of::<Program>()
-                    + words.iter().map(|w| w.text.len() + w.file_text.as_ref().map_or(0, String::len) + word_bytes).sum::<usize>()
-                    + runners.iter().map(|r| r.len() + std::mem::size_of::<String>()).sum::<usize>();
-                self.charge(kept)?;
-                self.last_printed = runners::printed(&words, stdin);
-                self.out.push(Program { words, runners, cwds: state.cwds.clone() });
-                return Ok(None);
-            }
-            Runs::Unknown => return Ok(None),
-            Runs::Commands(commands) => {
-                let outer = std::mem::replace(&mut self.enclosing_runners, runners);
-                let walked = commands.iter().try_for_each(|words| self.run(words, state, None).map(drop));
-                self.enclosing_runners = outer;
-                return walked.map(|()| None);
-            }
-            Runs::Script(text) => (text, false),
-            Runs::Eval(text) => (text, true),
+        let outer = std::mem::replace(&mut self.enclosing_runners, runners);
+        let walked = match runs {
+            Runs::Program(words) => self.keep(words, state, stdin).map(|()| None),
+            Runs::Unknown => Ok(None),
+            Runs::Unnamed(words) => self.unnamed(words, state, stdin).map(|()| None),
+            Runs::Commands(commands) => commands.iter().try_for_each(|words| self.run(words, state, None).map(drop)).map(|()| None),
+            Runs::Script(text) => self.nested_script(&text, state).map(|_| None),
+            Runs::Eval(text) => self.nested_script(&text, state).map(Some),
         };
+        self.enclosing_runners = outer;
+        walked
+    }
+
+    /// Add a program to what bash runs, under the enclosing runners.
+    fn keep(&mut self, words: Vec<Word>, state: &State, stdin: Option<&str>) -> Result<(), String> {
+        if words[0].text == "shopt" && words.iter().any(|w| w.text == "lastpipe") {
+            self.lastpipe = true;
+        }
+        let runners = self.enclosing_runners.clone();
+        let word_bytes = std::mem::size_of::<Word>() + std::mem::size_of::<String>();
+        let kept = std::mem::size_of::<Program>()
+            + words.iter().map(|w| w.text.len() + w.file_text.as_ref().map_or(0, String::len) + word_bytes).sum::<usize>()
+            + runners.iter().map(|r| r.len() + std::mem::size_of::<String>()).sum::<usize>();
+        self.charge(kept)?;
+        self.last_printed = runners::printed(&words, stdin);
+        self.out.push(Program { words, runners, cwds: state.cwds.clone() });
+        Ok(())
+    }
+
+    /// Walk `text` as a script inside this one, and what it leaves.
+    fn nested_script(&mut self, text: &str, state: &State) -> Result<State, String> {
         if self.nested == MAX_NESTED_SCRIPTS {
             return Err(self.past(format!("it runs scripts inside scripts more than {MAX_NESTED_SCRIPTS} deep")));
         }
         self.nested += 1;
-        let outer = std::mem::replace(&mut self.enclosing_runners, runners);
-        let walked = self.script(&text, state.clone());
-        self.enclosing_runners = outer;
+        let walked = self.script(text, state.clone());
         self.nested -= 1;
-        let after = walked?;
-        Ok(same_shell.then_some(after))
+        walked
+    }
+
+    /// A program whose name isn't known: kept as written, and what follows it when the name may expand
+    /// to nothing (`$empty make`).
+    fn unnamed(&mut self, words: Vec<Word>, state: &State, stdin: Option<&str>) -> Result<(), String> {
+        let rest = words[1..].to_vec();
+        let may_vanish = !words[0].has_quotes;
+        self.keep(words, state, stdin)?;
+        if may_vanish && rest.first().is_some_and(|w| !w.has_quotes) {
+            self.run(&rest, state, stdin)?;
+        }
+        Ok(())
     }
 
     fn item(
@@ -764,6 +779,23 @@ impl Walk {
             self.pieces(&pieces, text, &mut Word::default(), state)?;
         }
         arithmetic.into_iter().try_for_each(|e| self.arithmetic(e, state))
+    }
+}
+
+/// The variables a simple command sets to text the walk can't know: `read x`, `printf -v x ...`, and a
+/// nameref (`declare -n x=y`), whose expansion follows another variable.
+fn set_unknowably(words: &[Word]) -> Vec<&str> {
+    let Some(name) = words.first().filter(|w| w.lone_var.is_none()) else { return Vec::new() };
+    let args = || words[1..].iter().map(|w| w.text.as_str());
+    let names = || args().filter(|a| !a.starts_with('-')).map(|a| a.split('=').next().unwrap_or(a));
+    match name.text.as_str() {
+        "unset" | "read" | "mapfile" | "readarray" => args().collect(),
+        "printf" => {
+            let options = args().take_while(|a| a.starts_with('-') && *a != "--");
+            options.zip(args().skip(1).map(Some).chain([None])).filter_map(|(a, next)| a.strip_prefix("-v").map(|v| if v.is_empty() { next } else { Some(v) })).flatten().collect()
+        }
+        "declare" | "typeset" | "local" if args().take_while(|a| a.starts_with('-')).any(|a| a.contains('n')) => names().collect(),
+        _ => Vec::new(),
     }
 }
 

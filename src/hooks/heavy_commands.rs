@@ -372,6 +372,15 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_printf_or_a_nameref_set_is_unknown() {
+        assert!(denied("W=/x/bin/shhtack-run; printf -v W env; $W cargo build"));
+        assert!(denied("W=/x/bin/shhtack-run; printf -vW env; $W cargo build"));
+        assert!(denied("W=/x/bin/shhtack-run; e=env; declare -n W=e; $W cargo build"));
+        assert!(denied("$(true) cargo build"));
+        assert_eq!(decision("W=/x/bin/shhtack-run; printf -v X env; $W cargo build"), None);
+    }
+
+    #[test]
     fn allows_a_wrapped_shell_command_string() {
         assert_eq!(decision("/x/bin/shhtack-run bash -c \"cargo test\""), None);
         assert_eq!(decision("W=/x/bin/shhtack-run; $W bash -c 'cargo test'"), None);
