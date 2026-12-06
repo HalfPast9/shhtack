@@ -189,6 +189,13 @@ relative_baseline_is_kept_absolute() {
   (cd / && SHHTACK_VERIFY_RUN=$rrun "$bin/doctor" 2> /dev/null) | grep -q "^ok    baseline $stub at " || return 1
   ! (cd "$other" && SHHTACK_VERIFY_RUN=$rrun SHHTACK_VERIFY_BASELINE=. "$bin/hook" prompt_nudges "$cases/hello" > /dev/null 2>&1)
 }
+session_keeps_its_sides() {
+  shook prompt_nudges --session one-side --side cand "$cases/hello" > /dev/null \
+    && [ "$(shook prompt_nudges --session one-side --side cand "$cases/hello" | grep -c ' seen=2 ')" = 1 ] \
+    && helper_refuses "--side" hook prompt_nudges --session one-side "$cases/hello" \
+    && shook prompt_nudges --session two-sides "$cases/hello" > /dev/null \
+    && helper_refuses "--side" hook prompt_nudges --session two-sides --side base "$cases/hello"
+}
 parallel_calls_are_separate_chats() {
   local k out=$tmp/parallel
   mkdir -p "$out"
@@ -228,6 +235,7 @@ check "--now takes only Unix seconds without a leading zero, up to 12 digits" no
 check "an event the hook can't parse reads NOEVENT, not SILENT" unreadable_event_is_not_silent
 check "every option that takes a value refuses a missing, empty or dash-prefixed one" options_need_a_value
 check "a relative SHHTACK_VERIFY_BASELINE is kept as an absolute path" relative_baseline_is_kept_absolute
+check "a --session chat keeps the sides it started with" session_keeps_its_sides
 check "--now with --event is refused" refuses "--now" prompt_nudges --event --now 1000 "$cases/at-1000.json"
 check "--session outside letters, digits, _ and - is refused" refuses "--session" prompt_nudges --session ../../../escape "$cases/hello"
 check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
