@@ -248,6 +248,22 @@ a_failed_first_call_leaves_the_session_open() {
     && helper_refuses "no case files" hook prompt_nudges --session first-fails --side base \
     && [ "$(shook prompt_nudges --session first-fails --side cand "$cases/hello" | cut -d' ' -f2)" = cand ]
 }
+nested() {
+  python3 -I -c 'import sys; d = int(sys.argv[1]) - 1
+print("{\"hook_event_name\": \"UserPromptSubmit\", \"prompt\": \"catch me up\", \"x\": " + "[" * d + sys.argv[2] + "]" * d + "}")' "$@"
+}
+noevent_matches_serde_jsons_depth_limit() {
+  local out
+  nested 127 '' > "$cases/depth-127"
+  nested 127 '"leaf"' > "$cases/depth-127-leaf"
+  nested 128 '"leaf"' > "$cases/depth-128"
+  nested 100000 '' > "$cases/depth-100000"
+  [ "$("$bin/hook" prompt_nudges --event "$cases/depth-127" "$cases/depth-127-leaf" | cut -d' ' -f3 | paste -sd' ')" \
+    = "CONTEXT CONTEXT CONTEXT CONTEXT" ] || return 1
+  [ "$("$bin/hook" prompt_nudges --event "$cases/depth-128" | cut -d' ' -f3 | paste -sd' ')" = "NOEVENT NOEVENT" ] || return 1
+  out=$("$bin/hook" prompt_nudges --event "$cases/depth-100000" 2>&1)
+  [ "$(cut -d' ' -f3 <<< "$out" | paste -sd' ')" = "NOEVENT NOEVENT" ]
+}
 parallel_calls_are_separate_chats() {
   local k out=$tmp/parallel
   mkdir -p "$out"
@@ -468,6 +484,7 @@ check "a --session chat keeps the sides it started with" session_keeps_its_sides
 check "--now with --event is refused" refuses "--now" prompt_nudges --event --now 1000 "$cases/at-1000.json"
 check "--session outside letters, digits, _ and - is refused" session_names_outside_the_charset_refused
 check "a --session call that fails its checks doesn't fix the session's side" a_failed_first_call_leaves_the_session_open
+check "an event nested deeper than serde_json reads (128 levels) is NOEVENT, 127 levels is read" noevent_matches_serde_jsons_depth_limit
 check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
 check "doctor checks the run's baseline, not the default one" doctor_reports_the_runs_baseline
 check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats
