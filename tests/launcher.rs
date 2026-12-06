@@ -232,6 +232,19 @@ fn editing_next_to_the_sources_keeps_the_guards_running() {
 }
 
 #[test]
+fn a_source_edit_that_does_not_compile_is_named() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = Plugin::checkout("wip source");
+    plugin.install_hooks();
+    assert_guard_runs("before the edit", &plugin);
+    fs::write(plugin.root.join("src/main.rs"), "fn main() {\n").unwrap();
+    for guard in ["no_attribution", "no_merge", "heavy_commands"] {
+        let reason = denial(guard, &plugin.run(guard, "ls"));
+        assert!(reason.contains(&format!("a source change doesn't compile (log: {}/build.log)", plugin.root.display())), "{guard}: {reason}");
+    }
+}
+
+#[test]
 fn a_binary_that_never_answers_is_rebuilt_once() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let plugin = Plugin::cached("never answers");
