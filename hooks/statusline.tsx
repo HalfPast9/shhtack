@@ -1,6 +1,6 @@
 import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 
-type Style = { color?: string; backgroundColor?: string; bold?: boolean; dimColor?: boolean }
+type Style = { color?: string; backgroundColor?: string; bold?: boolean; dimColor?: boolean; italic?: boolean; underline?: boolean; inverse?: boolean }
 type Cell = { ch: string; style: Style; seg: string | null }
 type Card = { seg: string; lines: string[]; color?: string }
 type Bar = { rows: Cell[][]; cards: Card[] }
@@ -52,9 +52,19 @@ function applySgr(style: Style, params: number[]): Style {
     else if (p === 1) s.bold = true
     else if (p === 2) s.dimColor = true
     else if (p === 22) s = { ...s, bold: false, dimColor: false }
+    else if (p === 3) s.italic = true
+    else if (p === 4) s.underline = true
+    else if (p === 7) s.inverse = true
+    else if (p === 23) delete s.italic
+    else if (p === 24) delete s.underline
+    else if (p === 27) delete s.inverse
+    else if (p === 39) delete s.color
+    else if (p === 49) delete s.backgroundColor
     else if (p >= 30 && p <= 37) s.color = xterm(p - 30)
     else if (p >= 90 && p <= 97) s.color = xterm(p - 90 + 8)
     else if (p >= 40 && p <= 47) s.backgroundColor = xterm(p - 40)
+    else if (p >= 100 && p <= 107) s.backgroundColor = xterm(p - 100 + 8)
+    else if (p === 58) i += params[i + 1] === 5 ? 2 : params[i + 1] === 2 ? 4 : 0
     else if (p === 38 || p === 48) {
       const key = p === 38 ? 'color' : 'backgroundColor'
       if (params[i + 1] === 5) {
@@ -72,14 +82,13 @@ function applySgr(style: Style, params: number[]): Style {
 function styledCells(line: string): Cell[] {
   const out: Cell[] = []
   let style: Style = {}
-  const clean = line.replace(/\x1b\]8;;[^\x07]*\x07/g, '')
   let at = 0
-  for (const m of clean.matchAll(/\x1b\[([0-9;]*)m/g)) {
-    for (const ch of clean.slice(at, m.index)) out.push({ ch, style, seg: null })
+  for (const m of line.matchAll(/\x1b\[([0-9;]*)m/g)) {
+    for (const ch of line.slice(at, m.index)) out.push({ ch, style, seg: null })
     style = applySgr(style, (m[1] || '0').split(';').map(Number))
     at = (m.index ?? 0) + m[0].length
   }
-  for (const ch of clean.slice(at)) out.push({ ch, style, seg: null })
+  for (const ch of line.slice(at)) out.push({ ch, style, seg: null })
   return out
 }
 
@@ -117,7 +126,8 @@ function level(pct: number): string {
 }
 
 function bars(row: Cell[]): number[] {
-  return [...plainOf(row)].flatMap((c, i) => (c === '│' ? [i] : []))
+  const space = (c: Cell | undefined) => c?.ch === ' ' && !c.style.dimColor && !c.style.bold && !c.style.backgroundColor
+  return row.flatMap((c, i) => (c.ch === '│' && space(row[i - 1]) && space(row[i + 1]) ? [i] : []))
 }
 
 function paint(bar: Bar): Bar {
@@ -140,7 +150,7 @@ function mainBar(text: string): Bar {
     if (bold && !top[i - 1]?.style.bold) boldRuns++
     if (c.style.backgroundColor) c.seg = 'badge'
     else if (bold) c.seg = boldRuns === 1 ? 'model' : 'effort'
-    else if (c.style.dimColor && c.ch !== '│') c.seg = 'dir'
+    else if (c.style.dimColor) c.seg = 'dir'
   })
   for (let i = first + 1; i < second; i++) {
     const cell = top[i]
@@ -150,7 +160,7 @@ function mainBar(text: string): Bar {
   mark(top, /7d \d+%(?: ↻\w+)?/g, () => '7d')
 
   const plain = plainOf(top)
-  const ctx = plain.slice(first + 1, second).match(/(\d+)% (\S+)/)
+  const ctx = [...plain].slice(first + 1, second).join('').match(/(\d+)% (\S+)/)
   const ctxPct = Number(ctx?.[1] ?? 0)
   const tok = ctx?.[2] ?? '?'
   const ctxTokens = tokens(tok)
@@ -243,15 +253,15 @@ function agentBar(agent: AgentInfo | undefined, main: Bar): Bar {
     cards.push({ seg: 'model', lines: [`Model: ${model}`] })
   }
   const set = agent.effort
-  const carried = agent.lastRequest?.effort
-  if (set !== undefined || carried !== undefined) {
-    const lowered = set !== undefined && carried !== undefined && set !== carried
-    top.push(...cells(' '), ...cells(lowered ? `${set}→${carried}` : String(carried ?? set), { bold: true }, 'effort'))
+  const carried = agent.lastRequest ? (agent.lastRequest.effort ?? 'none') : undefined
+  if (set !== undefined || agent.lastRequest?.effort != null) {
+    const differs = set !== undefined && carried !== undefined && set !== carried
+    top.push(...cells(' '), ...cells(differs ? `${set}→${carried}` : String(carried ?? set), { bold: true }, 'effort'))
     cards.push({
       seg: 'effort',
       lines: [
-        `Effort: ${carried ?? set}${carried === undefined ? ', as set; no request has carried one yet.' : ', as its last request carried it.'}`,
-        set === undefined ? 'None set for it: it takes the session’s.' : `Set for it: ${set}${lowered ? ', lowered by the model or a limit.' : '.'}`,
+        `Effort: ${carried ?? set}${carried === undefined ? ', as set; it has sent no request yet.' : ', as its last request carried it.'}`,
+        set === undefined ? 'None set for it: it takes the session’s.' : `Set for it: ${set}${differs ? ', not what its last request carried.' : '.'}`,
       ],
     })
   }
@@ -313,7 +323,7 @@ const scope = (seg: string) => `sl-${seg}`
 
 export const register: Register = on => {
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
-    if (!e.props.text) return next(e)
+    if (!e.props.text || /\x1b(?!\[[0-9;]*m)|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f]/.test(e.props.text)) return next(e)
     const main = mainBar(e.props.text)
     const shown = viewed === undefined ? main : agentBar((await $.agent.list()).find(a => a.id === viewed), main)
     if (JSON.stringify(shown.cards) !== JSON.stringify(cards)) {
@@ -326,7 +336,7 @@ export const register: Register = on => {
       <Box key="statusline" flexDirection="column">
         {shown.rows.slice(0, e.props.maxRows).map((row, r) => (
           <Box key={`row-${r}`} flexDirection="row">
-            {runs(row).map((run, i) => (
+            {runs(fit(row, e.props.columns)).map((run, i) => (
               <Text
                 key={String(i)}
                 wrap="truncate-end"
@@ -343,6 +353,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.surface !== 'terminal') return next(e)
     follow($, e.props.view.agentId)
     const beneath = await next(e)
     if (e.props.hasSurvey || cards.length === 0) return beneath
@@ -370,6 +381,10 @@ export const register: Register = on => {
       </Box>
     )
   })
+}
+
+function fit(row: Cell[], columns: number): Cell[] {
+  return row.length <= columns ? row : [...row.slice(0, Math.max(0, columns - 1)), { ch: '…', style: {}, seg: null }]
 }
 
 function runs(row: Cell[]): { text: string; style: Style; seg: string | null }[] {

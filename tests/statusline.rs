@@ -104,6 +104,25 @@ fn shows_the_effort_level_after_the_model_when_claude_code_sends_it() {
 }
 
 #[test]
+fn an_effort_that_is_not_an_object_still_draws_the_line() {
+    for effort in [serde_json::json!("high"), serde_json::json!(3)] {
+        let mut input = session();
+        input["effort"] = effort;
+        let line = render("effortshape", input, &[]).lines().next().unwrap_or_default().to_string();
+        assert!(line.starts_with(" CLAUDE  Test Model  "), "{line}");
+    }
+}
+
+#[test]
+fn an_empty_display_name_falls_back_to_the_model_id() {
+    let mut input = session();
+    input["model"]["display_name"] = "".into();
+    input["effort"] = serde_json::json!({ "level": "high" });
+    let line = render("noname", input, &[]).lines().next().unwrap().to_string();
+    assert!(line.starts_with(" CLAUDE  claude-test high  "), "{line}");
+}
+
+#[test]
 fn shows_the_weekly_limit_under_half() {
     let mut input = session();
     input["rate_limits"]["seven_day"]["used_percentage"] = 12.3.into();
