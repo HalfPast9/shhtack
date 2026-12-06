@@ -345,7 +345,8 @@ pub fn run(event: &Value) -> Option<Value> {
         f.write_all(format!("{}\n", entry.dumps()).as_bytes()).expect("append corrections.jsonl");
     }
 
-    if typed.is_some() {
+    // A bare command (/model) leaves the away ketchup to the next prompt, which can carry it.
+    if typed.is_some() || fills_first_words {
         session.set("last", Json::Leaf(now));
     }
     if fills_first_words {
