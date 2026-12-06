@@ -23,26 +23,30 @@ const DOCKER_OPTION: &str =
 const COMPOSE_OPTION: &str = r"(--(all-resources|compatibility|dry-run)
     | --(ansi|env-file|file|parallel|profile|progress|project-directory|project-name)(\s+|=)\S+ | -[fp]\s*\S+)";
 const NPM_OPTION: &str = r"(-\S+(\s+[^-\s]\S*)?)";
+/// Options before a pnpm command that pick where it runs (https://pnpm.io/pnpm-cli#options); yarn 1.22's
+/// `--cwd` and go's `-C` (https://pkg.go.dev/cmd/go, which must come first) are inline below.
+const PNPM_OPTION: &str = r"(-C\s*\S+ | --dir(\s+|=)\S+ | -w | --workspace-root)";
 
 fn heavy() -> String {
     HEAVY
         .replace("CARGO_OPTION", CARGO_OPTION)
         .replace("DOCKER_OPTION", DOCKER_OPTION)
         .replace("COMPOSE_OPTION", COMPOSE_OPTION)
+        .replace("PNPM_OPTION", PNPM_OPTION)
         .replace("NPM_OPTION", NPM_OPTION)
 }
 
 const HEAVY: &str = r"^(?x)(
-    (npx\s+|pnpm\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
-  | pnpm\s+(install|i|add|build|test|run|dlx|-r|--recursive|--filter)\b
-  | (corepack\s+)?pnpm\s+install\b
+    (npx\s+|pnpm(\s+PNPM_OPTION)*\s+(exec\s+)?)?nx\s+(run|run-many|affected|build|test|lint|check|e2e|serve|dev)\b
+  | pnpm(\s+PNPM_OPTION)*\s+(install|i|add|build|test|run|dlx|-r|--recursive|--filter)\b
+  | (corepack\s+)?pnpm(\s+PNPM_OPTION)*\s+install\b
   | npm(\s+NPM_OPTION)*\s+(install|ci|i|run|test)\b
-  | yarn(\s+(install|build|test))?\s*$
+  | yarn(\s+--cwd(\s+|=)\S+)?(\s+(install|build|test))?\s*$
   | colcon\s+(build|test)\b
   | west\s+(build|twister)\b | twister(\s|$)
   | cmake\s+--build\b | make(\s|$) | ninja(\s|$)
   | cargo(\s+CARGO_OPTION)*\s+(build|test|run|bench|clippy)\b
-  | go\s+(build|test)\b
+  | go(\s+-C(\s+|=)?\S+)?\s+(build|test)\b
   | (python3?(\.\d+)?\s+-m\s+|uv\s+run\s+)?pytest(\s|$)
   | uv\s+(sync|pip\s+install)\b | pip3?\s+install\b
   | docker(\s+DOCKER_OPTION)*(\s+compose(\s+COMPOSE_OPTION)*)?\s+(build|run|create|up)\b
