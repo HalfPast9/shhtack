@@ -229,6 +229,27 @@ fn a_slash_command_is_not_nudged() {
 }
 
 #[test]
+fn pasted_and_quoted_text_is_not_a_trigger() {
+    let t = Nudges::new();
+    let paste = |body: &str| format!("<pasted_content id=\"1\">\n{body}\n</pasted_content id=\"1\">");
+    let first = format!("see this log\n{}", paste("worker left off at job 42, pick it up on retry"));
+    assert_eq!(t.prompt_at(&first, "a", 1_000_000), "");
+    for (n, prompt) in [
+        format!("fix this\n{}", paste("README: How does the planner work? It samples poses.")),
+        "reviewer said:\n> Was there a reason to keep the mutex here?\nfix it".to_string(),
+        format!("{}\nok", paste("undo that, no one said to")),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(t.prompt_at(prompt, "a", 1_000_010 + n as i64), "", "{prompt}");
+    }
+    assert!(!t.log().exists(), "a pasted correction is not Shri's");
+    let typed = format!("how does the planner work?\n{}", paste("tick 12"));
+    assert!(t.prompt_at(&typed, "a", 1_000_020).contains("/pstack:how"));
+}
+
+#[test]
 fn plain_first_prompt_has_no_nudge() {
     let t = Nudges::new();
     assert_eq!(t.prompt("add a watchdog test"), "");

@@ -164,6 +164,15 @@ fn phrase(text: &str, first_prompt: bool) -> Option<&'static Phrase> {
     })
 }
 
+/// The prompt without what Shri pasted or quoted: Claude Code puts a paste between
+/// `<pasted_content id="…">` and `</pasted_content id="…">` lines, and a quote starts with `>`.
+fn own_words(prompt: &str) -> String {
+    static PASTE: OnceLock<Regex> = OnceLock::new();
+    let paste = PASTE.get_or_init(|| Regex::new(r"(?s)<pasted_content\b[^>]*>.*?(</pasted_content\b[^>]*>|\z)").expect("valid regex"));
+    let unpasted = paste.replace_all(prompt, "\n");
+    unpasted.lines().filter(|line| !line.trim_start().starts_with('>')).collect::<Vec<_>>().join("\n")
+}
+
 fn normalize(prompt: &str) -> String {
     let lowered: String = prompt.to_lowercase().chars().filter(|c| !matches!(c, '’' | '\'')).collect();
     lowered.trim_matches(py::is_space).to_string()
@@ -199,7 +208,7 @@ pub fn run(event: &Value) -> Option<Value> {
     let now_f = py::num(&now);
     let session_id = str_field(event, "session_id").unwrap_or("unknown").to_string();
     // A slash command's arguments go to the command, so no trigger reads them.
-    let typed = (!prompt.trim_start_matches(py::is_space).starts_with('/')).then(|| normalize(prompt));
+    let typed = (!prompt.trim_start_matches(py::is_space).starts_with('/')).then(|| normalize(&own_words(prompt)));
     let cwd = match str_field(event, "cwd") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir().expect("cwd"),
