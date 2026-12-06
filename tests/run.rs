@@ -7,6 +7,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const OVER_THE_70_PERCENT_GATE: u64 = 75;
+const PAST_THE_40_PERCENT_HEADROOM: u64 = 50;
 const RUN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bin/shhtack-run");
 
 fn has_user_systemd() -> bool {
@@ -28,7 +30,6 @@ fn mem_total_kb() -> u64 {
     meminfo_kb("MemTotal:")
 }
 
-/// The machine has the headroom that lets admissions come 2 s apart, outside what the test fakes.
 fn machine_has_headroom() -> bool {
     let load: f64 = fs::read_to_string("/proc/loadavg").unwrap().split(' ').next().unwrap().parse().unwrap();
     let cores = std::thread::available_parallelism().unwrap().get() as f64;
@@ -80,7 +81,6 @@ impl Admission {
         fs::write(self.state.join("admit.last"), line).unwrap();
     }
 
-    /// Agent work in the slice, as a share of RAM.
     fn slice_holds(&self, percent: u64) {
         let anon = mem_total_kb() * 1024 * percent / 100;
         fs::write(self.slice.join("memory.stat"), format!("anon {anon}\n")).unwrap();
@@ -165,7 +165,7 @@ fn admits_2_s_after_the_last_job_when_there_is_headroom() {
 fn a_waiting_job_does_not_hold_the_next_one_while_it_sleeps() {
     let Some(t) = Admission::setup("sleeping") else { return };
     t.procs("");
-    t.slice_holds(75); // over the 70% gate: the first job waits
+    t.slice_holds(OVER_THE_70_PERCENT_GATE);
     let _first = t.start();
     sleep(Duration::from_secs(1));
     fs::remove_file(t.slice.join("memory.stat")).unwrap();
@@ -195,7 +195,7 @@ fn waits_for_a_job_admitted_but_not_in_the_slice_yet() {
     // hadn't reached the slice when the second checked. The admitted pid closes that window.
     let Some(t) = Admission::setup("admitted") else { return };
     t.procs("");
-    t.slice_holds(50); // near the limits
+    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
     t.admitted(&format!("{} {}\n", now(), std::process::id()));
     let mut proc = t.start();
     assert!(
@@ -208,7 +208,7 @@ fn waits_for_a_job_admitted_but_not_in_the_slice_yet() {
 fn waits_out_the_gap_while_a_job_still_runs() {
     let Some(t) = Admission::setup("busy") else { return };
     t.procs(&format!("{}\n", std::process::id()));
-    t.slice_holds(50); // near the limits
+    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
     let mut proc = t.start();
     assert!(
         proc.still_waiting_after(Duration::from_secs(3)),

@@ -11,8 +11,7 @@
 # 1-min load < 85% of cores, and, while agent work is still running in the slice, a gap has passed
 # since the last admission (a job just started hasn't shown its memory or load yet; a finished one
 # can't). The gap is 2 s while the slice holds < 40% of RAM, MemAvailable > 30% and load < 50% of
-# cores, else 10 s. Checks every second, holding the lock only to check and claim. SHHTACK_NOWAIT=1
-# skips it.
+# cores, else 10 s. SHHTACK_NOWAIT=1 skips it.
 # Without a systemd user manager (macOS, containers) it only nices the command.
 set -u
 SLICE=shhtack-work.slice
@@ -54,7 +53,6 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
       && busy=$(find "$CGROUP_ROOT$cg" -name cgroup.procs -exec cat {} + 2>/dev/null | wc -l)
     avail_kb=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
     load=$(cut -d' ' -f1 /proc/loadavg)
-    # Near the limits, space admissions 10 s apart so a new job's memory shows before the next starts.
     gap=10
     [ "$slice_kb" -lt $((total_kb * 40 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 30 / 100)) ] \
       && awk "BEGIN{exit !($load < $cores * 0.5)}" && gap=2
