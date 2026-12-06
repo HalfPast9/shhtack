@@ -24,6 +24,7 @@ Non-blocking findings that were recorded instead of fixed. Each entry says where
 - **`a_waiting_job_does_not_hold_the_next_one_while_it_sleeps` flaked once in about 29 runs.** Found by the #35 checker (F4).
 - **Every test run leaves a `shhtack-run-<pid>-proc` folder in the temp dir.** The idle-machine fake is never removed. Found in #35's review (F6).
 - **Slowing the wait loop survives.** `sleep 1` changed to `sleep 3` passes: the gap test runs on a fake clock, so it does not depend on the loop period.
+- **A waiter that gives up after more than 15 s survives.** `a_waiter_still_waits_after_15_s` catches giving up at any time up to 15 s; `escape_after_16s` passes. No test with a time limit can catch every later escape. Found by the #35 checker.
 - **The leading-zero and lockwait tests have no time limit.** A mutant that never admits hangs them until the harness is killed.
 - **A future `admit.last` blocks callers, and 18446744073709551615 skips the gap.** Home: #36.
 - **Waiting jobs aren't admitted in arrival order.** Whichever waiter takes the lock first after room frees up goes next. The fix was in #37 (https://github.com/HalfPast9/shhtack/pull/37), closed unmerged.

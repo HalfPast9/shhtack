@@ -63,7 +63,7 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
     now=$(date +%s)
     if [ "$slice_kb" -lt $((total_kb * 70 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 15 / 100)) ] \
        && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - 10#$last)) -ge 11 ]; }; then
-      echo "$now $$" > "$STATE/admit.last"
+      echo "$(date +%s) $$" > "$STATE/admit.last"   # now may be stale by a stall
       break
     fi
     flock -u 9
