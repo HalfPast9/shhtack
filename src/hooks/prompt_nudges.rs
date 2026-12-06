@@ -296,7 +296,7 @@ pub fn run(event: &Value) -> Option<Value> {
     }
 
     // A correction corrects something done earlier in this chat, so a chat's first prompt never counts.
-    let cls = typed.as_deref().filter(|_| session.key("prompts").num() > 0.0).and_then(classify);
+    let cls = typed.as_deref().filter(|_| !first_prompt).and_then(classify);
     let short: String = prompt.chars().take(200).collect();
     if let Some(cls) = cls {
         let corrections = py::add_one(session.get("corrections").unwrap_or(&Json::Leaf(0.into())));
