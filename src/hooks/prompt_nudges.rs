@@ -207,12 +207,16 @@ fn slash_command(prompt: &str) -> Option<(&str, &str)> {
 /// The lines a `/loop` (or its alias `/proactive`) typed with these arguments may fire, by Claude Code 2.1.337's
 /// loop skill. It trims the input. A self-paced loop re-arms with `/loop <input>`. A fixed loop fires its prompt:
 /// the rest after a leading `^\d+[smhd]$` token, or the input before a trailing `every <N><unit>` or
-/// `every <unit-word>` clause and any `,` or `;` ahead of it.
+/// `every <unit-word>` clause and any `,` or `;` ahead of it. Haiku also read a leading `every 1m` as an
+/// interval in one live run, outside the skill's rules, so that loop's line is kept both ways.
 fn loop_firings(args: &str) -> Vec<String> {
-    static TRAILING_EVERY: OnceLock<Regex> = OnceLock::new();
-    let every = TRAILING_EVERY.get_or_init(|| {
+    static EVERY: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let (leading, trailing) = EVERY.get_or_init(|| {
         let words = "secs?|seconds?|mins?|minutes?|hrs?|hours?|days?";
-        Regex::new(&format!(r"(?i)(?:\s*[,;])?\s+every\s+(?:\d+\s*(?:[smhd]|{words})|{words})\s*[[:punct:]]*\s*\z")).expect("valid regex")
+        let interval = format!(r"every\s+(?:\d+\s*(?:[smhd]|{words})|{words})");
+        let leading = Regex::new(&format!(r"(?i)\A{interval}\s+")).expect("valid regex");
+        let trailing = Regex::new(&format!(r"(?i)(?:\s*[,;])?\s+{interval}\s*[[:punct:]]*\s*\z")).expect("valid regex");
+        (leading, trailing)
     });
     let args = args.trim();
     let is_interval = |token: &str| {
@@ -220,7 +224,10 @@ fn loop_firings(args: &str) -> Vec<String> {
     };
     let fixed = match args.split_once(char::is_whitespace) {
         Some((interval, rest)) if is_interval(interval) => Some(rest.trim_start()),
-        _ => every.find(args).map(|clause| &args[..clause.start()]),
+        _ => leading
+            .find(args)
+            .map(|clause| &args[clause.end()..])
+            .or_else(|| trailing.find(args).map(|clause| &args[..clause.start()])),
     };
     [format!("/loop {args}")].into_iter().chain(fixed.map(str::to_string)).collect()
 }
