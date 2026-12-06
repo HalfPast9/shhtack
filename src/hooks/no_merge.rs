@@ -4,7 +4,7 @@
 //! names PR numbers, the command must name one of them. Approving or dismissing reviews, merging through
 //! `gh api`, `--admin`, and pushing to main stay blocked even when asked. A push counts only in a command
 //! bash runs (including `bash -c`, `eval` and runners), not in a commit message or PR body that names one;
-//! the merge, approve and API rules still match the command's text.
+//! the merge, approve and API rules match both the command's text and each program bash runs.
 //!
 //! Started from the "Agents never merge" rule in SEAN's AGENTS.md. Opening and updating PRs stays allowed.
 //!
@@ -316,17 +316,21 @@ fn merge_problem(args: &str, transcript_path: Option<&Value>) -> Option<String> 
     None
 }
 
-fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>) -> Option<String> {
-    let text = shell::strip_heredocs(command);
-    for found in pr_merge().captures_iter(&text) {
+/// What the merge, approve and API rules find in `text`.
+fn merge_rules(text: &str, transcript_path: Option<&Value>) -> Option<String> {
+    for found in pr_merge().captures_iter(text) {
         if let Some(problem) = merge_problem(&found["args"], transcript_path) {
             return Some(problem);
         }
     }
-    for (pattern, what) in rules() {
-        if pattern.is_match(&text) {
-            return Some(what.to_string());
-        }
+    rules().iter().find(|(pattern, _)| pattern.is_match(text)).map(|(_, what)| what.to_string())
+}
+
+fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>) -> Option<String> {
+    // The command's text, as main read it, and then each program bash runs: the text's heredoc bodies
+    // are cut by pattern, so a `<<` in quotes or an odd delimiter can hide a line bash runs.
+    if let Some(problem) = merge_rules(&shell::strip_heredocs(command), transcript_path) {
+        return Some(problem);
     }
     let programs = match shell::programs(command, cwd.clone()) {
         Ok(programs) => programs,
@@ -335,6 +339,12 @@ fn violation(command: &str, cwd: Option<String>, transcript_path: Option<&Value>
         }
         Err(shell::Unread { why, .. }) => return Some(format!("running a command it can't read as bash ({why})")),
     };
+    for program in &programs {
+        let line: Vec<&str> = program.words.iter().map(|w| w.text.as_str()).collect();
+        if let Some(problem) = merge_rules(&line.join(" "), transcript_path) {
+            return Some(problem);
+        }
+    }
     any_push(programs).then(|| "pushing to main".into())
 }
 
@@ -695,6 +705,19 @@ mod tests {
             check(&fx, command, "feat/x", None, None);
         }
         check(&fx, "trap 'git push' EXIT; true", "main", None, DENY);
+    }
+
+    #[test]
+    fn merges_and_approvals_bash_runs_count_wherever_the_text_hides_them() {
+        let fx = Fixture::new();
+        for command in [
+            "echo '<<EOF'\ngh pr merge 5\nEOF",
+            "cat <<E\"O\"F\nx\nEOF\ngh pr merge 5\nE",
+            "cat <<EOF\"x\"\nbody\nEOFx\ngh pr review --approve\nEOF",
+            "cat <<EOF\nbody\nEOF\ngh pr review 5 --approve\nEOF",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
     }
 
     #[test]
