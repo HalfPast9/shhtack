@@ -1,5 +1,5 @@
-//! shhtack-run's admission: the gap between admissions applies only while agent work still runs in
-//! the slice, and is 10 s only near the limits.
+//! shhtack-run's admission: the 10 s gap between admissions applies only while agent work still runs
+//! in the slice.
 
 use std::fs;
 use std::path::PathBuf;
@@ -153,25 +153,19 @@ fn starts_at_once_when_the_last_job_has_finished() {
 }
 
 #[test]
-fn admits_2_s_after_the_last_job_when_there_is_headroom() {
+fn waits_10_s_after_the_last_job_even_with_headroom() {
     let Some(t) = Admission::setup("headroom") else { return };
     t.procs(&format!("{}\n", std::process::id()));
+    // Start just after a second boundary, so whole-second admission times can't blur 9 s into 10 s.
+    let into = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_millis() as u64;
+    sleep(Duration::from_millis(1050 - into));
+    t.admitted(&format!("{}\n", now()));
+    let t0 = Instant::now();
     let mut proc = t.start();
-    assert!(proc.still_waiting_after(Duration::from_millis(500)), "admitted inside the 2 s gap");
-    let status = proc.exits_within(Duration::from_secs(4));
+    assert!(proc.still_waiting_after(Duration::from_millis(9600)), "admitted inside the 10 s gap");
+    let status = proc.exits_within(Duration::from_secs(3));
     assert!(status.success(), "exited {status}");
-}
-
-#[test]
-fn admits_10_s_after_the_last_job_near_the_limits() {
-    let Some(t) = Admission::setup("near") else { return };
-    t.procs(&format!("{}\n", std::process::id()));
-    t.slice_holds(PAST_THE_40_PERCENT_HEADROOM);
-    t.admitted(&format!("{}\n", now() - 8));
-    let mut proc = t.start();
-    assert!(proc.still_waiting_after(Duration::from_millis(500)), "admitted inside the 10 s gap");
-    let status = proc.exits_within(Duration::from_secs(5));
-    assert!(status.success(), "exited {status}");
+    assert!(t0.elapsed() < Duration::from_secs(11), "took {:?}", t0.elapsed());
 }
 
 #[test]
