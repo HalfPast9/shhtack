@@ -156,6 +156,15 @@ fn a_unit_separator_in_the_folder_name_keeps_the_fields_apart() {
 }
 
 #[test]
+fn a_newline_in_a_field_stays_on_one_line() {
+    let mut input = session();
+    input["model"]["display_name"] = "Test\nModel".into();
+    let out = render("newline", input, &[]);
+    assert!(out.lines().next().unwrap().starts_with(" CLAUDE  Test Model  "), "{out}");
+    assert_eq!(out.lines().count(), 2, "{out}");
+}
+
+#[test]
 fn shows_the_weekly_limit_under_half() {
     let mut input = session();
     input["rate_limits"]["seven_day"]["used_percentage"] = 12.3.into();

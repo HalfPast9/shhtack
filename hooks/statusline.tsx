@@ -1,7 +1,7 @@
 import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 
 type Style = { color?: string; backgroundColor?: string; bold?: boolean; dimColor?: boolean; italic?: boolean; underline?: boolean; inverse?: boolean }
-type Cell = { ch: string; style: Style; seg: string | null }
+type Cell = { ch: string; style: Style; seg: string | null; run?: string }
 type Card = { seg: string; lines: string[]; color?: string }
 type Bar = { rows: Cell[][]; cards: Card[] }
 
@@ -32,8 +32,9 @@ const BASE16 = [
   '#000000', '#cd0000', '#00cd00', '#cdcd00', '#0000ee', '#cd00cd', '#00cdcd', '#e5e5e5',
   '#7f7f7f', '#ff0000', '#00ff00', '#ffff00', '#5c5cff', '#ff00ff', '#00ffff', '#ffffff',
 ]
-const hex = (n: number) => n.toString(16).padStart(2, '0')
-function xterm(n: number): string {
+const hex = (n: number) => Math.min(255, Math.max(0, n)).toString(16).padStart(2, '0')
+function xterm(n: number): string | undefined {
+  if (n > 255) return undefined
   if (n < 16) return BASE16[n] ?? '#ffffff'
   if (n >= 232) {
     const v = 8 + 10 * (n - 232)
@@ -82,21 +83,26 @@ function applySgr(style: Style, params: number[]): Style {
 function styledCells(line: string): Cell[] {
   const out: Cell[] = []
   let style: Style = {}
+  const push = (run: string) => {
+    for (const ch of run) out.push({ ch, style, seg: null, run })
+  }
   let at = 0
   for (const m of line.matchAll(/\x1b\[([0-9;]*)m/g)) {
-    for (const ch of line.slice(at, m.index)) out.push({ ch, style, seg: null })
+    push(line.slice(at, m.index))
     style = applySgr(style, (m[1] || '0').split(';').map(Number))
     at = (m.index ?? 0) + m[0].length
   }
-  for (const ch of line.slice(at)) out.push({ ch, style, seg: null })
+  push(line.slice(at))
   return out
 }
 
 const plainOf = (cells: Cell[]) => cells.map(c => c.ch).join('')
 const textOf = (cells: Cell[], seg: string) => plainOf(cells.filter(c => c.seg === seg)).trim()
 
+const printable = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+
 function cells(text: string, style: Style = {}, seg: string | null = null): Cell[] {
-  return [...text].map(ch => ({ ch, style, seg }))
+  return [...printable(text)].map(ch => ({ ch, style, seg }))
 }
 
 function mark(row: Cell[], re: RegExp, seg: (m: RegExpMatchArray) => string) {
@@ -121,13 +127,15 @@ function short(n: number): string {
   return String(Math.floor(n))
 }
 
-function level(pct: number): string {
+function level(pct: number): string | undefined {
   return xterm(pct >= 80 ? 203 : pct >= 50 ? 221 : 114)
 }
 
 function bars(row: Cell[]): number[] {
-  const space = (c: Cell | undefined) => c?.ch === ' ' && !c.style.dimColor && !c.style.bold && !c.style.backgroundColor
-  return row.flatMap((c, i) => (c.ch === '│' && space(row[i - 1]) && space(row[i + 1]) ? [i] : []))
+  const all = row.flatMap((c, i) => (c.ch === '│' ? [i] : []))
+  const dim = (i: number) => row[i]?.style.dimColor === true
+  const shhtack = all.some(i => dim(i) && row[i]?.run === '│')
+  return shhtack ? all.filter(i => !(dim(i) && /[^\s│]/u.test(row[i]?.run ?? ''))) : all
 }
 
 function paint(bar: Bar): Bar {
@@ -331,12 +339,14 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
     }
 
+    const setting = await $.settings.read({ key: 'statusLine' }).catch(() => undefined)
+    const pad = Math.min(48, Math.max(0, Math.floor(Number((setting as { padding?: unknown } | undefined)?.padding) || 0)))
     const { Box, Text } = $.ui.resolve(e)
     return (
-      <Box key="statusline" flexDirection="column">
+      <Box key="statusline" flexDirection="column" paddingX={pad}>
         {shown.rows.slice(0, e.props.maxRows).map((row, r) => (
           <Box key={`row-${r}`} flexDirection="row">
-            {runs(fit(row, e.props.columns)).map((run, i) => (
+            {runs(fit(row, e.props.columns - 2 * pad)).map((run, i) => (
               <Text
                 key={String(i)}
                 wrap="truncate-end"
@@ -373,7 +383,7 @@ export const register: Register = on => {
           >
             {card.lines.filter(Boolean).map((l, i) => (
               <Text key={String(i)} color={i === 0 ? (card.color ?? ACCENT) : undefined} bold={i === 0}>
-                {l}
+                {printable(l)}
               </Text>
             ))}
           </Box>
@@ -383,8 +393,20 @@ export const register: Register = on => {
   })
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+const WIDE = /\p{Emoji_Presentation}|\uFE0F|[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFD}]/u
+
 function fit(row: Cell[], columns: number): Cell[] {
-  return row.length <= columns ? row : [...row.slice(0, Math.max(0, columns - 1)), { ch: '…', style: {}, seg: null }]
+  const clusters = [...graphemes.segment(plainOf(row))].map(g => ({ cells: [...g.segment].length, width: WIDE.test(g.segment) ? 2 : 1 }))
+  if (clusters.reduce((n, c) => n + c.width, 0) <= columns) return row
+  let width = 0
+  let end = 0
+  for (const c of clusters) {
+    if (width + c.width > columns - 1) break
+    width += c.width
+    end += c.cells
+  }
+  return [...row.slice(0, end), { ch: '…', style: {}, seg: null }]
 }
 
 function runs(row: Cell[]): { text: string; style: Style; seg: string | null }[] {

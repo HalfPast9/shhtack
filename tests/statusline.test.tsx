@@ -74,8 +74,9 @@ const PANE_TEAMMATE: AgentInfo = {
   hasRow: true,
 }
 
-function agents(on: On, list: AgentInfo[]) {
+function agents(on: On, list: AgentInfo[], settings: Record<string, unknown> = {}) {
   on('agent.list', () => ({ value: list }))
+  on('settings.read', () => ({ value: settings }))
 
   return mock.clock(on)
 }
@@ -449,11 +450,11 @@ test('a row whose clusters fit is drawn whole, and a cut never splits a cluster'
 
   expect((await rowsOf($, { text, columns: width }))[0]).toBe(row)
   expect((await rowsOf($, { text, columns: before.length + 2 }))[0]).toBe(`${before}…`)
+  expect((await rowsOf($, { text, columns: before.length + 3 }))[0]).toBe(`${before}${family}…`)
 })
 
 test("the statusLine setting's padding sits and cuts the row as Claude Code's own line does", async ($, on) => {
-  agents(on, [])
-  on('settings.read', () => ({ value: { statusLine: { type: 'command', command: 'x', padding: 4 } } }))
+  agents(on, [], { statusLine: { type: 'command', command: 'x', padding: 4 } })
   await view($)
 
   const ui = await $.ui.mount({ ...STATUS, props: { ...STATUS_PROPS, columns: 40 } })
@@ -478,4 +479,52 @@ test('a 256-colour index or RGB value out of range draws no invalid colour', asy
   const { texts } = await textsOf($, '\x1b[38;5;300mA\x1b[0m \x1b[38;2;300;0;0mB')
   expect(texts.find(t => t.text === 'A')?.props.color).toBeUndefined()
   expect(texts.find(t => t.text === 'B')?.props.color).toBe('#ff0000')
+})
+
+test('a status line dim from end to end still splits at its │s', async ($, on) => {
+  agents(on, [])
+  await view($)
+  await rowsOf($, { text: '\x1b[2m\x1b[1mOpus\x1b[22;2m ~/app │ 42% 84k │ 5h 67% ↻2h10m\x1b[0m' })
+
+  expect(await cardLines($)).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
+})
+
+test("a dim folder's │ stays in it when a separator shares a plain run with other text", async ($, on) => {
+  agents(on, [])
+  await view($)
+  await rowsOf($, { text: SCRIPT_OUTPUT.replace('~/code/app\x1b[0m \x1b[2m│\x1b[0m', '~/a│b\x1b[0m main │') })
+
+  const cards = await cardLines($)
+  expect(cards).toContain('Working folder: ~/a│b')
+  expect(cards).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
+})
+
+test('a settings read that fails leaves the row unpadded', async ($, on) => {
+  on('agent.list', () => ({ value: [] }))
+  mock.clock(on)
+  await view($)
+
+  const ui = await $.ui.mount({ ...STATUS, props: STATUS_PROPS })
+  expect((await ui.find({ key: 'row-0' }))?.text).toBe(MAIN_ROWS[0])
+  await ui.unmount()
+})
+
+test("a dim folder's │ stays in it when one separator is dim-wrapped", async ($, on) => {
+  agents(on, [])
+  await view($)
+  await rowsOf($, { text: SCRIPT_OUTPUT.replace('~/code/app', '~/a│b').replace(' \x1b[2m│\x1b[0m ', '\x1b[2m │ \x1b[0m') })
+
+  const cards = await cardLines($)
+  expect(cards).toContain('Working folder: ~/a│b')
+  expect(cards).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
+})
+
+test('a foreign line whose dim run holds the folder and a separator splits there, as before', async ($, on) => {
+  agents(on, [])
+  await view($)
+  await rowsOf($, { text: '\x1b[1mOpus\x1b[0m \x1b[2m~/app │ \x1b[0m\x1b[38;5;114m42%\x1b[0m 84k \x1b[90m│\x1b[0m 5h 67% ↻2h10m' })
+
+  const cards = await cardLines($)
+  expect(cards).toContain('Working folder: ~/app')
+  expect(cards).toContain('Context: 42% of the window used, 84k tokens of ~200k.')
 })
