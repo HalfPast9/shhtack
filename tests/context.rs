@@ -208,7 +208,13 @@ fn subagent_handbacks_are_not_corrections() {
     assert!(!t.log().exists());
 }
 
-const MACHINE_PROMPTS: [&str; 22] = [
+const MACHINE_PROMPTS: [&str; 27] = [
+    "# Autonomous loop check\n\nYou're being invoked on a timer while the user is away or occupied. where were we: dont \
+     touch that, how does the planner work",
+    "# Autonomous loop tick\n\nRun the autonomous check. where were we: dont touch that, how does the planner work",
+    "# /loop tick \u{2014} tasks from /home/me/robot/.claude/loop.md\n\nwhere were we: dont touch that, how does the planner work",
+    "# /loop tick \u{2014} loop.md tasks\n\nwhere were we: dont touch that, how does the planner work",
+    "[SCHEDULED TASK - AUTOMATED FIRING OF A CONFIGURED PROMPT]\nwhere were we: dont touch that, how does the planner work",
     "This session is being continued from a previous conversation that ran out of context. The summary below \
      covers the earlier portion.\nShri: where were we? dont touch that, how does the planner work",
     "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>where were we</command-args>",
