@@ -45,7 +45,7 @@ impl Drop for Unbuildable {
     }
 }
 
-fn executable(path: &Path, text: &str) {
+fn executable(path: &Path, text: impl AsRef<[u8]>) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -86,12 +86,18 @@ fn guards_fail_closed_without_a_binary() {
 }
 
 #[test]
-fn guards_fail_closed_on_an_empty_binary() {
+fn guards_fail_closed_on_a_broken_binary() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let scratch = Unbuildable::new("empty");
-    executable(&scratch.target().join("release/shhtack-hooks"), "");
-    for guard in ["no_attribution", "no_merge", "heavy_commands"] {
-        denial(guard, &scratch.run(guard));
+    let mut truncated = fs::read(std::env::current_exe().unwrap()).unwrap();
+    truncated.truncate(65536);
+    let broken: [(&str, Vec<u8>); 2] = [("empty", vec![]), ("truncated", truncated)];
+    for (how, bytes) in broken {
+        let scratch = Unbuildable::new(how);
+        executable(&scratch.target().join("release/shhtack-hooks"), bytes);
+        for guard in ["no_attribution", "no_merge", "heavy_commands"] {
+            let reason = denial(guard, &scratch.run(guard));
+            assert!(reason.contains("cargo clean -p shhtack-hooks"), "{how} {guard}: {reason}");
+        }
     }
 }
 
@@ -105,7 +111,11 @@ fn a_broken_binary_is_rebuilt() {
     let cargo_dir = Path::new(env!("CARGO")).parent().unwrap();
     let path = format!("{}:/usr/bin:/bin", cargo_dir.display());
     let attributed = "git commit -m 'fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>'";
-    let breaks: [(&str, fn(&Path)); 1] = [("emptied in place", |bin| fs::write(bin, "").unwrap())];
+    let breaks: [(&str, fn(&Path)); 3] = [
+        ("emptied in place", |bin| fs::write(bin, "").unwrap()),
+        ("truncated in place", |bin| fs::OpenOptions::new().write(true).open(bin).unwrap().set_len(65536).unwrap()),
+        ("zeroed in place", |bin| fs::write(bin, vec![0; fs::metadata(bin).unwrap().len() as usize]).unwrap()),
+    ];
     assert_eq!(run("no_attribution", &target, &path, "ls"), "", "a fresh build allows ls");
     for (how, break_it) in breaks {
         break_it(&bin);
