@@ -181,14 +181,21 @@ struct Repo {
 
 type GitQuestion = (Option<String>, Option<String>, Vec<String>);
 
+/// git's answer: what it printed, trimmed, when it exited 0, and `None` when it exited otherwise.
+/// `Err(Silent)` when it gave none: it couldn't start, or didn't exit within 5 s.
+type GitAnswer = Result<Option<String>, Silent>;
+
+#[derive(Clone, Copy, Debug)]
+struct Silent;
+
 thread_local! {
     /// What git answered while deciding the current event.
-    static ASKED: RefCell<HashMap<GitQuestion, Option<String>>> = RefCell::default();
+    static ASKED: RefCell<HashMap<GitQuestion, GitAnswer>> = RefCell::default();
 }
 
-/// What `git args` prints in `repo`, trimmed, if it exits 0 within 5 s. Asked once per event, repository
-/// and question: a command that runs git in 60 directories 200 times took 22 s.
-fn git_output(repo: &Repo, args: &[&str]) -> Option<String> {
+/// What `git args` answers in `repo`. Asked once per event, repository and question: a command that
+/// runs git in 60 directories 200 times took 22 s.
+fn git_output(repo: &Repo, args: &[&str]) -> GitAnswer {
     let key = (repo.cwd.clone(), repo.git_dir.clone(), args.iter().map(|a| a.to_string()).collect());
     if let Some(answer) = ASKED.with_borrow(|asked| asked.get(&key).cloned()) {
         return answer;
@@ -198,7 +205,7 @@ fn git_output(repo: &Repo, args: &[&str]) -> Option<String> {
     answer
 }
 
-fn ask_git(repo: &Repo, args: &[&str]) -> Option<String> {
+fn ask_git(repo: &Repo, args: &[&str]) -> GitAnswer {
     // An absolute `--git-dir` needs no directory to run in.
     let cwd = Some(need(&repo.cwd)).filter(|cwd| !cwd.starts_with(shell::UNKNOWN_DIR)).unwrap_or("/");
     assert!(!cwd.contains('\0'), "embedded null byte in cwd");
@@ -207,7 +214,7 @@ fn ask_git(repo: &Repo, args: &[&str]) -> Option<String> {
     if let Some(dir) = repo.git_dir.as_deref().filter(|d| !d.contains('\0')) {
         git.args(["--git-dir", dir]);
     }
-    let mut child = git.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = git.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| Silent)?;
     let mut stdout = child.stdout.take().expect("piped stdout");
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -222,12 +229,12 @@ fn ask_git(repo: &Repo, args: &[&str]) -> Option<String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(Silent);
             }
         }
     };
     let bytes = reader.join().unwrap_or_default();
-    status.success().then(|| String::from_utf8_lossy(&bytes).trim_matches(py_space).to_string())
+    Ok(status.success().then(|| String::from_utf8_lossy(&bytes).trim_matches(py_space).to_string()))
 }
 
 impl Repo {
@@ -240,9 +247,10 @@ impl Repo {
     }
 }
 
-/// Whether HEAD is main, or the walk can't tell which repository git would read.
+/// Whether HEAD is main, or the walk can't tell which repository git would read, or git didn't answer.
+/// A detached HEAD or a directory that isn't a repository (git exits 128) is not main.
 fn on_protected_branch(repo: &Repo) -> bool {
-    !repo.known() || git_output(repo, &["symbolic-ref", "--short", "HEAD"]).is_some_and(|b| PROTECTED.contains(&b.as_str()))
+    !repo.known() || git_output(repo, &["symbolic-ref", "--short", "HEAD"]).map_or(true, |b| b.is_some_and(|b| PROTECTED.contains(&b.as_str())))
 }
 
 /// git's own commands: any other may be an alias from the repository's config.
@@ -428,7 +436,13 @@ fn git_run(
         return true; // an alias the walk can't read may push
     }
     let given = settings.iter().rev().filter_map(|s| s.split_once('=')).find_map(|(k, v)| (k.strip_prefix("alias.")? == command).then(|| v.to_string()));
-    let alias = given.or_else(|| git_output(&repo, &["config", "--get", &format!("alias.{command}")]));
+    let alias = match given {
+        Some(value) => Some(value),
+        None => match git_output(&repo, &["config", "--get", &format!("alias.{command}")]) {
+            Ok(value) => value,
+            Err(Silent) => return true, // an alias git didn't name may push
+        },
+    };
     match alias {
         // `!cmd`: a shell command line, given the arguments after the alias.
         Some(value) if value.starts_with('!') => {
