@@ -208,7 +208,7 @@ fn subagent_handbacks_are_not_corrections() {
     assert!(!t.log().exists());
 }
 
-const MACHINE_PROMPTS: [&str; 10] = [
+const MACHINE_PROMPTS: [&str; 12] = [
     "This session is being continued from a previous conversation that ran out of context. The summary below \
      covers the earlier portion.\nShri: where were we? dont touch that, how does the planner work",
     "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>where were we</command-args>",
@@ -220,6 +220,8 @@ const MACHINE_PROMPTS: [&str; 10] = [
     "<bash-input>git log --grep 'dont touch that'</bash-input>",
     "<bash-stdout>how does the planner work</bash-stdout><bash-stderr></bash-stderr>",
     "<bash-stderr>error: dont touch that</bash-stderr>",
+    "<bash-exit-code>1</bash-exit-code>\nwhere were we: how does the planner work",
+    "<local-command-stderr>error: dont touch that, how does the planner work</local-command-stderr>",
     "<artifact-content id=\"a1\">\nwhere were we: how does the planner work\n</artifact-content>",
 ];
 
@@ -278,6 +280,31 @@ fn a_chat_opened_with_a_command_or_a_paste_still_gets_recall() {
     }
     t.prompt_at("/pstack:recall", "ran", 1_000_000);
     assert_eq!(t.prompt_at("where were we", "ran", 1_000_010), "", "Shri already ran recall");
+}
+
+#[test]
+fn a_command_with_arguments_is_the_chats_first_words() {
+    for opener in ["/pstack:poteto-mode build the gimbal tracker", "/loop 5m check the build"] {
+        let t = Nudges::new();
+        let chat = |prompt: &str| {
+            assert_eq!(t.prompt_at(opener, prompt, 1_000_000), "", "{opener}");
+            t.prompt_at(prompt, prompt, 1_000_600)
+        };
+        assert!(chat("whats waiting on me?").contains("/pstack:ketchup"), "{opener}");
+        assert!(chat("catch me up").contains("/pstack:ketchup"), "{opener}");
+        assert_eq!(chat("keep going"), "", "{opener}");
+    }
+}
+
+#[test]
+fn a_prompt_is_first_for_both_phrases_and_corrections_or_neither() {
+    let t = Nudges::new();
+    t.prompt_at("/model", "bare", 1_000_000);
+    assert!(t.prompt_at("dont touch that, where were we", "bare", 1_000_600).contains("/pstack:recall"));
+    assert!(!t.log().exists(), "the first typed prompt is not a correction");
+    t.prompt_at("/pstack:poteto-mode build the gimbal tracker", "task", 1_000_000);
+    assert_eq!(t.prompt_at("dont touch that, where were we", "task", 1_000_600), "");
+    assert!(fs::read_to_string(t.log()).is_ok_and(|log| log.contains("\"class\": \"acted before go\"")), "a later prompt is");
 }
 
 #[test]
