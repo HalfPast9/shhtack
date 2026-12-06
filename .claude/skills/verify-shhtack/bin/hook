@@ -63,6 +63,14 @@ fi
 esac
 [ -n "$corpus" ] || [ ${#cases[@]} -gt 0 ] || die "no case files; usage: $usage"
 for case in "${cases[@]}"; do [ -f "$case" ] || die "no such case file: $case"; done
+[ "$raw" = 1 ] || [ ${#cases[@]} -eq 0 ] || python3 -I -c '
+import sys
+for path in sys.argv[1:]:
+    try:
+        open(path, encoding="utf-8").read()
+    except UnicodeDecodeError as e:
+        sys.exit(f"verify-shhtack: case file {path} is not UTF-8 (byte {e.start}): Claude Code sends text, so send raw bytes with --event")
+' "${cases[@]}"
 
 # corpus_cases FILE [DIR]: check FILE's lines; with DIR, write each line's cmd to DIR/<n> and print its want.
 corpus_cases() {
@@ -140,13 +148,11 @@ if [ -n "$said" ]; then
 fi
 
 event_for() {
-  python3 -I - "$hook" "$1" "$cwd" "$transcript" "$raw" "$2" "$now" <<'PY'
+  if [ "$raw" = 1 ]; then cat -- "$1"; return; fi
+  python3 -I - "$hook" "$1" "$cwd" "$transcript" "$2" "$now" <<'PY'
 import json, sys
-hook, path, cwd, transcript, raw, chat, now = sys.argv[1:]
-text = open(path, encoding="utf-8", errors="surrogateescape").read()
-if raw == "1":
-    sys.stdout.write(text)
-    sys.exit()
+hook, path, cwd, transcript, chat, now = sys.argv[1:]
+text = open(path, encoding="utf-8").read()
 if text.endswith("\n"):
     text = text[:-1]
 base = {"session_id": chat, "transcript_path": transcript, "cwd": cwd}
