@@ -144,7 +144,7 @@ pub fn peel(words: &[Word], vars: &BTreeMap<String, String>, stdin: Option<&str>
 
 /// The programs that hand their arguments to a shell, or run several commands: `watch 'make'`,
 /// `script -c 'make'`, `nix-shell --run 'make'`, `env -S 'make -j8'`, `parallel 'make' ::: a`,
-/// `find . -exec make {} +`, `flock -c 'make' /tmp/lock`.
+/// `find . -exec make {} +`, `flock -c 'make' /tmp/lock`, `ssh host 'make'`, `su -c 'make'`.
 fn runs_a_script(name: &str, args: &[Word]) -> Option<Runs> {
     let text = |words: &[Word]| words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
     match name {
@@ -191,6 +191,15 @@ fn runs_a_script(name: &str, args: &[Word]) -> Option<Runs> {
             let at = args[..options]
                 .iter()
                 .position(|w| flags.contains(&w.text.as_str()) || (name == "script" && w.text.starts_with('-') && !w.text.starts_with("--") && w.text.ends_with('c')))?;
+            Some(args.get(at + 1).map_or(Runs::Unknown, |w| Runs::Script(w.text.clone())))
+        }
+        // The remote shell runs ssh's command words joined, and su's `-c` string.
+        "ssh" => {
+            let runner = Runner { names: &[], short_with_value: "BbcDEeFIiJLlmOoPpQRSWw", long_with_value: &[], operands: 1 };
+            Some(Runs::Script(text(after_options(args, &runner))))
+        }
+        "su" | "runuser" => {
+            let at = args.iter().position(|w| w.text == "-c" || w.text == "--command")?;
             Some(args.get(at + 1).map_or(Runs::Unknown, |w| Runs::Script(w.text.clone())))
         }
         "env" => {

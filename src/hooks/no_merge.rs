@@ -2,7 +2,9 @@
 //!
 //! `gh pr merge` goes through only when Shri's latest message in the chat asks for a merge. If that message
 //! names PR numbers, the command must name one of them. Approving or dismissing reviews, merging through
-//! `gh api`, `--admin`, and pushing to main stay blocked even when asked.
+//! `gh api`, `--admin`, and pushing to main stay blocked even when asked. A push counts only in a command
+//! bash runs (including `bash -c`, `eval` and runners), not in a commit message or PR body that names one;
+//! the merge, approve and API rules still match the command's text.
 //!
 //! Started from the "Agents never merge" rule in SEAN's AGENTS.md. Opening and updating PRs stays allowed.
 //!
@@ -19,7 +21,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::shell::{self, expanduser, join, shlex_split, State};
+use crate::shell::{self, expanduser, join, State};
 use crate::{out, text_reading};
 
 const PROTECTED: [&str; 2] = ["main", "master"];
@@ -136,11 +138,6 @@ fn get_or_empty<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 // --- Python stdlib pieces the hook leans on ------------------------------------------------------
 
-/// `str.split()`: runs of whitespace separate words.
-fn py_split(s: &str) -> Vec<String> {
-    s.split(py_space).filter(|w| !w.is_empty()).map(str::to_string).collect()
-}
-
 /// `str.splitlines()`.
 fn splitlines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
@@ -208,14 +205,9 @@ fn on_protected_branch(cwd: &str) -> bool {
     current_branch(cwd).is_some_and(|b| PROTECTED.contains(&b.as_str()))
 }
 
+/// Whether `words`, a program bash runs, pushes to a protected branch. `git` may come after a runner
+/// the walk doesn't know (`chronic git push`), so it's looked for among all the words.
 fn pushes_to_protected(words: &[String], cwd: &Option<String>) -> bool {
-    let quoted_word_pushes = |word: &String| {
-        let inner = shlex_split(word).unwrap_or_else(|| py_split(word));
-        inner != [word.clone()] && pushes_to_protected(&inner, cwd)
-    };
-    if words.iter().any(|w| w.contains(' ') && quoted_word_pushes(w)) {
-        return true;
-    }
     let Some(git) = words.iter().position(|w| w == "git") else {
         return false;
     };
@@ -380,6 +372,7 @@ pub fn run(event: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::shlex_split;
     use serde_json::json;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -617,6 +610,39 @@ mod tests {
         check(&fx, "[[ $l =~ ^(#|$) ]] && git push origin main", "feat/x", None, DENY);
         check(&fx, "select x in a; do git push origin main; done", "feat/x", None, DENY);
         check(&fx, "[[ $l =~ ^(#|$) ]] && git push", "main", None, DENY);
+    }
+
+    #[test]
+    fn reads_pushes_only_in_commands_bash_runs() {
+        // A push named in a message or a PR body is text: bash never runs it.
+        let fx = Fixture::new();
+        for command in [
+            "git commit -m 'run: git push origin main later'",
+            "gh pr create --title t --body \"Then git push origin main from the release box.\"",
+            "echo \"git push origin main\"",
+            "printf '%s\\n' 'git push origin main' > notes.txt",
+        ] {
+            check(&fx, command, "feat/x", None, None);
+        }
+        // Every way a push to main still runs, through runners, shells and eval.
+        for command in [
+            "bash -c \"git push origin main\"",
+            "sh -c 'cd /tmp && git push origin HEAD:main'",
+            "eval \"git push origin main\"",
+            "sudo -u bob git push origin main",
+            "timeout 60 git push origin main",
+            "chronic git push origin main",
+            "W=/x/bin/shhtack-run; $W git push origin main",
+            "bash <<< 'git push origin main'",
+            "echo 'git push origin main' | sh",
+            "watch 'git push origin main'",
+            "find . -maxdepth 0 -exec git push origin main \\;",
+            "ssh build-box 'cd repo && git push origin main'",
+            "su -c 'git push origin main' bob",
+            "echo $(git push origin main)",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
     }
 
     #[test]
