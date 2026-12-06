@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "shhtack-hooks"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "regex",
  "serde_json",
