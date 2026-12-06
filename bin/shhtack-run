@@ -10,7 +10,7 @@
 # Admission: before starting, wait until the slice holds < 70% of RAM, MemAvailable > 15% of RAM,
 # 1-min load < 85% of cores, and, while agent work is still running in the slice, a gap has passed
 # since the last admission (a job just started hasn't shown its memory or load yet; a finished one
-# can't). The gap is 10 s whatever the headroom. SHHTACK_NOWAIT=1 skips it.
+# can't). The gap is 10 s. SHHTACK_NOWAIT=1 skips it.
 # Without a systemd user manager (macOS, containers) it only nices the command.
 set -u
 SLICE=shhtack-work.slice

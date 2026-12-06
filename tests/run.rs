@@ -151,13 +151,16 @@ fn starts_at_once_when_the_last_job_has_finished() {
     assert!(t0.elapsed() < Duration::from_secs(3), "took {:?}", t0.elapsed());
 }
 
+fn sleep_until_just_past_a_second_boundary() {
+    let into = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_millis() as u64;
+    sleep(Duration::from_millis(1050 - into));
+}
+
 #[test]
 fn waits_10_s_after_the_last_job_even_with_headroom() {
     let Some(t) = Admission::setup("headroom") else { return };
     t.procs(&format!("{}\n", std::process::id()));
-    // Start just after a second boundary, so whole-second admission times can't blur 9 s into 10 s.
-    let into = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_millis() as u64;
-    sleep(Duration::from_millis(1050 - into));
+    sleep_until_just_past_a_second_boundary();
     t.admitted(&format!("{}\n", now()));
     let t0 = Instant::now();
     let mut proc = t.start();
