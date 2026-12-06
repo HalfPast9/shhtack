@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::out;
 use py::Json;
@@ -18,6 +18,7 @@ const SESSION_TTL: f64 = 30.0 * 24.0 * 3600.0;
 const KETCHUP_MIN_AGENT_WORK: f64 = 15.0 * 60.0;
 const REFLECT_PROMPTS: f64 = 40.0;
 const REFLECT_CORRECTIONS: f64 = 3.0;
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Scope {
@@ -244,15 +245,15 @@ pub fn run(event: &Value) -> Option<Value> {
     let base = data_dir();
     let state_path = base.join("sessions.json");
     let log = base.join("corrections.jsonl");
-    let _state_guard = lock_exclusive(&base.join("state.lock"));
-    let mut sessions: Vec<(String, Json)> = match load_json(&state_path) {
-        Some(Json::Obj(stored)) => stored
-            .into_iter()
-            .filter_map(|(sid, s)| Some((sid, repaired_session(s)?)))
-            .filter(|(_, s)| now_f - s.key("last").num() <= SESSION_TTL)
-            .collect(),
-        _ => Vec::new(),
-    };
+    // The transcript is read before taking the lock, so a slow one holds up only this prompt. `away`
+    // is the last prompt time before a gap and whether the agent worked since.
+    let stored = typed.as_ref().and_then(|_| load_sessions(&state_path, now_f).into_iter().find(|(sid, _)| *sid == session_id));
+    let away = stored
+        .map(|(_, s)| s.key("last").num())
+        .filter(|last| now_f - last >= KETCHUP_GAP)
+        .map(|last| (last, worked_while_away(event.get("transcript_path"), last, now_f).unwrap_or(true)));
+    let _state_guard = lock_state(&base.join("state.lock"))?;
+    let mut sessions = load_sessions(&state_path, now_f);
     let existing = sessions.iter().position(|(sid, _)| *sid == session_id);
     let mut session = match existing {
         Some(i) => sessions[i].1.clone(),
@@ -266,7 +267,7 @@ pub fn run(event: &Value) -> Option<Value> {
 
     let mut by_priority: Vec<Nudge> = Vec::new();
     let last = session.key("last").num();
-    if !first_prompt && now_f - last >= KETCHUP_GAP && worked_while_away(event.get("transcript_path"), last, now_f).unwrap_or(true) {
+    if away == Some((last, true)) {
         by_priority.push(Nudge {
             skill: "ketchup",
             context: format!("Shri is back after {:.0}h away from this chat, and the agent worked meanwhile.", (now_f - last) / 3600.0),
@@ -349,8 +350,13 @@ pub fn run(event: &Value) -> Option<Value> {
     Some(out::context("UserPromptSubmit", &format!("shhtack nudge: {context} {ask}")))
 }
 
+/// Whether the transcript shows agent work after Shri left; None when there's no transcript file.
 fn worked_while_away(transcript: Option<&Value>, since: f64, now: f64) -> Option<bool> {
-    let file = fs::File::open(transcript?.as_str()?).ok()?;
+    let path = Path::new(transcript?.as_str()?);
+    if !fs::metadata(path).ok()?.is_file() {
+        return None; // a FIFO or device would block the read
+    }
+    let file = fs::File::open(path).ok()?;
     let worked = BufReader::new(file).split(b'\n').map_while(Result::ok).any(|bytes| {
         let line = String::from_utf8_lossy(&bytes);
         if !line.contains(r#""type":"assistant""#) {
@@ -456,15 +462,35 @@ fn repaired_session(mut record: Json) -> Option<Json> {
     Some(record)
 }
 
+/// The stored sessions still within SESSION_TTL, bad records dropped or repaired.
+fn load_sessions(path: &Path, now: f64) -> Vec<(String, Json)> {
+    match load_json(path) {
+        Some(Json::Obj(stored)) => stored
+            .into_iter()
+            .filter_map(|(sid, s)| Some((sid, repaired_session(s)?)))
+            .filter(|(_, s)| now - s.key("last").num() <= SESSION_TTL)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// `load_json`: None (the default) when the file can't be read or isn't JSON.
 fn load_json(path: &Path) -> Option<Json> {
     Json::parse(&read_text(path).ok()?.ok()?)
 }
 
-fn lock_exclusive(path: &Path) -> fs::File {
-    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).expect("open state lock");
-    file.lock().expect("lock state");
-    file
+/// The state lock, or None if it isn't free within LOCK_WAIT or can't be taken here: a stuck holder
+/// then costs this prompt its nudge, never the prompt itself.
+fn lock_state(path: &Path) -> Option<fs::File> {
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            Err(_) => return None,
+        }
+    }
 }
 
 fn write_json(path: &Path, value: &Json) {
