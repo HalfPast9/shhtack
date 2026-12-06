@@ -251,3 +251,14 @@ fn waits_out_the_gap_while_a_job_still_runs() {
         "admitted inside the 10 s gap while the slice was busy"
     );
 }
+
+#[test]
+fn a_first_admission_prints_nothing_about_the_missing_admit_last() {
+    let Some(t) = Admission::setup("first") else { return };
+    t.procs("");
+    fs::remove_file(t.state.join("admit.last")).unwrap();
+    let out = t.command().output().unwrap();
+    assert!(out.status.success(), "exited {}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+}
