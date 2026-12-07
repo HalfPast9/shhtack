@@ -1,6 +1,6 @@
 ---
 name: review
-description: "shhtack's adversarial review: three new reviewers try to break a change or design, and only findings a run proves survive. Use when shhri-mode calls for a review (before asking Shri to merge a PR that touches shhtack's hooks or guards, or a safety function), or when Shri says review, interrogate, tear this apart, stress test it or find blind spots. Replaces pstack's interrogate."
+description: "shhtack's adversarial review: three new reviewers try to break a change or design, and only findings a run proves survive. Use when shhri-mode calls for a review (before asking Shri to merge a PR that touches shhtack's hooks or guards, or a safety function), or when Shri wants a change, PR or design attacked (interrogate it, tear it apart, stress test it, find its blind spots). Not for reviewing other work, such as a resume or an essay. Replaces pstack's interrogate."
 ---
 
 <!-- Adapted from pstack 0.15.51 skills/interrogate/SKILL.md and skills/arena/SKILL.md. Copyright (c) 2026 Lauren Tan, MIT License; see NOTICE. -->

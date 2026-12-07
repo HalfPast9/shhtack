@@ -9,7 +9,7 @@ Rate a finding's impact, given how it is triggered. Introduced or pre-existing d
 - **Medium**: a guard false-deny of everyday commands in a default setup (fail-closed, recoverable); a lockout that clears without action, or needs an uncommon setup; a regression against main in a common flow of a non-safety hook, such as a wrong nudge on an everyday prompt; a test gap whose surviving mutant would let a safety regression pass CI; a test or verify tool that reports a wrong result on a common use.
 - **Low**: anything that needs an unrealistic or hand-made input or state (127-deep nesting, invalid UTF-8, a hand-written state file, commands over 8 MB); a setup not used here (no `timeout`, a read-only root, a quote in a path, `CDPATH` set); a nudge that fires late, once or not at all; cosmetic text; a gap in a non-safety helper's input checks; a test gap in non-safety code.
 
-A "working repair" is one the deny message prints that works when Shri runs it in a terminal. Safety code is the list in the review skill's Finish line. `prompt_nudges`, the status line, the verify skill and its selftest are not safety code.
+A "working repair" is one the deny message prints that works when Shri runs it in a terminal. Safety code is the list in the review skill's Finish line. `prompt_nudges` (except its shared injected list, which is safety code by [Shri's decision on #38](https://github.com/HalfPast9/shhtack/pull/38#issuecomment-7466853009)), the status line, the verify skill and its selftest are not safety code.
 
 ## Modifiers
 
