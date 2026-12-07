@@ -230,7 +230,7 @@ const RUNNERS: &[Runner] = &[
         permute: false,
         operands: 0,
         script: &[],
-        nothing: &["--show-limits"],
+        nothing: &[],
         then: Then::Xargs,
     },
     Runner { names: &["command"], short: "pvV", long: &[], permute: false, operands: 0, script: &[], nothing: &["-v", "-V"], then: Then::Command },

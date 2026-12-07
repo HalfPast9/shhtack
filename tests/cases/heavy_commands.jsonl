@@ -290,3 +290,5 @@
 {"want": "deny", "from": "pr19-mutants", "cmd": "tmux new-window -dn build 'cargo build'"}
 {"want": "deny", "from": "pr19-mutants", "cmd": "tmux splitw -t1 -c . 'make'"}
 {"want": "deny", "from": "pr19-mutants", "cmd": "tmux display -t1 -Q 'make'"}
+{"want": "deny", "from": "pr19-owner", "cmd": "xargs --show-limits make"}
+{"want": "deny", "from": "pr19-owner", "cmd": "xargs --show-limits -r cargo build"}
