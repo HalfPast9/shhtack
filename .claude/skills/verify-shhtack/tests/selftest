@@ -512,6 +512,10 @@ an_event_is_sent_byte_for_byte() {
   d=$(ls -dt "$sev"/hook/call-* | head -1)
   cmp -s "$cases/raw-event" "$d/1-raw-event/event.json" && cmp -s "$cases/raw-event" "$d/cand/stdin"
 }
+a_mismatch_shows_the_cmd_as_sent() {
+  printf '%s\n' '{"want":"deny","cmd":"ls"}' '{"want":"deny","cmd":"ls\n"}' > "$tmp/ls.jsonl"
+  [ "$(shook heavy_commands --corpus "$tmp/ls.jsonl" | grep '^MISMATCH' | cut -d' ' -f6 | paste -sd' ')" = '"ls" "ls\n"' ]
+}
 corpus_counts_a_deny_that_crashed_as_a_crash() {
   printf '%s\n' '{"want":"deny","cmd":"denycrash"}' > "$tmp/denycrash.jsonl"
   shook heavy_commands --corpus "$tmp/denycrash.jsonl" | grep -q '^MISMATCH #1 cand want=deny got=crash(rc=3) '
@@ -594,6 +598,8 @@ check "--corpus on a hook that doesn't allow or deny is refused" helper_refuses 
 check "--corpus reads a last line without a newline, refuses a bad line by number, and sends cmd exactly" corpus_lines_are_checked
 check "--corpus with --event is refused" helper_refuses "--corpus" hook heavy_commands --event --corpus "$tmp/two.jsonl"
 check "--corpus with case files is refused" helper_refuses "--corpus" hook heavy_commands --corpus "$tmp/two.jsonl" "$cases/hello"
+check "--cwd with --event is refused" refuses "--event --cwd can't go together" prompt_nudges --event --cwd main "$cases/at-1000.json"
+check "a --corpus MISMATCH line shows the cmd the event carries" a_mismatch_shows_the_cmd_as_sent
 check "--said with --event is refused" refuses "--said" prompt_nudges --event --said hi "$cases/at-1000.json"
 check "oracle --cwd without --run is refused" helper_refuses "--cwd" oracle --cwd main "$cases/hello"
 check "the run's baseline spelled with ./ or through a symlink is accepted" baseline_spellings_accepted
