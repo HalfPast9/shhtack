@@ -1146,32 +1146,41 @@ const FIRST_LINES: [(&str, &str); 2] = [
     ("subagent_start", "shhri-mode is loaded (shhtack SubagentStart hook, agent type: {CASE}). Claude Code shows only the first 2,000 characters of this. Before any work, Read in full {ROOT}/skills/shhri-mode/SKILL.md and then shhtack's agent rules, {ROOT}/skills/shhri-mode/agent-rules.md. They replace pstack's poteto-mode and worker.md, which you don't read. Where they conflict, shhri-mode wins, then your brief, then the agent rules. Your brief is the go for its task only. A stop-list item goes in your report, as an open item for the agent that started you.\n"),
 ];
 
-/// Every field a SessionStart or SubagentStart event can carry, plus one no hook knows.
+/// The fields a SessionStart or SubagentStart event can carry, each present or absent in every combination. The
+/// last is a slot for a field no hook reads; which field fills it changes with the value (EXTRA_FIELDS).
 const EVENT_FIELDS: [&str; 9] = ["source", "agent_type", "agent_id", "cwd", "session_id", "transcript_path", "hook_event_name",
-    "permission_mode", "a_field_no_hook_knows"];
+    "permission_mode", "extra"];
 
-/// Values `field` can take, each with what Python's str() makes of it: realistic ones, then odd ones (empty, very
-/// long, non-ASCII, not a string).
+/// The fields that fill the "extra" slot in turn: the other fields Claude Code documents
+/// (https://code.claude.com/docs/en/hooks: model on SessionStart, and the common input fields prompt_id, scratchpad_dir
+/// and effort), then names no hook knows, including an empty and a non-ASCII one.
+const EXTRA_FIELDS: [&str; 7] = ["model", "prompt_id", "scratchpad_dir", "effort", "a_field_no_hook_knows", "", "ünbekannt 字段"];
+
+/// Values `field` can take, each with what Python's str() makes of it: the documented ones, then odd ones (empty,
+/// very long, non-ASCII, control characters, not a string).
 fn event_values(field: &str) -> Vec<(Value, String)> {
     let real: &[&str] = match field {
-        "source" => &["startup", "resume", "clear", "compact"],
-        "agent_type" => &["shhtack:shhri-agent", "general-purpose", "Explore"],
+        "source" => &["startup", "resume", "clear", "compact", "fork"],
+        "agent_type" => &["shhtack:shhri-agent", "general-purpose", "Explore", "Plan"],
         "hook_event_name" => &["SessionStart", "SubagentStart"],
-        "permission_mode" => &["default", "plan", "acceptEdits", "bypassPermissions"],
+        "permission_mode" => &["default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"],
         "cwd" => &["/home/shri/clonedrepos/shhtack"],
         "transcript_path" => &["/home/shri/.claude/projects/-home-shri/0b6f7c2e.jsonl"],
+        "extra" => &["claude-opus-5-5", "/tmp/claude-1000/scratchpad"],
         _ => &["0b6f7c2e-5d1a-4c8e-9f3b-2a7d6e1c4b90"],
     };
     let long = "é".repeat(3000) + &"x".repeat(3000);
-    let odd = ["", &long, "日本語 é 🦀 \"q\" 'a' \u{202e}\nsecond line"];
+    let odd = ["", &long, "日本語 é 🦀 \"q\" 'a' \u{202e}\nsecond line", "nul\u{0}tab\t\u{1b}[31mend"];
     let strings = real.iter().chain(&odd).map(|v| (json!(v), v.to_string()));
-    let others = [(Value::Null, "None"), (json!(7), "7"), (json!(true), "True"), (json!({"k": ["merge"]}), "{'k': ['merge']}")];
+    let others = [(Value::Null, "None"), (json!(7), "7"), (json!(false), "False"), (json!({"level": "high"}), "{'level': 'high'}"),
+        (json!([{"k": ["merge"]}]), "[{'k': ['merge']}]")];
     strings.chain(others.map(|(v, s)| (v, s.to_string()))).collect()
 }
 
-/// Each hook writes exactly its pinned first line, the critical block, the paths, then the rest of shhri-mode,
-/// for any event: one that isn't a JSON object, and every set of EVENT_FIELDS present or absent with every value
-/// of each field in it.
+/// Each hook writes exactly its pinned output (its event name, and as context its pinned first line, the critical
+/// block, the paths, then the rest of shhri-mode) for any event: one that isn't a JSON object, every set of
+/// EVENT_FIELDS present or absent with every value of each field in it, and every pair of fields at every pair of
+/// values or absences.
 #[test]
 fn the_critical_block_says_the_stop_list_and_merge_rule_word_for_word() {
     let mode = fs::read_to_string(Path::new(ROOT).join("skills/shhri-mode/SKILL.md")).unwrap();
@@ -1184,13 +1193,15 @@ fn the_critical_block_says_the_stop_list_and_merge_rule_word_for_word() {
     let home = TempDir::new();
     let pinned = |hook: &str, case: &str, event: &Value| {
         let first = FIRST_LINES.iter().find(|(named, _)| *named == hook).unwrap().1;
-        let out = run_hook(hook, event, &[("HOME", &home.0)]).unwrap();
-        let want = format!("{}{CRITICAL_BLOCK}\n\n{paths}{rest}", first.replace("{ROOT}", ROOT).replace("{CASE}", case));
+        let out = run_hook(hook, event, &[("HOME", &home.0)]);
+        let text = format!("{}{CRITICAL_BLOCK}\n\n{paths}{rest}", first.replace("{ROOT}", ROOT).replace("{CASE}", case));
+        let name = if hook == "session_start" { "SessionStart" } else { "SubagentStart" };
+        let want = json!({"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}});
         let shown: String = event.to_string().chars().take(300).collect();
-        assert_eq!(context(&out), want, "{hook} with {shown}: text changed: update FIRST_LINES or CRITICAL_BLOCK in the same diff");
+        assert_eq!(out, Some(want), "{hook} with {shown}: output changed: update FIRST_LINES or CRITICAL_BLOCK in the same diff");
     };
     // Events that aren't JSON objects. Unparseable stdin reaches the hooks as null too.
-    for event in [Value::Null, json!([]), json!("compact"), json!(7)] {
+    for event in [Value::Null, json!([]), json!("compact"), json!(7), json!(true), json!([{"source": "compact"}])] {
         match event {
             Value::Null => pinned("session_start", "startup", &event),
             // SessionStart crashes on these in the Python it ports, so it writes nothing.
@@ -1198,27 +1209,44 @@ fn the_critical_block_says_the_stop_list_and_merge_rule_word_for_word() {
         }
         pinned("subagent_start", "unknown", &event);
     }
-    // Every set of fields present, each set with every value of every field it holds.
     let values = EVENT_FIELDS.map(event_values);
-    let variants = values.iter().map(Vec::len).max().unwrap();
+    // The event with field i at values[i][pick(i)] (wrapped), or absent where pick gives None, and the extra slot
+    // named EXTRA_FIELDS[name] (wrapped). Each first line names the event's own text: SessionStart its source as
+    // Python's str(), SubagentStart a string agent type.
+    let check = |pick: &dyn Fn(usize) -> Option<usize>, name: usize| {
+        let mut event = serde_json::Map::new();
+        let (mut source, mut agent) = ("startup", "unknown");
+        for (i, field) in EVENT_FIELDS.iter().enumerate() {
+            let Some(at) = pick(i) else { continue };
+            let (value, as_str) = &values[i][at % values[i].len()];
+            let key = if *field == "extra" { EXTRA_FIELDS[name % EXTRA_FIELDS.len()] } else { field };
+            event.insert(key.to_string(), value.clone());
+            match *field {
+                "source" => source = as_str,
+                "agent_type" if value.is_string() => agent = as_str,
+                _ => {}
+            }
+        }
+        let event = Value::Object(event);
+        pinned("session_start", source, &event);
+        pinned("subagent_start", agent, &event);
+    };
     // One at a time: in parallel these runs starve concurrent_chats_keep_every_session, which then fails.
+    // Every set of fields present, each set with every value of every field it holds.
+    let variants = values.iter().map(Vec::len).max().unwrap();
     for set in 0..1u32 << EVENT_FIELDS.len() {
         for variant in 0..variants {
-            let mut event = serde_json::Map::new();
-            // What each first line names: SessionStart the source as Python's str(), SubagentStart a string agent type.
-            let (mut source, mut agent) = ("startup", "unknown");
-            for (i, field) in EVENT_FIELDS.iter().enumerate().filter(|(i, _)| set >> i & 1 == 1) {
-                let (value, as_str) = &values[i][(variant + i) % values[i].len()];
-                event.insert(field.to_string(), value.clone());
-                match *field {
-                    "source" => source = as_str,
-                    "agent_type" if value.is_string() => agent = as_str,
-                    _ => {}
-                }
-            }
-            let event = Value::Object(event);
-            pinned("session_start", source, &event);
-            pinned("subagent_start", agent, &event);
+            check(&|i| (set >> i & 1 == 1).then_some(variant + i), variant);
+        }
+    }
+    // Every pair of fields (the extra slot's name counts as one more) at every pair of levels, where level 0 is
+    // absent and level l > 0 is value l - 1. Column i of row (a, b) is (a + i * b) mod P, an orthogonal array: for
+    // two columns i != j below the prime P, the pair of levels runs through all P * P pairs as (a, b) does.
+    const P: usize = 17;
+    assert!(EVENT_FIELDS.len() + 1 < P && values.iter().all(|v| v.len() < P) && EXTRA_FIELDS.len() < P);
+    for a in 0..P {
+        for b in 0..P {
+            check(&|i| ((a + i * b) % P).checked_sub(1), (a + EVENT_FIELDS.len() * b) % P);
         }
     }
 }
