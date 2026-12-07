@@ -624,6 +624,14 @@ cleanup_keeps_the_evidence() {
     && [ -s "$sev/hook/sessions/keep/cand/events.jsonl" ] && [ -s "$sev/hook/${chat#chat=}/cand/events.jsonl" ]
 }
 
+every_run_lands_in_the_selftests_state_root() {
+  local r
+  XDG_STATE_HOME=$tmp/xdg SHHTACK_VERIFY_BASELINE=$stub prep live 2> /dev/null || return 1
+  for r in "${runs[@]}"; do
+    case $r in "$SHHTACK_VERIFY_STATE_ROOT"/*) ;; *) echo "  run dir outside the selftest's state root: $r"; return 1 ;; esac
+  done
+}
+
 a_run_leaves_nothing_in_tmpdir() {
   local r left
   for r in "${runs[@]}"; do SHHTACK_VERIFY_RUN=$r "$bin/cleanup" > /dev/null || return 1; done
@@ -706,5 +714,6 @@ check "prep's probe build goes through every agent's admission state, not a priv
 check "doctor fails a candidate worktree off the prepped commit" doctor_checks_the_candidate_commit
 check "cleanup removes only the run's own scratch dir" cleanup_removes_only_the_runs_scratch
 check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
+check "every run prep makes lands in SHHTACK_VERIFY_STATE_ROOT, even with XDG_STATE_HOME set" every_run_lands_in_the_selftests_state_root
 check "once each run is cleaned up, the selftest's checks leave nothing in TMPDIR" a_run_leaves_nothing_in_tmpdir
 [ "$fails" = 0 ]
