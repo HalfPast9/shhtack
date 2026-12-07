@@ -7,7 +7,8 @@
 #   --cwd main|feature|DIR   the event's cwd and where the hook runs (default: feature, the repo on feat/x)
 #   --said TEXT              no_merge, prompt_nudges: the user's latest message, written to a scratch transcript
 #   --event                  the case files are whole event JSON, sent as is (so no --said, --now or --cwd)
-#   --session NAME           continue chat NAME: its session_id and data dirs carry over between calls
+#   --session NAME           continue chat NAME: its data dirs carry over between calls, and so does its session_id
+#                            unless --event (the event's own session_id counts)
 #   --fresh                  every case is a new chat (default: the call's cases are one new chat)
 #   --now SECONDS            prompt_nudges: the event's clock, in Unix seconds
 #   --side cand|base|both    default both, or cand with --corpus
