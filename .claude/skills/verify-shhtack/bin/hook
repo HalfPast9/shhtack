@@ -6,7 +6,7 @@
 # Options (each at most once):
 #   --cwd main|feature|DIR   the event's cwd and where the hook runs (default: feature, the repo on feat/x)
 #   --said TEXT              no_merge, prompt_nudges: the user's latest message, written to a scratch transcript
-#   --event                  the case files are whole event JSON, sent as is (so no --said or --now)
+#   --event                  the case files are whole event JSON, sent as is (so no --said, --now or --cwd)
 #   --session NAME           continue chat NAME: its session_id and data dirs carry over between calls
 #   --fresh                  every case is a new chat (default: the call's cases are one new chat)
 #   --now SECONDS            prompt_nudges: the event's clock, in Unix seconds
@@ -30,6 +30,7 @@ declare -A APPLIES_TO=([--said]="no_merge prompt_nudges" [--now]=prompt_nudges [
 CONFLICTS=(
   "--event --said|the event's own transcript_path counts: put it in the event"
   "--event --now|the event's own \"now\" counts: put it in the event"
+  "--event --cwd|the event's own cwd counts: put it in the event"
   "--event --corpus|--corpus builds each line's event"
   "--fresh --session|--fresh makes every case a new chat, so it can't continue a session"
 )
@@ -299,7 +300,7 @@ for case in "${cases[@]}"; do
       esac
       [ "$got" != "$want" ] || continue
       bad[$s]=$((${bad[$s]} + 1))
-      line+="MISMATCH #$i $s want=$want got=$got $(jq -Rsc . < "$case" | cut -c1-120)"$'\n'
+      line+="MISMATCH #$i $s want=$want got=$got $(jq -Rsc 'rtrimstr("\n")' < "$case" | cut -c1-120)"$'\n'
     done
   else
     mark=

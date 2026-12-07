@@ -531,7 +531,8 @@ a_dir_named_like_scratch_is_outside_it() {
   lscratch=$(. "$run/run.env" && printf '%s' "$SCRATCH")
   mkdir -p "${lscratch}-sibling"
   rm -f -- "$tmp/claude.log"
-  ! live --cwd "${lscratch}-sibling" "$cases/hello" > /dev/null 2>&1 && [ ! -e "$tmp/claude.log" ]
+  ! live --cwd "${lscratch}-sibling" "$cases/hello" > /dev/null 2>&1 && [ ! -e "$tmp/claude.log" ] \
+    && rmdir -- "${scratch}-sibling" "${lscratch}-sibling"
 }
 oracle_checks_the_cwd_before_each_case() {
   mkdir -p "$scratch/sub"
