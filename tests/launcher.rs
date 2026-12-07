@@ -297,6 +297,32 @@ fn a_failed_build_runs_again_only_after_a_change() {
     }
 }
 
+#[test]
+fn a_missing_binary_is_rebuilt_after_a_failed_build() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for plugin in [Plugin::cached("missing after a failure"), Plugin::checkout("missing after a failure git")] {
+        denial("no binary, a failed build", &plugin.run("no_merge", "ls"));
+        plugin.install_hooks();
+        assert_guard_runs("after the repair", &plugin);
+        fs::remove_file(plugin.bin()).unwrap();
+        plugin.cargo_builds_when_missing(Path::new(HOOKS));
+        assert_guard_runs("deleted after the repair", &plugin);
+
+        plugin.replace_bin("");
+        plugin.cargo("echo 'error: fake cargo' >&2\nexit 101");
+        denial("an empty binary, a failed build", &plugin.run("no_merge", "ls"));
+        fs::remove_file(plugin.bin()).unwrap();
+        let calls = plugin.cargo_calls().len();
+        for call in 0..3 {
+            denial(&format!("deleted, still failing, call {call}"), &plugin.run("no_merge", "ls"));
+        }
+        assert_eq!(plugin.cargo_calls().len(), calls + 1, "{:?}", plugin.cargo_calls());
+        plugin.cargo_builds_when_missing(Path::new(HOOKS));
+        denial("a failure with no binary waits for the repair", &plugin.run("no_merge", "ls"));
+        assert_eq!(plugin.cargo_calls().len(), calls + 1, "{:?}", plugin.cargo_calls());
+    }
+}
+
 // What cargo prints and returns when a build fails without the source being at fault, as measured with
 // real cargo through shhtack-run.
 const NOT_THE_SOURCE: [(&str, &str); 6] = [
