@@ -138,6 +138,32 @@ impl Admission {
         Command::new("chmod").arg("+x").arg(&awk).status().unwrap();
     }
 
+    /// `date` reads the fake clock and logs what it read and what admit.last held. Its `stall`th read
+    /// moves the clock on a second after reading it: a stall between reading the clock and writing.
+    fn clock_stalling_after_read(&self, secs: u64, stall: u32) {
+        self.clock(secs);
+        let (clock, log, last) = (self.root.join("clock"), self.root.join("reads"), self.state.join("admit.last"));
+        let script = format!(
+            "#!/bin/sh\nc=$(cat {clock}); echo \"$c|$(cat {last})\" >> {log}\n\
+             [ \"$(wc -l < {log})\" -eq {stall} ] && echo $((c + 1)) > {clock}\necho $c\n",
+            clock = clock.display(),
+            log = log.display(),
+            last = last.display()
+        );
+        fs::write(self.root.join("bin").join("date"), script).unwrap();
+    }
+
+    /// Each clock read, oldest first: the second it showed and what admit.last held then.
+    fn reads(&self) -> Vec<(u64, String)> {
+        let log = fs::read_to_string(self.root.join("reads")).unwrap();
+        log.lines()
+            .map(|l| {
+                let (c, last) = l.split_once('|').unwrap();
+                (c.parse().unwrap(), last.to_string())
+            })
+            .collect()
+    }
+
     fn clock_reads(&self) -> u64 {
         fs::read_to_string(self.root.join("clock")).unwrap().trim().parse().unwrap()
     }
@@ -306,6 +332,7 @@ fn checks_and_claims_under_the_admission_lock() {
     // (before it checks for room) and writing its claim (after). The lock must be held throughout.
     let Some(t) = Admission::setup("atomic") else { return };
     t.procs("");
+    t.clock(now()); // a second that passes while the write blocks would make the claim write again
     let last = t.state.join("admit.last");
     fs::remove_file(&last).unwrap();
     assert!(Command::new("mkfifo").arg(&last).status().unwrap().success());
@@ -346,6 +373,22 @@ fn the_claim_carries_the_time_it_was_written() {
     let status = t.start().exits_within(LOADED);
     assert!(status.success(), "exited {status}");
     assert_eq!(t.last_admission(), t.clock_reads(), "the claim is stamped earlier than it was written");
+}
+
+#[test]
+fn the_claim_carries_the_second_it_was_written_in_even_if_the_clock_moves_on_while_writing() {
+    // A clock read after the claim is in the file must still show the claim's second; else the
+    // claim was written later than it says, and the next job's gap starts that much early.
+    let Some(t) = Admission::setup("stallwrite") else { return };
+    t.procs("");
+    t.admitted("0\n");
+    t.clock_stalling_after_read(now(), 2); // read 1 is the gap check's, read 2 the claim's
+    let status = t.start().exits_within(LOADED);
+    assert!(status.success(), "exited {status}");
+    let claim = fs::read_to_string(t.state.join("admit.last")).unwrap();
+    let (second, held) = t.reads().pop().unwrap();
+    assert_eq!(held, claim.trim(), "no clock read after the claim was written");
+    assert_eq!(second, t.last_admission(), "the claim is stamped earlier than it was written");
 }
 
 #[test]
