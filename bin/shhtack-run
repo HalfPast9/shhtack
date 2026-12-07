@@ -63,7 +63,8 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
     now=$(date +%s)
     if [ "$slice_kb" -lt $((total_kb * 70 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 15 / 100)) ] \
        && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - 10#$last)) -ge 11 ]; }; then
-      echo "$(date +%s) $$" > "$STATE/admit.last"   # now may be stale by a stall
+      # Stamped with the second the claim is written in: a stall before or during the write can't backdate it.
+      until s=$(date +%s); echo "$s $$" > "$STATE/admit.last"; [ "$(date +%s)" = "$s" ]; do :; done
       break
     fi
     flock -u 9
