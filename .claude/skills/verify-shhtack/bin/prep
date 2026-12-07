@@ -37,7 +37,11 @@ else
   CARGO_TARGET_DIR=$WORKTREE/target "$BASE_ROOT/bin/shhtack-run" \
     cargo build --release --locked --quiet --manifest-path "$WORKTREE/Cargo.toml" > "$RUN/evidence/build.log" 2>&1 \
     || die "build failed: $RUN/evidence/build.log"
-  echo '{}' | "$WORKTREE/bin/shhtack-hook" after_search > /dev/null
+  mkdir "$SCRATCH/first-hook"
+  jq -n --arg cwd "$SCRATCH" \
+    '{session_id: "verify-prep", transcript_path: "/dev/null", cwd: $cwd, hook_event_name: "SessionStart", source: "startup"}' \
+    | (cd -- "$SCRATCH" && CLAUDE_PLUGIN_ROOT=$WORKTREE CLAUDE_PLUGIN_DATA=$SCRATCH/first-hook \
+       "$WORKTREE/bin/shhtack-hook" session_start > /dev/null)
 fi
 
 FAKES=$SCRATCH/fakes

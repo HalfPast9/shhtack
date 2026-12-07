@@ -42,7 +42,7 @@ cp "$skill/../../../bin/shhtack-hook" "$new/bin/shhtack-hook"
 none=$(baseline none)
 printf '#!/bin/sh\nexec "$(dirname "$0")/../target/release/shhtack-hooks" "$1"\n' > "$none/bin/shhtack-hook"
 
-doctor() { SHHTACK_VERIFY_BASELINE=$1 "$skill/bin/doctor" 2>&1 | grep -i 'baseline binary\|verify-shhtack:'; }
+doctor() { env -u SHHTACK_VERIFY_RUN SHHTACK_VERIFY_BASELINE="$1" "$skill/bin/doctor" 2>&1 | grep -i 'baseline binary\|verify-shhtack:'; }
 expect() {
   local name=$1 root=$2 want=$3 got
   got=$(doctor "$root" || true)
