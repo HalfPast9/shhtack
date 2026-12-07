@@ -1146,7 +1146,32 @@ const FIRST_LINES: [(&str, &str); 2] = [
     ("subagent_start", "shhri-mode is loaded (shhtack SubagentStart hook, agent type: {CASE}). Claude Code shows only the first 2,000 characters of this. Before any work, Read in full {ROOT}/skills/shhri-mode/SKILL.md and then shhtack's agent rules, {ROOT}/skills/shhri-mode/agent-rules.md. They replace pstack's poteto-mode and worker.md, which you don't read. Where they conflict, shhri-mode wins, then your brief, then the agent rules. Your brief is the go for its task only. A stop-list item goes in your report, as an open item for the agent that started you.\n"),
 ];
 
-/// Each hook writes exactly its pinned first line, the critical block, the paths, then the rest of shhri-mode.
+/// Every field a SessionStart or SubagentStart event can carry, plus one no hook knows.
+const EVENT_FIELDS: [&str; 9] = ["source", "agent_type", "agent_id", "cwd", "session_id", "transcript_path", "hook_event_name",
+    "permission_mode", "a_field_no_hook_knows"];
+
+/// Values `field` can take, each with what Python's str() makes of it: realistic ones, then odd ones (empty, very
+/// long, non-ASCII, not a string).
+fn event_values(field: &str) -> Vec<(Value, String)> {
+    let real: &[&str] = match field {
+        "source" => &["startup", "resume", "clear", "compact"],
+        "agent_type" => &["shhtack:shhri-agent", "general-purpose", "Explore"],
+        "hook_event_name" => &["SessionStart", "SubagentStart"],
+        "permission_mode" => &["default", "plan", "acceptEdits", "bypassPermissions"],
+        "cwd" => &["/home/shri/clonedrepos/shhtack"],
+        "transcript_path" => &["/home/shri/.claude/projects/-home-shri/0b6f7c2e.jsonl"],
+        _ => &["0b6f7c2e-5d1a-4c8e-9f3b-2a7d6e1c4b90"],
+    };
+    let long = "é".repeat(3000) + &"x".repeat(3000);
+    let odd = ["", &long, "日本語 é 🦀 \"q\" 'a' \u{202e}\nsecond line"];
+    let strings = real.iter().chain(&odd).map(|v| (json!(v), v.to_string()));
+    let others = [(Value::Null, "None"), (json!(7), "7"), (json!(true), "True"), (json!({"k": ["merge"]}), "{'k': ['merge']}")];
+    strings.chain(others.map(|(v, s)| (v, s.to_string()))).collect()
+}
+
+/// Each hook writes exactly its pinned first line, the critical block, the paths, then the rest of shhri-mode,
+/// for any event: one that isn't a JSON object, and every set of EVENT_FIELDS present or absent with every value
+/// of each field in it.
 #[test]
 fn the_critical_block_says_the_stop_list_and_merge_rule_word_for_word() {
     let mode = fs::read_to_string(Path::new(ROOT).join("skills/shhri-mode/SKILL.md")).unwrap();
@@ -1157,15 +1182,44 @@ fn the_critical_block_says_the_stop_list_and_merge_rule_word_for_word() {
     let rest = format!("{}{}", &body[..body.find("<!-- critical -->\n").unwrap()], mode[end + "\n<!-- /critical -->\n".len()..].trim_start_matches('\n'));
     let paths = format!("pstack skills: not installed\npstack playbooks: not installed\nshhtack-run (capped wrapper for heavy commands): {ROOT}/bin/shhtack-run\nshhtack playbooks: {ROOT}/skills/shhri-mode/playbooks\n");
     let home = TempDir::new();
-    // Every SessionStart source, and shhtack's delegate plus agent types that aren't shhtack's.
-    let cases = [("session_start", "source", "startup"), ("session_start", "source", "resume"), ("session_start", "source", "clear"),
-        ("session_start", "source", "compact"), ("subagent_start", "agent_type", "shhtack:shhri-agent"),
-        ("subagent_start", "agent_type", "general-purpose"), ("subagent_start", "agent_type", "Explore")];
-    for (hook, key, case) in cases {
+    let pinned = |hook: &str, case: &str, event: &Value| {
         let first = FIRST_LINES.iter().find(|(named, _)| *named == hook).unwrap().1;
-        let out = run_hook(hook, &json!({ key: case }), &[("HOME", &home.0)]).unwrap();
+        let out = run_hook(hook, event, &[("HOME", &home.0)]).unwrap();
         let want = format!("{}{CRITICAL_BLOCK}\n\n{paths}{rest}", first.replace("{ROOT}", ROOT).replace("{CASE}", case));
-        assert_eq!(context(&out), want, "{hook} ({case}) text changed: update FIRST_LINES or CRITICAL_BLOCK in the same diff");
+        let shown: String = event.to_string().chars().take(300).collect();
+        assert_eq!(context(&out), want, "{hook} with {shown}: text changed: update FIRST_LINES or CRITICAL_BLOCK in the same diff");
+    };
+    // Events that aren't JSON objects. Unparseable stdin reaches the hooks as null too.
+    for event in [Value::Null, json!([]), json!("compact"), json!(7)] {
+        match event {
+            Value::Null => pinned("session_start", "startup", &event),
+            // SessionStart crashes on these in the Python it ports, so it writes nothing.
+            _ => assert_eq!(run_hook("session_start", &event, &[("HOME", &home.0)]), None, "session_start with {event}"),
+        }
+        pinned("subagent_start", "unknown", &event);
+    }
+    // Every set of fields present, each set with every value of every field it holds.
+    let values = EVENT_FIELDS.map(event_values);
+    let variants = values.iter().map(Vec::len).max().unwrap();
+    // One at a time: in parallel these runs starve concurrent_chats_keep_every_session, which then fails.
+    for set in 0..1u32 << EVENT_FIELDS.len() {
+        for variant in 0..variants {
+            let mut event = serde_json::Map::new();
+            // What each first line names: SessionStart the source as Python's str(), SubagentStart a string agent type.
+            let (mut source, mut agent) = ("startup", "unknown");
+            for (i, field) in EVENT_FIELDS.iter().enumerate().filter(|(i, _)| set >> i & 1 == 1) {
+                let (value, as_str) = &values[i][(variant + i) % values[i].len()];
+                event.insert(field.to_string(), value.clone());
+                match *field {
+                    "source" => source = as_str,
+                    "agent_type" if value.is_string() => agent = as_str,
+                    _ => {}
+                }
+            }
+            let event = Value::Object(event);
+            pinned("session_start", source, &event);
+            pinned("subagent_start", agent, &event);
+        }
     }
 }
 
