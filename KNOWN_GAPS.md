@@ -25,4 +25,6 @@ Non-blocking findings that were recorded instead of fixed. Each entry says where
 - **A side that ignores SIGTERM holds `hook` past its 60 s timeout.** `timeout` sends TERM only, so such a hook runs until it exits. The Rust hook exits on TERM.
 - **`--session call-43` shares a `session_id` with call 43's own chat.** The data dirs stay separate. Found in #28's round 2.
 - **`want: ask` in a corpus is refused rather than defined.** The only corpus found, on the guards-bash-parser branch, uses just allow and deny.
-- **The selftest's scratch HOME has no cargo toolchain** unless RUSTUP_HOME and CARGO_HOME are passed, so `doctor` always FAILs on cargo there and its checks test only that its exit code matches its FAIL lines.
+- **The baseline commit can move during a run unnoticed.** `prep` writes `BASE_SHA` to `run.env`, but nothing reads it back, so after a commit in the baseline checkout the base side runs the new code and `doctor` still prints `ok baseline`. Already on main. Found in #28's final review (N8, https://github.com/HalfPast9/shhtack/pull/28#issuecomment-7467894130).
+- **Two `oracle --run` calls at once list each other's fake calls.** Each call prints the shared `fakes.log` from the line count it saw when it started (`bin/oracle:48`). Already on main. Found in #28's final review (N9, same link).
+- **Two `live` calls in the same second share one evidence dir** (`evidence/live/<HHMMSS>-<case>`), so one fails on a file that exists or both print the same result. Already on main. Found in #28's final review (N10, same link).
