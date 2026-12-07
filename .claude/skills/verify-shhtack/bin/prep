@@ -39,6 +39,32 @@ else
     || die "build failed: $RUN/evidence/build.log"
 fi
 
+READS_EVENTS='    let _ = std::io::stdin().read_to_string(&mut raw);
+    let event: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);'
+build_probe() {
+  local root=$1 tag=$2 copy=$SCRATCH/probe-crate-$2
+  if ! python3 -I -c 'import sys; sys.exit(sys.argv[1] not in open(sys.argv[2]).read())' "$READS_EVENTS" "$root/src/main.rs" 2> /dev/null; then
+    echo "verify-shhtack: event probe $tag: unknown: $root/src/main.rs no longer reads events with read_to_string, then from_str::<Value>, so hook can't tell when it got none" >&2
+    return 0
+  fi
+  mkdir -p "$copy/examples"
+  cp -R -- "$root/Cargo.toml" "$root/Cargo.lock" "$root/src" "$copy/"
+  cp -- "$SKILL_DIR/probe/event_probe.rs" "$copy/examples/"
+  if CARGO_TARGET_DIR=$SCRATCH/probe-target "$BASE_ROOT/bin/shhtack-run" cargo build --release --locked --quiet \
+       --example event_probe --manifest-path "$copy/Cargo.toml" > "$RUN/evidence/probe-$tag.log" 2>&1 \
+     && cp -- "$SCRATCH/probe-target/release/examples/event_probe" "$SCRATCH/probe-$tag"; then
+    return 0
+  fi
+  echo "verify-shhtack: event probe $tag: unknown: its build failed ($RUN/evidence/probe-$tag.log)" >&2
+}
+echo "building the event probes (capped; log: $RUN/evidence/probe-*.log)" >&2
+build_probe "$CAND_ROOT" cand
+if [ "$CAND_ROOT" = "$BASE_ROOT" ]; then
+  [ ! -e "$SCRATCH/probe-cand" ] || cp -- "$SCRATCH/probe-cand" "$SCRATCH/probe-base"
+else
+  build_probe "$BASE_ROOT" base
+fi
+
 FAKES=$SCRATCH/fakes
 REAL_GIT=$(command -v git)
 mkdir -p "$FAKES"

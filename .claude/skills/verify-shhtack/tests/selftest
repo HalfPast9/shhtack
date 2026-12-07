@@ -4,7 +4,7 @@ bin=$(cd -- "$(dirname -- "$0")/../bin" && pwd)
 tmp=$(cd -- "$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-selftest.XXXX")" && pwd -P)
 export TMPDIR=$tmp/tmpdir
 mkdir -- "$TMPDIR"
-export XDG_STATE_HOME=$tmp/state
+export SHHTACK_VERIFY_STATE_ROOT=$tmp/state/shhtack/verify
 fails=0 runs=()
 finish() {
   local r
@@ -64,6 +64,8 @@ printf '%s' "$event" | jq -c --arg side "$(cat "$root/side")" --argjson seen "$s
     else {hookSpecificOutput: {additionalContext: $r}} end'
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$stub/bin/shhtack-run"
+mkdir -p "$stub/src"
+printf 'fn main() {}\n' > "$stub/src/main.rs"
 chmod +x "$stub/bin/shhtack-hook" "$stub/bin/shhtack-run"
 echo base > "$stub/side"
 g -C "$stub" add -A
@@ -74,7 +76,7 @@ echo cand > "$stub/side"
 g -C "$stub" commit -q -am cand
 cand_sha=$(g -C "$stub" rev-parse HEAD)
 g -C "$stub" switch -q main
-SHHTACK_VERIFY_BASELINE=$stub prep "$cand_sha" 2> /dev/null
+SHHTACK_VERIFY_BASELINE=$stub prep "$cand_sha" 2> "$tmp/stub-prep.err"
 srun=${runs[1]}
 unset SHHTACK_VERIFY_BASELINE
 ln -s "$stub" "$tmp/stub-link"
@@ -196,9 +198,9 @@ now_needs_usable_unix_seconds() {
   for v in 0010 007 00 0123.5 1. 9999999999999 "$(printf '9%.0s' {1..309})"; do
     refuses "--now" prompt_nudges --now "$v" "$cases/hello" || { echo "  accepted --now ${v:0:20}"; return 1; }
   done
-  shook prompt_nudges --side cand --now 0 "$cases/hello" | grep -q " now=0'$" \
-    && shook prompt_nudges --side cand --now 999999999999 "$cases/hello" | grep -q " now=999999999999'$" \
-    && shook prompt_nudges --side cand --now 1.5 "$cases/hello" | grep -q " now=1.5'$"
+  shook prompt_nudges --side cand --now 0 "$cases/hello" | grep -q " now=0'" \
+    && shook prompt_nudges --side cand --now 999999999999 "$cases/hello" | grep -q " now=999999999999'" \
+    && shook prompt_nudges --side cand --now 1.5 "$cases/hello" | grep -q " now=1.5'"
 }
 call_count() { find "$sev/hook" -mindepth 1 -maxdepth 1 -name 'call-*' | wc -l; }
 helper_refuses() {
@@ -234,6 +236,20 @@ relative_baseline_is_kept_absolute() {
   [ "$got" = "cand DENY rc=0 base DENY rc=0" ] || { echo "  from /: $got"; return 1; }
   (cd / && SHHTACK_VERIFY_RUN=$rrun "$bin/doctor" 2> /dev/null) | grep -q "^ok    baseline $stub at " || return 1
   ! (cd "$other" && SHHTACK_VERIFY_RUN=$rrun SHHTACK_VERIFY_BASELINE=. "$bin/hook" prompt_nudges "$cases/hello" > /dev/null 2>&1)
+}
+relative_state_root_is_kept_absolute() {
+  local out rrun got
+  printf 'deny me\n' > "$cases/deny"
+  out=$(cd "$SHHTACK_VERIFY_STATE_ROOT" && SHHTACK_VERIFY_STATE_ROOT=rel SHHTACK_VERIFY_BASELINE=$stub "$bin/prep" live 2> /dev/null) || return 1
+  rrun=${out#SHHTACK_VERIFY_RUN=}
+  runs+=("$rrun")
+  case $rrun in "$SHHTACK_VERIFY_STATE_ROOT"/rel/*) ;; *) echo "  SHHTACK_VERIFY_STATE_ROOT=rel: run dir $rrun"; return 1 ;; esac
+  got=$(cd / && SHHTACK_VERIFY_RUN=$rrun "$bin/hook" no_merge --cwd main "$cases/deny" | cut -d' ' -f2,3,6 | paste -sd' ')
+  [ "$got" = "cand DENY rc=0 base DENY rc=0" ] || { echo "  SHHTACK_VERIFY_STATE_ROOT=rel, from /: $got"; return 1; }
+  out=$(cd "$SHHTACK_VERIFY_STATE_ROOT" && SHHTACK_VERIFY_STATE_ROOT= XDG_STATE_HOME=xdg HOME=$tmp/home SHHTACK_VERIFY_BASELINE=$stub "$bin/prep" live 2> /dev/null) || return 1
+  rrun=${out#SHHTACK_VERIFY_RUN=}
+  case $rrun in "$tmp"/home/.local/state/shhtack/verify/*) ;; *) echo "  XDG_STATE_HOME=xdg: run dir $rrun"; return 1 ;; esac
+  SHHTACK_VERIFY_RUN=$rrun "$bin/cleanup" > /dev/null
 }
 session_keeps_its_sides() {
   local n
@@ -543,6 +559,56 @@ oracle_checks_the_cwd_before_each_case() {
   ! s "$bin/oracle" --run --cwd "$scratch/sub" "$cases/swap" "$cases/touch" > /dev/null 2>&1 && [ ! -e "$tmp/outside/ran-here" ]
 }
 
+nested() {
+  python3 -I -c 'import sys; d = int(sys.argv[1]) - 1
+print("{\"hook_event_name\": \"UserPromptSubmit\", \"prompt\": \"catch me up\", \"x\": " + "[" * d + sys.argv[2] + "]" * d + "}")' "$@"
+}
+noevent_marks() { "$bin/hook" "$@" | grep -c '  << NOEVENT (' || true; }
+events_the_hook_cant_read_are_marked_noevent() {
+  local f
+  printf 'not json\n' > "$cases/not-json"
+  : > "$cases/empty"
+  printf '{"prompt": "catch me up"' > "$cases/truncated"
+  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up", "x": NaN}\n' > "$cases/nan"
+  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up", "x": 1e999}\n' > "$cases/huge"
+  printf '{"hook_event_name": "UserPromptSubmit", "prompt": "catch me up \377"}\n' > "$cases/not-utf8.json"
+  nested 128 '"leaf"' > "$cases/depth-128"
+  nested 100000 '' > "$cases/depth-100000"
+  for f in not-json empty truncated nan huge not-utf8.json depth-128 depth-100000; do
+    [ "$(noevent_marks prompt_nudges --event "$cases/$f")" = 2 ] || { echo "  $f"; return 1; }
+  done
+}
+events_the_hook_reads_are_not_marked() {
+  nested 127 '"leaf"' > "$cases/depth-127"
+  printf '[]\n' > "$cases/array"
+  [ "$(noevent_marks prompt_nudges --event "$cases/depth-127" "$cases/at-1000.json" "$cases/array")" = 0 ] \
+    && [ "$(noevent_marks no_merge "$cases/hello")" = 0 ]
+}
+noevent_shows_whatever_the_decision() {
+  local h
+  for h in no_merge heavy_commands no_attribution prompt_nudges session_start; do
+    [ "$(noevent_marks "$h" --event "$cases/not-json")" = 2 ] || { echo "  $h"; return 1; }
+  done
+}
+each_case_keeps_what_the_probe_read() {
+  local out d
+  out=$("$bin/hook" prompt_nudges --event "$cases/not-json" "$cases/at-1000.json")
+  d=$(ls -dt "$run"/evidence/hook/call-* | head -1)
+  [ "$(cat "$d/2-at-1000.json/cand.read" "$d/2-at-1000.json/base.read")" = $'read\nread' ] || return 1
+  [ "$(cat "$d/1-not-json/cand.read")" != read ] \
+    && grep -qF "<< NOEVENT ($(cat "$d/1-not-json/cand.read"))" <<< "$out" \
+    && grep -qF "<< NOEVENT ($(cat "$d/1-not-json/base.read"))" <<< "$out"
+}
+probe_builds_share_every_agents_admission_state() {
+  local private
+  private=$(find "$tmp" -name admit.last -o -name admit.lock)
+  [ -x "$(. "$run/run.env" && printf '%s' "$SCRATCH")/probe-cand" ] && [ -z "$private" ] \
+    || { echo "  admission state under the selftest's scratch: $private"; return 1; }
+}
+a_side_whose_main_rs_differs_reads_unknown() {
+  [ "$(grep -c 'event probe .*unknown: .*src/main.rs no longer reads events' "$tmp/stub-prep.err")" = 2 ] \
+    && [ "$(shook prompt_nudges "$cases/hello" | grep -c '  << event read: unknown$')" = 2 ]
+}
 fake_run() {
   local d=$tmp/fake-run-$1 kv
   shift
@@ -570,6 +636,14 @@ cleanup_keeps_the_evidence() {
   s "$bin/cleanup" > /dev/null
   [ ! -e "$scratch" ] && [ -s "$sev/results.txt" ] \
     && [ -s "$sev/hook/sessions/keep/cand/events.jsonl" ] && [ -s "$sev/hook/${chat#chat=}/cand/events.jsonl" ]
+}
+
+every_run_lands_in_the_selftests_state_root() {
+  local r
+  XDG_STATE_HOME=$tmp/xdg SHHTACK_VERIFY_BASELINE=$stub prep live 2> /dev/null || return 1
+  for r in "${runs[@]}"; do
+    case $r in "$SHHTACK_VERIFY_STATE_ROOT"/*) ;; *) echo "  run dir outside the selftest's state root: $r"; return 1 ;; esac
+  done
 }
 
 a_run_leaves_nothing_in_tmpdir() {
@@ -645,8 +719,16 @@ check "--event sends the case file's bytes as they are" an_event_is_sent_byte_fo
 check "no_attribution reads no output as ALLOW" no_attribution_reads_quiet_as_allow
 check "oracle --run and live refuse a dir whose name only starts with the scratch dir's" a_dir_named_like_scratch_is_outside_it
 check "oracle --run checks the cwd before each case" oracle_checks_the_cwd_before_each_case
+check "an event the hook can't parse (not JSON, empty, cut short, NaN, out of range, not UTF-8, 128 levels deep) is marked NOEVENT" events_the_hook_cant_read_are_marked_noevent
+check "an event the hook parses (127 levels deep, or JSON that isn't an object) has no NOEVENT mark" events_the_hook_reads_are_not_marked
+check "NOEVENT marks every line, whatever the decision" noevent_shows_whatever_the_decision
+check "a side whose src/main.rs no longer reads events as the probe does reads unknown" a_side_whose_main_rs_differs_reads_unknown
+check "each case keeps what each side's event probe read" each_case_keeps_what_the_probe_read
+check "prep's probe build goes through every agent's admission state, not a private one" probe_builds_share_every_agents_admission_state
 check "doctor fails a candidate worktree off the prepped commit" doctor_checks_the_candidate_commit
 check "cleanup removes only the run's own scratch dir" cleanup_removes_only_the_runs_scratch
 check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
+check "a relative state root is made absolute, and a relative XDG_STATE_HOME is ignored" relative_state_root_is_kept_absolute
+check "every run prep makes lands in SHHTACK_VERIFY_STATE_ROOT, even with XDG_STATE_HOME set" every_run_lands_in_the_selftests_state_root
 check "once each run is cleaned up, the selftest's checks leave nothing in TMPDIR" a_run_leaves_nothing_in_tmpdir
 [ "$fails" = 0 ]
