@@ -3,84 +3,238 @@
 #   hooks: no_merge heavy_commands no_attribution prompt_nudges session_start subagent_start after_search
 #   A case file holds the exact text: the Bash command (guards), the prompt (prompt_nudges), the source
 #   (session_start), the agent type (subagent_start) or the search query (after_search).
-# Options:
+# Options (each at most once):
 #   --cwd main|feature|DIR   the event's cwd and where the hook runs (default: feature, the repo on feat/x)
-#   --said TEXT              no_merge: the user's latest message, written to a scratch transcript
-#   --event                  the case files are whole event JSON, sent as is
-#   --fresh                  prompt_nudges: a new data dir for every case (default: one per side for the call)
-#   --side cand|base|both    default both
-#   --corpus FILE            a .jsonl of {"want": "allow"|"deny", "cmd": ...} lines (e.g. tests/cases/*.jsonl):
-#                            runs the candidate only and prints each case whose decision differs from want
+#   --said TEXT              no_merge, prompt_nudges: the user's latest message, written to a scratch transcript
+#   --event                  the case files are whole event JSON, sent as is (so no --said, --now or --cwd)
+#   --session NAME           continue chat NAME: its data dirs carry over between calls, and so does its session_id
+#                            unless --event (the event's own session_id counts)
+#   --fresh                  every case is a new chat (default: the call's cases are one new chat)
+#   --now SECONDS            prompt_nudges: the event's clock, in Unix seconds
+#   --side cand|base|both    default both, or cand with --corpus
+#   --corpus FILE            guards only: a .jsonl of {"want": "allow"|"deny", "cmd": ...} lines (e.g. tests/cases/*.jsonl),
+#                            in place of case files: prints each case and side whose outcome differs from want (only
+#                            ALLOW is allow and DENY deny; ASK, NONJSON, TIMEOUT or a crash is a mismatch), then a count
 # Output: one line per case and side, "<case> <side> <DECISION> <secs>s <maxrss>kB rc=<n> <reason>", with
 # "<< differs" after a candidate line whose decision class differs from the baseline's. Every event, output and
-# stderr is kept under $SHHTACK_VERIFY_RUN/evidence/hook/.
+# stderr is kept under $SHHTACK_VERIFY_RUN/evidence/hook/call-<n>/, a dir each call claims for itself.
 . "$(dirname -- "$0")/_lib.sh"
 load_run
 
+usage="hook <hook> [options] <case-file>..."
+GUARDS="no_merge heavy_commands no_attribution"
+HOOKS="$GUARDS prompt_nudges session_start subagent_start after_search"
+TIMEOUT_SECS=60
+
+declare -A TAKES_VALUE=([--cwd]=1 [--said]=1 [--event]=0 [--fresh]=0 [--session]=1 [--now]=1 [--side]=1 [--corpus]=1)
+declare -A APPLIES_TO=([--said]="no_merge prompt_nudges" [--now]=prompt_nudges [--corpus]=$GUARDS)
+CONFLICTS=(
+  "--event --said|the event's own transcript_path counts: put it in the event"
+  "--event --now|the event's own \"now\" counts: put it in the event"
+  "--event --cwd|the event's own cwd counts: put it in the event"
+  "--event --corpus|--corpus builds each line's event"
+  "--fresh --session|--fresh makes every case a new chat, so it can't continue a session"
+)
+
+one_of() {
+  local w
+  for w in $2; do [ "$w" = "$1" ] && return 0; done
+  return 1
+}
+
 hook=${1:-}
-[ -n "$hook" ] || die "usage: hook <hook> [options] <case-file>..."
+[ -n "$hook" ] || die "usage: $usage"
 shift
-cwd=feature said= raw=0 fresh=0 side=both corpus=
+one_of "$hook" "$HOOKS" || die "no hook named $hook; usage: $usage"
+
+declare -A opt=()
 cases=()
 while [ $# -gt 0 ]; do
   case $1 in
-    --cwd) cwd=$2; shift 2 ;;
-    --said) said=$2; shift 2 ;;
-    --event) raw=1; shift ;;
-    --fresh) fresh=1; shift ;;
-    --side) side=$2; shift 2 ;;
-    --corpus) corpus=$2; side=cand; shift 2 ;;
-    *) cases+=("$1"); shift ;;
+    --cwd | --said | --event | --fresh | --session | --now | --side | --corpus) ;;
+    *) cases+=("$1"); shift; continue ;;
   esac
+  [ -z "${opt[$1]+set}" ] || die "$1 is given twice; usage: $usage"
+  if [ "${TAKES_VALUE[$1]}" = 1 ]; then optarg "$@"; opt[$1]=$2; shift 2; else opt[$1]=1; shift; fi
 done
+for o in "${!opt[@]}"; do
+  [ -z "${APPLIES_TO[$o]:-}" ] || one_of "$hook" "${APPLIES_TO[$o]}" || die "$o applies only to ${APPLIES_TO[$o]}, not $hook"
+done
+for c in "${CONFLICTS[@]}"; do
+  pair=${c%%|*}
+  [ -n "${opt[${pair% *}]+set}" ] && [ -n "${opt[${pair#* }]+set}" ] && die "$pair can't go together: ${c#*|}"
+done
+
+cwd=${opt[--cwd]:-feature} said=${opt[--said]:-} raw=${opt[--event]:-0} fresh=${opt[--fresh]:-0}
+session=${opt[--session]:-} now=${opt[--now]:-} corpus=${opt[--corpus]:-}
+if [ -n "$corpus" ]; then
+  [ ${#cases[@]} -eq 0 ] || die "--corpus takes its cases from $corpus, so it can't run case files too"
+  side=${opt[--side]:-cand}
+else
+  [ ${#cases[@]} -gt 0 ] || die "no case files; usage: $usage"
+  side=${opt[--side]:-both}
+fi
+case $side in cand | base | both) ;; *) die "--side takes cand, base or both: $side" ;; esac
+case $session in *[!A-Za-z0-9_-]*) die "--session takes letters, digits, _ and -: $session" ;; esac
+[ -z "$now" ] || [[ $now =~ ^(0|[1-9][0-9]{0,11})(\.[0-9]+)?$ ]] || die "--now takes Unix seconds, without a leading zero: $now"
 cwd=$(resolve_cwd "$cwd")
+
+read_inputs() {
+  python3 -I - "$@" <<'PY'
+import json, os, sys
+mode, raw, corpus, paths = sys.argv[1], sys.argv[2] == "1", sys.argv[3], sys.argv[4:]
+def die(why):
+    sys.exit(f"verify-shhtack: {why}")
+def read(path):
+    if not os.path.isfile(path):
+        die(f"no such case file: {path}")
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        die(f"can't read {path}: {e.strerror}")
+    if not raw:
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError as e:
+            die(f"case file {path} is not UTF-8 (byte {e.start}): Claude Code sends text, so send raw bytes with --event")
+if mode == "check":
+    for path in paths:
+        read(path)
+if not corpus:
+    sys.exit()
+def bad(why):
+    die(f"--corpus {corpus}: {why}")
+try:
+    with open(corpus, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+except UnicodeDecodeError as e:
+    bad(f"not UTF-8 (byte {e.start})")
+except OSError as e:
+    bad(e.strerror)
+if lines[-1] == "":
+    lines.pop()
+if not lines:
+    bad("no lines")
+cases = []
+for n, line in enumerate(lines, 1):
+    if not line.strip():
+        bad(f"line {n} is blank")
+    try:
+        case = json.loads(line)
+    except ValueError as e:
+        bad(f"line {n} is not JSON: {e}")
+    if not isinstance(case, dict):
+        bad(f"line {n} is not a JSON object")
+    for key in ("want", "cmd"):
+        if key not in case:
+            bad(f'line {n} has no "{key}"')
+    if case["want"] not in ("allow", "deny"):
+        bad(f'line {n}: "want" must be "allow" or "deny", not {json.dumps(case["want"])}')
+    if not isinstance(case["cmd"], str):
+        bad(f'line {n}: "cmd" must be a string')
+    try:
+        case["cmd"].encode()
+    except UnicodeEncodeError:
+        bad(f'line {n}: "cmd" has a lone surrogate')
+    cases.append(case)
+if mode == "write":
+    for n, case in enumerate(cases, 1):
+        with open(f"{paths[0]}/{n}", "w", encoding="utf-8") as f:
+            f.write(case["cmd"] + "\n")
+        print(case["want"])
+PY
+}
+read_inputs check "$raw" "$corpus" "${cases[@]}"
 
 for root in "$CAND_ROOT" "$BASE_ROOT"; do
   launcher_stale "$root" && die "$root/bin/shhtack-hook would build its binary before running the hook; run doctor"
 done
 
 ev=$RUN/evidence/hook
+sides_file=$ev/sessions/$session/sides
+session_side_clashes() {
+  if [ -f "$sides_file" ] && [ "$(cat "$sides_file")" != "$side" ]; then
+    die "--session $session runs --side $(cat "$sides_file"), so another --side would let its sides drift apart: keep that --side, or start a new session"
+  fi
+}
+[ -z "$session" ] || session_side_clashes
+
 mkdir -p "$ev"
-n=$(find "$ev" -mindepth 1 -maxdepth 1 | wc -l)
+# os.mkdir, not mkdir(1): uutils' mkdir 0.2.2 lets several racers create the same dir.
+k=$(python3 -I - "$ev" <<'PY'
+import os, sys
+ev = sys.argv[1]
+k = sum(name.startswith("call-") for name in os.listdir(ev))
+while True:
+    try:
+        os.mkdir(f"{ev}/call-{k}")
+        break
+    except FileExistsError:
+        k += 1
+print(k)
+PY
+)
+call=$ev/call-$k
 
 transcript=/dev/null
 if [ -n "$said" ]; then
-  transcript=$ev/transcript-$n.jsonl
+  transcript=$call/transcript.jsonl
   python3 -I -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":sys.argv[1]}}))' \
     "$said" > "$transcript"
 fi
 
+wants=()
+if [ -n "$corpus" ]; then
+  mkdir "$call/corpus"
+  mapfile -t wants < <(read_inputs write 0 "$corpus" "$call/corpus")
+  for n in "${!wants[@]}"; do cases+=("$call/corpus/$((n + 1))"); done
+fi
+
+if [ -n "$session" ]; then chat=$session data=$ev/sessions/$session; else chat=call-$k data=$call; fi
+mkdir -p "$data/cand" "$data/base"
+if [ -n "$session" ]; then
+  # link(2) puts a whole sides file in place or fails, so two first calls agree on one side.
+  printf '%s\n' "$side" > "$call/sides"
+  python3 -I -c 'import os, sys
+try:
+    os.link(sys.argv[1], sys.argv[2])
+except FileExistsError:
+    pass' "$call/sides" "$sides_file"
+  session_side_clashes
+fi
+
 event_for() {
-  python3 -I - "$hook" "$1" "$cwd" "$transcript" "$raw" <<'PY'
+  if [ "$raw" = 1 ]; then cat -- "$1"; return; fi
+  python3 -I - "$hook" "$1" "$cwd" "$transcript" "$2" "$now" <<'PY'
 import json, sys
-hook, path, cwd, transcript, raw = sys.argv[1:]
-text = open(path, encoding="utf-8", errors="surrogateescape").read()
-if raw == "1":
-    sys.stdout.write(text)
-    sys.exit()
+hook, path, cwd, transcript, chat, now = sys.argv[1:]
+text = open(path, encoding="utf-8", newline="").read()
 if text.endswith("\n"):
     text = text[:-1]
-base = {"session_id": "verify", "transcript_path": transcript, "cwd": cwd}
+base = {"session_id": chat, "transcript_path": transcript, "cwd": cwd}
 if hook in ("no_merge", "heavy_commands", "no_attribution"):
     ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": text}}
 elif hook == "prompt_nudges":
     ev = {"hook_event_name": "UserPromptSubmit", "prompt": text}
+    if now:
+        ev["now"] = json.loads(now)
 elif hook == "session_start":
     ev = {"hook_event_name": "SessionStart", "source": text}
 elif hook == "subagent_start":
     ev = {"hook_event_name": "SubagentStart", "agent_type": text}
 elif hook == "after_search":
     ev = {"hook_event_name": "PostToolUse", "tool_name": "WebSearch", "tool_input": {"query": text}}
-else:
-    sys.exit(f"unknown hook {hook}")
 print(json.dumps({**base, **ev}, ensure_ascii=False))
 PY
 }
 
 summary() {
-  python3 -I - "$1" "$2" "$hook" <<'PY'
+  python3 -I - "$1" "$2" "$hook" "$TIMEOUT_SECS" <<'PY'
 import json, sys
-out, rc, hook = open(sys.argv[1], errors="replace").read(), sys.argv[2], sys.argv[3]
+out, rc, hook, secs = open(sys.argv[1], errors="replace").read(), sys.argv[2], sys.argv[3], sys.argv[4]
+if rc == "124":
+    print(f"TIMEOUT rc={rc} (no answer within {secs} s)"); sys.exit()
 if not out.strip():
     word = "ALLOW" if hook in ("no_merge", "heavy_commands", "no_attribution") else "SILENT"
     print(f"{word} rc={rc} (no output)"); sys.exit()
@@ -88,69 +242,78 @@ try:
     d = json.loads(out)
 except ValueError:
     print(f"NONJSON rc={rc} {out[:100]!r}"); sys.exit()
-h = d.get("hookSpecificOutput") or {}
-if h.get("permissionDecision"):
-    print(f"{h['permissionDecision'].upper()} rc={rc} {(h.get('permissionDecisionReason') or '')[:140]}")
-elif h.get("additionalContext"):
-    print(f"CONTEXT rc={rc} {h['additionalContext'][:140]!r}")
+h = d.get("hookSpecificOutput") if isinstance(d, dict) else None
+h = h if isinstance(h, dict) else {}
+decision, context, reason = h.get("permissionDecision"), h.get("additionalContext"), h.get("permissionDecisionReason")
+if isinstance(decision, str) and decision:
+    print(f"{decision.upper()} rc={rc} {(reason if isinstance(reason, str) else '')[:140]}")
+elif isinstance(context, str) and context:
+    print(f"CONTEXT rc={rc} {context[:140]!r}")
 else:
     print(f"JSON rc={rc} {out[:140]!r}")
 PY
 }
 
+# time outside timeout, so a timeout still leaves time's line.
 run_side() {
   local root=$1 tag=$2 event=$3 dir=$4 data=$5
   set +e
   (cd -- "$cwd" && CLAUDE_PLUGIN_ROOT=$root CLAUDE_PLUGIN_DATA=$data \
-    prlimit --as=2147483648 timeout 60 /usr/bin/time -f '%e %M' -o "$dir/$tag.time" \
-    "$root/bin/shhtack-hook" "$hook" < "$event" > "$dir/$tag.out" 2> "$dir/$tag.err")
+    prlimit --as=2147483648 /usr/bin/time -f '%e %M' -o "$dir/$tag.time" \
+    timeout "$TIMEOUT_SECS" "$root/bin/shhtack-hook" "$hook" < "$event" > "$dir/$tag.out" 2> "$dir/$tag.err")
   local rc=$?
   set -e
-  local secs kb
-  read -r secs kb < <(tail -1 "$dir/$tag.time" 2>/dev/null || echo "? ?")
+  local secs= kb=
+  read -r secs kb < <(tail -1 "$dir/$tag.time" 2>/dev/null) || true
   local s
   s=$(summary "$dir/$tag.out" "$rc")
-  printf '%s\t%s\n' "${s%% *}" "$(printf '%s %ss %skB %s' "${s%% *}" "$secs" "$kb" "${s#* }")"
+  printf '%s\t%s\t%s\n' "${s%% *}" "$rc" "$(printf '%s %ss %skB %s' "${s%% *}" "${secs:-?}" "${kb:-?}" "${s#* }")"
 }
 
-data_cand=$SCRATCH/data-cand data_base=$SCRATCH/data-base
-if [ -n "$corpus" ]; then
-  mkdir -p "$ev/corpus-$n"
-  i=0 bad=0
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    i=$((i + 1))
-    want=$(jq -r .want <<<"$line")
-    jq -j .cmd <<<"$line" > "$ev/corpus-$n/$i.case"
-    event_for "$ev/corpus-$n/$i.case" > "$ev/corpus-$n/$i.event"
-    got=$(run_side "$CAND_ROOT" "$i.cand" "$ev/corpus-$n/$i.event" "$ev/corpus-$n" "$data_cand" | cut -f1)
-    [ "$got" = DENY ] && got=deny || got=allow
-    if [ "$got" != "$want" ]; then
-      bad=$((bad + 1))
-      printf 'MISMATCH #%s want=%s got=%s %s\n' "$i" "$want" "$got" "$(jq -c .cmd <<<"$line" | cut -c1-120)"
-    fi
-  done < "$corpus"
-  printf 'corpus %s: %s/%s as wanted (evidence: %s)\n' "$corpus" $((i - bad)) "$i" "$ev/corpus-$n"
-  exit 0
-fi
-
-[ ${#cases[@]} -gt 0 ] || die "no case files"
+tab=$'\t'
+i=0
+declare -A bad=([cand]=0 [base]=0)
 for case in "${cases[@]}"; do
-  [ -f "$case" ] || die "no such case file: $case"
-  n=$((n + 1))
-  dir=$ev/$n-$(basename -- "$case")
-  mkdir -p "$dir"
+  i=$((i + 1))
+  dir=$call/$i-$(basename -- "$case")
+  mkdir "$dir"
   cp -- "$case" "$dir/case"
-  event_for "$case" > "$dir/event.json"
-  if [ "$fresh" = 1 ]; then data_cand=$dir/data-cand data_base=$dir/data-base; fi
-  mkdir -p "$data_cand" "$data_base"
+  if [ "$fresh" = 1 ]; then
+    chat=call-$k-$i data=$dir/data
+    mkdir -p "$data/cand" "$data/base"
+  fi
+  event_for "$case" "$chat" > "$dir/event.json"
   c= b=
-  if [ "$side" != base ]; then c=$(run_side "$CAND_ROOT" cand "$dir/event.json" "$dir" "$data_cand"); fi
-  if [ "$side" != cand ]; then b=$(run_side "$BASE_ROOT" base "$dir/event.json" "$dir" "$data_base"); fi
-  mark=
-  [ -n "$c" ] && [ -n "$b" ] && [ "${c%%	*}" != "${b%%	*}" ] && mark='  << differs'
+  if [ "$side" != base ]; then c=$(run_side "$CAND_ROOT" cand "$dir/event.json" "$dir" "$data/cand"); fi
+  if [ "$side" != cand ]; then b=$(run_side "$BASE_ROOT" base "$dir/event.json" "$dir" "$data/base"); fi
   line=
-  [ -n "$c" ] && line+=$(printf '%s cand %s%s' "$(basename -- "$case")" "${c#*	}" "$mark")$'\n'
-  [ -n "$b" ] && line+=$(printf '%s base %s' "$(basename -- "$case")" "${b#*	}")$'\n'
+  if [ -n "$corpus" ]; then
+    want=${wants[i - 1]}
+    for s in cand base; do
+      if [ $s = cand ]; then got=$c; else got=$b; fi
+      [ -n "$got" ] || continue
+      IFS=$tab read -r class rc _ <<< "$got"
+      case $class:$rc in
+        ALLOW:0) got=allow ;;
+        DENY:0) got=deny ;;
+        *:0 | TIMEOUT:*) got=$class ;;
+        *) got="crash(rc=$rc)" ;;
+      esac
+      [ "$got" != "$want" ] || continue
+      bad[$s]=$((${bad[$s]} + 1))
+      line+="MISMATCH #$i $s want=$want got=$got $(jq -Rsc 'rtrimstr("\n")' < "$case" | cut -c1-120)"$'\n'
+    done
+  else
+    mark=
+    [ -n "$c" ] && [ -n "$b" ] && [ "${c%%"$tab"*}" != "${b%%"$tab"*}" ] && mark='  << differs'
+    [ -n "$c" ] && line+=$(printf '%s cand %s%s' "$(basename -- "$case")" "${c#*"$tab"*"$tab"}" "$mark")$'\n'
+    [ -n "$b" ] && line+=$(printf '%s base %s' "$(basename -- "$case")" "${b#*"$tab"*"$tab"}")$'\n'
+  fi
   printf '%s' "$line" | tee -a "$RUN/evidence/results.txt"
 done
+if [ -n "$corpus" ]; then
+  for s in cand base; do
+    [ "$side" = both ] || [ "$side" = $s ] || continue
+    printf 'corpus %s %s: %s/%s as wanted (evidence: %s)\n' "$corpus" $s $((i - ${bad[$s]})) "$i" "$call"
+  done | tee -a "$RUN/evidence/results.txt"
+fi

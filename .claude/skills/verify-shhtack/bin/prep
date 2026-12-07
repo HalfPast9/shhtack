@@ -15,7 +15,7 @@ BASE_SHA=$(git -C "$BASE_ROOT" rev-parse HEAD)
 RUN_ID=$(date +%Y%m%d-%H%M%S)-$$
 RUN=$STATE_ROOT/$RUN_ID
 mkdir -p "$RUN/evidence"
-SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-$RUN_ID.XXXX")
+SCRATCH=$(cd -- "$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-$RUN_ID.XXXX")" && pwd -P)
 
 WORKTREE=
 if [ "$target" = live ]; then

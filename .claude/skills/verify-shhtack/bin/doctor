@@ -25,14 +25,13 @@ fi
 systemctl --user show-environment >/dev/null 2>&1 && ok "systemd user manager (shhtack-run caps builds)" \
   || warn "no systemd user manager: shhtack-run only nices builds"
 
-BASE_ROOT=$(baseline_root)
+if [ -n "${SHHTACK_VERIFY_RUN:-}" ]; then load_run; else BASE_ROOT=$(baseline_root); fi
 ok "baseline $BASE_ROOT at $(git -C "$BASE_ROOT" rev-parse --short HEAD) on $(git -C "$BASE_ROOT" branch --show-current)"
 [ -z "$(git -C "$BASE_ROOT" status --porcelain)" ] || warn "baseline has uncommitted changes: it is not plain main"
 launcher_stale "$BASE_ROOT" && fail "baseline binary missing or stale: run any hook once, e.g. echo '{}' | $BASE_ROOT/bin/shhtack-hook after_search" \
   || ok "baseline binary current"
 
 if [ -n "${SHHTACK_VERIFY_RUN:-}" ]; then
-  load_run
   if [ -n "$WORKTREE" ]; then
     [ -d "$WORKTREE" ] && [ "$(git -C "$WORKTREE" rev-parse HEAD)" = "$CAND_SHA" ] \
       && ok "candidate $TARGET at ${CAND_SHA:0:7} in $WORKTREE" || fail "candidate worktree missing or moved off $CAND_SHA"

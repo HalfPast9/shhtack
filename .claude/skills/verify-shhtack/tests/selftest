@@ -1,0 +1,652 @@
+#!/usr/bin/env bash
+set -eu
+bin=$(cd -- "$(dirname -- "$0")/../bin" && pwd)
+tmp=$(cd -- "$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-selftest.XXXX")" && pwd -P)
+export TMPDIR=$tmp/tmpdir
+mkdir -- "$TMPDIR"
+export XDG_STATE_HOME=$tmp/state
+fails=0 runs=()
+finish() {
+  local r
+  for r in "${runs[@]}"; do SHHTACK_VERIFY_RUN=$r "$bin/cleanup" > /dev/null 2>&1 || true; done
+  if [ "$fails" = 0 ]; then rm -rf -- "$tmp"; else echo "kept $tmp"; fi
+}
+trap finish EXIT
+prep() {
+  local out
+  out=$("$bin/prep" "$@") || return 1
+  runs+=("${out#SHHTACK_VERIFY_RUN=}")
+}
+
+prep live
+run=${runs[0]}
+export SHHTACK_VERIFY_RUN=$run
+base_root=$(. "$run/run.env" && printf '%s' "$BASE_ROOT")
+
+stub=$tmp/stub
+g() { git -c user.name=selftest -c user.email=selftest@example.invalid -c init.defaultBranch=main "$@"; }
+g init -q --bare "$stub.git"
+g clone -q "$stub.git" "$stub" 2> /dev/null
+mkdir -p "$stub/bin"
+cat > "$stub/bin/shhtack-hook" <<'EOF'
+#!/bin/sh
+stale() {
+  [ -e "$root/STALE" ]
+}
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+cat > "$CLAUDE_PLUGIN_DATA/stdin"
+event=$(cat "$CLAUDE_PLUGIN_DATA/stdin")
+printf '%s\n' "$event" >> "$CLAUDE_PLUGIN_DATA/events.jsonl"
+seen=$(wc -l < "$CLAUDE_PLUGIN_DATA/events.jsonl")
+field() { printf '%s' "$event" | jq -r "$1"; }
+said=-
+[ "$(field .transcript_path)" = /dev/null ] || said=$(jq -r .message.content "$(field .transcript_path)")
+printf 'cwd=%s evcwd=%s said=%s as=%s under=%s\n' "$(pwd -P)" "$(field .cwd)" "$said" "$(ulimit -v)" \
+  "$(ps -o args= -p "$PPID" | cut -d' ' -f1,2 | tr ' ' _)" >> "$CLAUDE_PLUGIN_DATA/env.log"
+case $(field '.tool_input.command // ""') in
+  *quiet*) exit 0 ;;
+  *denycrash*) echo '{"hookSpecificOutput":{"permissionDecision":"deny"}}'; exit 3 ;;
+  *crash*) exit 3 ;;
+  *timesout*) exit 124 ;;
+  *garbage*) echo garbage; exit 0 ;;
+  *jsonarray*) echo '[1]'; exit 0 ;;
+  *hsostring*) echo '{"hookSpecificOutput":"deny"}'; exit 0 ;;
+  *pdnumber*) echo '{"hookSpecificOutput":{"permissionDecision":1}}'; exit 0 ;;
+  *ctxnumber*) echo '{"hookSpecificOutput":{"additionalContext":1}}'; exit 0 ;;
+  *reasonnumber*) echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":1}}'; exit 0 ;;
+esac
+printf '%s' "$event" | jq -c --arg side "$(cat "$root/side")" --argjson seen "$seen" '
+  "\($side) chat=\(.session_id) seen=\($seen) now=\(.now // "-")" as $r
+  | if .tool_input then .tool_input.command as $c | {hookSpecificOutput: {permissionDecisionReason: $r,
+      permissionDecision: (if ($c | test("deny")) or (($c | test("differs")) and $side == "cand") then "deny"
+        elif ($c | test("ask")) then "ask" else "allow" end)}}
+    else {hookSpecificOutput: {additionalContext: $r}} end'
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$stub/bin/shhtack-run"
+chmod +x "$stub/bin/shhtack-hook" "$stub/bin/shhtack-run"
+echo base > "$stub/side"
+g -C "$stub" add -A
+g -C "$stub" commit -q -m base
+g -C "$stub" push -q origin HEAD:main
+g -C "$stub" switch -q -c cand
+echo cand > "$stub/side"
+g -C "$stub" commit -q -am cand
+cand_sha=$(g -C "$stub" rev-parse HEAD)
+g -C "$stub" switch -q main
+SHHTACK_VERIFY_BASELINE=$stub prep "$cand_sha" 2> /dev/null
+srun=${runs[1]}
+unset SHHTACK_VERIFY_BASELINE
+ln -s "$stub" "$tmp/stub-link"
+other=$tmp/other
+git init -q "$other"
+mkdir -p "$tmp/outside" "$tmp/fake-claude"
+cat > "$tmp/fake-claude/claude" <<EOF
+#!/bin/sh
+{ pwd -P; printf '%s\n' "\${PATH%%:*}" "\$@"; } > "$tmp/claude.log"
+EOF
+chmod +x "$tmp/fake-claude/claude"
+
+cases=$tmp/cases
+mkdir -p "$cases"
+printf 'hello\n' > "$cases/hello"
+printf 'catch me up\n' > "$cases/catchup"
+for at in 1000 16000; do
+  printf '{"hook_event_name":"UserPromptSubmit","session_id":"verify","transcript_path":"/dev/null","prompt":"hello","now":%s}\n' \
+    "$at" > "$cases/at-$at.json"
+done
+
+check() {
+  local name=$1
+  shift
+  if "$@"; then echo "ok    $name"; else echo "FAIL  $name"; fails=$((fails + 1)); fi
+}
+decisions() { "$bin/hook" "$@" | awk '{print $2 "=" $3}' | paste -sd' '; }
+
+other_baseline_refused() {
+  local err
+  if err=$(SHHTACK_VERIFY_BASELINE=$other "$bin/hook" prompt_nudges "$cases/hello" 2>&1 > /dev/null); then return 1; fi
+  case $err in *"$base_root"*) ;; *) return 1 ;; esac
+}
+same_baseline_accepted() {
+  SHHTACK_VERIFY_BASELINE=$base_root/ "$bin/hook" prompt_nudges "$cases/hello" > /dev/null
+}
+calls_are_separate_chats() {
+  decisions prompt_nudges --event "$cases/at-1000.json" > /dev/null
+  [ "$(decisions prompt_nudges --event "$cases/at-16000.json")" = "cand=SILENT base=SILENT" ]
+}
+session_continues_across_calls() {
+  [ "$(decisions prompt_nudges --session s1 --now 1000 "$cases/hello")" = "cand=SILENT base=SILENT" ] || return 1
+  local later
+  later=$("$bin/hook" prompt_nudges --session s1 --now 16000 "$cases/hello")
+  [ "$(grep -c "CONTEXT.*is back after 4h" <<< "$later")" = 2 ]
+}
+cases_in_a_call_share_a_chat() {
+  local got
+  got=$("$bin/hook" prompt_nudges "$cases/catchup" "$cases/catchup")
+  [ "$(grep -c 'fits /pstack:recall' <<< "$got")" = 2 ] && [ "$(grep -c 'fits /pstack:ketchup' <<< "$got")" = 2 ]
+}
+fresh_gives_each_case_a_new_chat() {
+  [ "$("$bin/hook" prompt_nudges --fresh "$cases/catchup" "$cases/catchup" | grep -c 'fits /pstack:recall')" = 4 ]
+}
+refuses() {
+  local want=$1 err
+  shift
+  if err=$("$bin/hook" "$@" 2>&1 > /dev/null); then return 1; fi
+  case $err in *"$want"*) ;; *) return 1 ;; esac
+}
+
+
+s() { SHHTACK_VERIFY_RUN=$srun "$@"; }
+shook() { s "$bin/hook" "$@"; }
+sev=$srun/evidence
+scratch=$(. "$srun/run.env" && printf '%s' "$SCRATCH")
+
+side_picks_the_checkout() {
+  [ "$(shook prompt_nudges --side base "$cases/hello" | cut -d' ' -f2,7)" = "base 'base" ] \
+    && [ "$(shook prompt_nudges --side cand "$cases/hello" | cut -d' ' -f2,7)" = "cand 'cand" ] \
+    && [ "$(shook prompt_nudges "$cases/hello" | cut -d' ' -f2,7 | paste -sd' ')" = "cand 'cand base 'base" ]
+}
+doctor_reports_the_runs_baseline() {
+  s "$bin/doctor" 2> /dev/null | grep -qxF "ok    baseline $stub at $(git -C "$stub" rev-parse --short main) on main"
+}
+fresh_cases_are_separate_chats() {
+  local got
+  got=$(shook prompt_nudges --fresh --side cand "$cases/hello" "$cases/hello")
+  [ "$(grep -c ' seen=1 ' <<< "$got")" = 2 ] && [ "$(grep -o 'chat=[^ ]*' <<< "$got" | sort -u | wc -l)" = 2 ]
+}
+corpus_calls_are_separate_chats() {
+  printf '{"want":"allow","cmd":"corpus-marker a"}\n{"want":"deny","cmd":"corpus-marker deny b"}\n' > "$tmp/corpus.jsonl"
+  shook heavy_commands --corpus "$tmp/corpus.jsonl" | grep -q ': 2/2 as wanted' || return 1
+  shook heavy_commands --corpus "$tmp/corpus.jsonl" | grep -q ': 2/2 as wanted' || return 1
+  local logs
+  logs=$(grep -rl --include=events.jsonl corpus-marker "$sev/hook")
+  [ "$(wc -l <<< "$logs")" = 2 ] && [ "$(cat $logs | wc -l)" = 4 ]
+}
+corpus_decided_by() {
+  local call
+  call=$(shook heavy_commands "$@" | sed -n 's/.*(evidence: \(.*\))$/\1/p' | head -1)
+  grep -rhoE --include='*.out' 'Reason":"(cand|base) chat=[^ ]* seen=[0-9]+' "$call" | sed 's/.*"//' | sort | paste -sd' '
+}
+corpus_honours_side_and_fresh() {
+  printf '{"want":"allow","cmd":"a"}\n{"want":"deny","cmd":"b"}\n' > "$tmp/two.jsonl"
+  local got
+  got=$(corpus_decided_by --corpus "$tmp/two.jsonl" | sed 's/ chat=[^ ]*//g')
+  [ "$got" = "cand seen=1 cand seen=2" ] || { echo "  no --side: $got"; return 1; }
+  got=$(corpus_decided_by --corpus "$tmp/two.jsonl" --side base | sed 's/ chat=[^ ]*//g')
+  [ "$got" = "base seen=1 base seen=2" ] || { echo "  --side base: $got"; return 1; }
+  got=$(corpus_decided_by --side base --corpus "$tmp/two.jsonl" | sed 's/ chat=[^ ]*//g')
+  [ "$got" = "base seen=1 base seen=2" ] || { echo "  --side base first: $got"; return 1; }
+  got=$(corpus_decided_by --corpus "$tmp/two.jsonl" --side both | sed 's/ chat=[^ ]*//g')
+  [ "$got" = "base seen=1 base seen=2 cand seen=1 cand seen=2" ] || { echo "  --side both: $got"; return 1; }
+  got=$(shook heavy_commands --corpus "$tmp/two.jsonl" --side base | grep -oE '^MISMATCH #[0-9]+ [a-z]+|: [0-9/]+ as' | paste -sd' ')
+  [ "$got" = "MISMATCH #2 base : 1/2 as" ] || { echo "  --side base output: $got"; return 1; }
+  got=$(shook heavy_commands --corpus "$tmp/two.jsonl" --side both | grep -oE '^MISMATCH #[0-9]+ [a-z]+|: [0-9/]+ as' | paste -sd' ')
+  [ "$got" = "MISMATCH #2 cand MISMATCH #2 base : 1/2 as : 1/2 as" ] || { echo "  --side both output: $got"; return 1; }
+  got=$(corpus_decided_by --corpus "$tmp/two.jsonl" --fresh)
+  [ "$(grep -o 'seen=[0-9]*' <<< "$got" | paste -sd' ')" = "seen=1 seen=1" ] \
+    && [ "$(grep -o 'chat=[^ ]*' <<< "$got" | sort -u | wc -l)" = 2 ] || { echo "  --fresh: $got"; return 1; }
+}
+baseline_spellings_accepted() {
+  SHHTACK_VERIFY_BASELINE=$stub/./ shook prompt_nudges --side cand "$cases/hello" > /dev/null \
+    && SHHTACK_VERIFY_BASELINE=$tmp/stub-link shook prompt_nudges --side cand "$cases/hello" > /dev/null
+}
+now_needs_usable_unix_seconds() {
+  local v
+  for v in 0010 007 00 0123.5 1. 9999999999999 "$(printf '9%.0s' {1..309})"; do
+    refuses "--now" prompt_nudges --now "$v" "$cases/hello" || { echo "  accepted --now ${v:0:20}"; return 1; }
+  done
+  shook prompt_nudges --side cand --now 0 "$cases/hello" | grep -q " now=0'$" \
+    && shook prompt_nudges --side cand --now 999999999999 "$cases/hello" | grep -q " now=999999999999'$" \
+    && shook prompt_nudges --side cand --now 1.5 "$cases/hello" | grep -q " now=1.5'$"
+}
+call_count() { find "$sev/hook" -mindepth 1 -maxdepth 1 -name 'call-*' | wc -l; }
+helper_refuses() {
+  local want=$1 helper=$2 err
+  shift 2
+  if err=$(s "$bin/$helper" "$@" 2>&1 > /dev/null); then return 1; fi
+  case $err in *"$want"*) ;; *) echo "  $helper $*: ${err%%$'\n'*}"; return 1 ;; esac
+}
+options_need_a_value() {
+  local opt
+  for opt in --cwd --said --session --now --side --corpus; do
+    helper_refuses "$opt takes a value" hook prompt_nudges "$cases/hello" "$opt" || return 1
+    helper_refuses "$opt takes a value" hook prompt_nudges "$opt" '' "$cases/hello" || return 1
+    helper_refuses "$opt takes a value" hook prompt_nudges "$opt" --fresh "$cases/hello" || return 1
+  done
+  for opt in --cwd --model; do
+    helper_refuses "$opt takes a value" live "$tmp/no-such-case" "$opt" || return 1
+    helper_refuses "$opt takes a value" live "$opt" '' "$tmp/no-such-case" || return 1
+    helper_refuses "$opt takes a value" live "$opt" --full "$tmp/no-such-case" || return 1
+  done
+  helper_refuses "--cwd takes a value" oracle "$cases/hello" --cwd \
+    && helper_refuses "--cwd takes a value" oracle --cwd '' "$cases/hello" \
+    && helper_refuses "--cwd takes a value" oracle --cwd --run "$cases/hello" \
+    && helper_refuses "--side takes cand, base or both" hook prompt_nudges --side bogus "$cases/hello"
+}
+relative_baseline_is_kept_absolute() {
+  local out rrun got
+  out=$(cd "$tmp" && SHHTACK_VERIFY_BASELINE=stub "$bin/prep" live 2> /dev/null) || return 1
+  rrun=${out#SHHTACK_VERIFY_RUN=}
+  runs+=("$rrun")
+  printf 'deny me\n' > "$cases/deny"
+  got=$(cd / && SHHTACK_VERIFY_RUN=$rrun "$bin/hook" no_merge --cwd main "$cases/deny" | cut -d' ' -f2,3,6 | paste -sd' ')
+  [ "$got" = "cand DENY rc=0 base DENY rc=0" ] || { echo "  from /: $got"; return 1; }
+  (cd / && SHHTACK_VERIFY_RUN=$rrun "$bin/doctor" 2> /dev/null) | grep -q "^ok    baseline $stub at " || return 1
+  ! (cd "$other" && SHHTACK_VERIFY_RUN=$rrun SHHTACK_VERIFY_BASELINE=. "$bin/hook" prompt_nudges "$cases/hello" > /dev/null 2>&1)
+}
+session_keeps_its_sides() {
+  local n
+  shook prompt_nudges --session one-side --side cand "$cases/hello" > /dev/null \
+    && [ "$(shook prompt_nudges --session one-side --side cand "$cases/hello" | grep -c ' seen=2 ')" = 1 ] \
+    && n=$(call_count) \
+    && helper_refuses "--side" hook prompt_nudges --session one-side "$cases/hello" \
+    && [ "$(call_count)" = "$n" ] \
+    && shook prompt_nudges --session two-sides "$cases/hello" > /dev/null \
+    && helper_refuses "--side" hook prompt_nudges --session two-sides --side base "$cases/hello"
+}
+a_failed_first_call_leaves_the_session_open() {
+  helper_refuses "no such case file" hook prompt_nudges --session first-fails --side base "$tmp/no-such-case" \
+    && helper_refuses "no hook named" hook no_such_hook --session first-fails --side base "$cases/hello" \
+    && helper_refuses "no case files" hook prompt_nudges --session first-fails --side base \
+    && [ "$(shook prompt_nudges --session first-fails --side cand "$cases/hello" | cut -d' ' -f2)" = cand ]
+}
+said_only_where_a_transcript_is_read() {
+  local h
+  for h in heavy_commands no_attribution session_start subagent_start after_search; do
+    refuses "--said" "$h" --said hi "$cases/hello" || { echo "  $h took --said"; return 1; }
+  done
+}
+case_files_that_are_not_utf8_refused() {
+  local err
+  printf 'catch me up \377\n' > "$cases/not-utf8"
+  if err=$("$bin/hook" prompt_nudges "$cases/not-utf8" 2>&1 > /dev/null); then return 1; fi
+  case $err in "verify-shhtack: "*"is not UTF-8"*) ;; *) echo "  ${err%%$'\n'*}"; return 1 ;; esac
+}
+parallel_calls_are_separate_chats() {
+  local k out=$tmp/parallel
+  mkdir -p "$out"
+  for k in 0 1 2 3 4 5 6 7 8 9; do shook prompt_nudges "$cases/hello" "$cases/hello" > "$out/$k" 2>&1 & done
+  wait
+  [ "$(cat "$out"/* | wc -l)" = 40 ] && [ "$(cat "$out"/* | grep -c " seen=1 ")" = 20 ] \
+    && [ "$(cat "$out"/* | grep -c " seen=2 ")" = 20 ] && [ "$(cat "$out"/* | grep -o 'chat=[^ ]*' | sort -u | wc -l)" = 10 ]
+}
+corpus_counts_only_allow_and_deny() {
+  local got
+  printf '%s\n' '{"want":"allow","cmd":"ask"}' '{"want":"allow","cmd":"garbage"}' '{"want":"allow","cmd":"crash"}' \
+    '{"want":"deny","cmd":"crash deny"}' '{"want":"allow","cmd":"quiet"}' '{"want":"deny","cmd":"deny"}' > "$tmp/outcomes.jsonl"
+  got=$(shook heavy_commands --corpus "$tmp/outcomes.jsonl" | grep -oE '^MISMATCH #[0-9]+ cand want=[a-z]+ got=[^ ]+|: [0-9/]+ as' | paste -sd' ')
+  [ "$got" = "MISMATCH #1 cand want=allow got=ASK MISMATCH #2 cand want=allow got=NONJSON MISMATCH #3 cand want=allow got=crash(rc=3) MISMATCH #4 cand want=deny got=crash(rc=3) : 2/6 as" ] \
+    || { echo "  $got"; return 1; }
+}
+corpus_lines_are_checked() {
+  local bad got
+  printf '{"want":"allow","cmd":"a"}\n{"want":"deny","cmd":"deny"}' > "$tmp/no-final-newline.jsonl"
+  shook heavy_commands --corpus "$tmp/no-final-newline.jsonl" | grep -q ': 2/2 as wanted' || { echo "  last line without a newline"; return 1; }
+  for bad in '2 is blank|{"want":"allow","cmd":"a"}\n\n{"want":"allow","cmd":"b"}' '1 is blank|  ' \
+      '1 is not JSON|nope' '1 is not a JSON object|[1]' '1 has no "want"|{"cmd":"a"}' '1 has no "cmd"|{"want":"deny"}' \
+      '1: "want" must be|{"want":"ask","cmd":"a"}' '2: "cmd" must be|{"want":"allow","cmd":"a"}\n{"want":"allow","cmd":1}'; do
+    printf "${bad#*|}\n" > "$tmp/bad.jsonl"
+    helper_refuses "line ${bad%%|*}" hook heavy_commands --corpus "$tmp/bad.jsonl" || return 1
+  done
+  printf '{"want":"allow","cmd":"two lines\\n"}\n' > "$tmp/newline.jsonl"
+  got=$(shook heavy_commands --corpus "$tmp/newline.jsonl" | sed -n 's/.*(evidence: \(.*\))$/\1/p')
+  [ "$(jq -c .tool_input.command "$got/cand/events.jsonl")" = '"two lines\n"' ] || { echo "  cmd not sent exactly"; return 1; }
+}
+call_dir() { grep -o 'chat=call-[0-9]*' <<< "$1" | head -1 | sed "s|^chat=|$sev/hook/|"; }
+a_call_skips_a_taken_call_dir() {
+  local n taken
+  n=$(find "$sev/hook" -mindepth 1 -maxdepth 1 -name 'call-*' | wc -l)
+  taken=$sev/hook/call-$((n + 1))
+  mkdir "$taken"
+  touch "$taken/taken"
+  [ "$(call_dir "$(shook prompt_nudges --side cand "$cases/hello")")" != "$taken" ] && [ "$(ls -A "$taken")" = taken ]
+}
+hook_keeps_each_cases_evidence() {
+  local d f
+  d=$(call_dir "$(shook no_merge "$cases/hello")")
+  for f in case event.json cand.out cand.err cand.time base.out base.err base.time; do
+    [ -f "$d/1-hello/$f" ] || { echo "  no $f"; return 1; }
+  done
+  cmp -s "$d/1-hello/case" "$cases/hello" && [ -s "$d/1-hello/event.json" ] && [ -s "$d/1-hello/cand.out" ]
+}
+session_names_outside_the_charset_refused() {
+  local v
+  for v in ../escape a.b 'a b' 'a*'; do
+    refuses "--session" prompt_nudges --session "$v" "$cases/hello" || { echo "  accepted --session $v"; return 1; }
+  done
+}
+baseline_stored_physical() {
+  local out r
+  out=$(SHHTACK_VERIFY_BASELINE=$tmp/stub-link "$bin/prep" live 2> /dev/null) || return 1
+  r=${out#SHHTACK_VERIFY_RUN=}
+  runs+=("$r")
+  [ "$(. "$r/run.env" && printf '%s' "$BASE_ROOT")" = "$stub" ]
+}
+every_helper_refuses_another_baseline() {
+  local helper err
+  for helper in doctor oracle live cleanup hook; do
+    if err=$(SHHTACK_VERIFY_BASELINE=$other s "$bin/$helper" prompt_nudges "$tmp/no-such-case" 2>&1); then return 1; fi
+    case $err in *"prep fixed this run's baseline as $stub"*) ;; *) echo "  $helper: ${err%%$'\n'*}"; return 1 ;; esac
+  done
+  [ -d "$scratch" ]
+}
+said_reaches_the_hook() {
+  local out d
+  out=$(shook prompt_nudges --said said-marker "$cases/hello")
+  d=$(call_dir "$out")
+  [ "$(cut -d' ' -f3 "$d/cand/env.log" "$d/base/env.log" | sort -u)" = said=said-marker ] \
+    && grep -q said-marker "$d/transcript.jsonl" \
+    && [ "$(cut -d' ' -f3 "$(call_dir "$(shook prompt_nudges --side cand "$cases/hello")")/cand/env.log")" = said=- ]
+}
+differs_marks_a_changed_decision() {
+  printf 'differs\n' > "$cases/differs"
+  local out
+  out=$(shook no_merge "$cases/differs" "$cases/hello")
+  [ "$(grep -c '<< differs$' <<< "$out")" = 1 ] && grep -q '^differs cand DENY .*<< differs$' <<< "$out"
+}
+hook_runs_in_the_cwd_given() {
+  local main feature d
+  main=$(. "$srun/run.env" && cd -- "$REPO_MAIN" && pwd -P)
+  feature=$(. "$srun/run.env" && cd -- "$REPO_FEATURE" && pwd -P)
+  d=$(call_dir "$(shook no_merge --cwd main "$cases/hello")")
+  [ "$(cut -d' ' -f1,2 "$d/cand/env.log" "$d/base/env.log" | sort -u)" = "cwd=$main evcwd=$main" ] || return 1
+  d=$(call_dir "$(shook no_merge --cwd "$main/." "$cases/hello")")
+  [ "$(cut -d' ' -f1,2 "$d/cand/env.log" | sort -u)" = "cwd=$main evcwd=$main" ] || return 1
+  d=$(call_dir "$(shook no_merge "$cases/hello")")
+  [ "$(cut -d' ' -f1,2 "$d/cand/env.log" | sort -u)" = "cwd=$feature evcwd=$feature" ]
+}
+each_side_runs_capped() {
+  local d
+  d=$(call_dir "$(shook no_merge "$cases/hello")")
+  [ "$(cut -d' ' -f4,5 "$d/cand/env.log" "$d/base/env.log" | sort -u)" = "as=2097152 under=timeout_60" ]
+}
+decisions_read_as_themselves() {
+  local c
+  for c in deny ask quiet garbage crash; do printf '%s\n' "$c" > "$cases/$c"; done
+  [ "$(shook no_merge --side cand "$cases/deny" "$cases/ask" "$cases/quiet" "$cases/garbage" "$cases/crash" "$cases/hello" \
+      | cut -d' ' -f3,6 | paste -sd' ')" = "DENY rc=0 ASK rc=0 ALLOW rc=0 NONJSON rc=0 ALLOW rc=3 ALLOW rc=0" ] \
+    && [ "$(shook prompt_nudges --side cand "$cases/hello" | cut -d' ' -f3)" = CONTEXT ]
+}
+doctor_run() {
+  local rc=0
+  "$@" > "$tmp/doctor.out" 2>&1 || rc=$?
+  if grep -q '^FAIL' "$tmp/doctor.out"; then [ "$rc" != 0 ]; else [ "$rc" = 0 ]; fi \
+    || { echo "  doctor exited $rc, which disagrees with its FAIL lines"; return 1; }
+}
+a_stale_launcher_stops_hook_and_fails_doctor() {
+  local wt rc=0
+  wt=$(. "$srun/run.env" && printf '%s' "$WORKTREE")
+  doctor_run s "$bin/doctor" || return 1
+  ! grep -q '^FAIL  candidate binary' "$tmp/doctor.out" || { echo "  doctor fails a current candidate"; return 1; }
+  touch "$wt/STALE"
+  helper_refuses "run doctor" hook prompt_nudges "$cases/hello" || rc=1
+  doctor_run s "$bin/doctor" && grep -q '^FAIL  candidate binary missing or stale' "$tmp/doctor.out" || rc=1
+  rm -f -- "$wt/STALE"
+  return $rc
+}
+results_keep_every_line() {
+  local out
+  out=$(shook no_merge "$cases/hello")
+  [ "$(tail -n 2 "$sev/results.txt")" = "$out" ]
+}
+oracle_reports_what_bash_parses() {
+  printf 'if then\n' > "$cases/bad-syntax"
+  [ "$(s "$bin/oracle" "$cases/bad-syntax" "$cases/hello" | cut -d' ' -f1-4 | paste -sd' ')" \
+    = "bad-syntax bash -n rejected: hello bash -n ok" ]
+}
+oracle_runs_bash_with_the_fakes() {
+  local out
+  printf 'git push --dry-run origin HEAD:main\nmake --version > /dev/null\nprintf "%%s\\n" "$HOME"\n' > "$cases/push"
+  out=$(s "$bin/oracle" --run --cwd main "$cases/push")
+  grep -q '^    FAKE git cwd=.* branch=main push --dry-run origin HEAD:main$' <<< "$out" \
+    && grep -q '^    FAKE make cwd=' <<< "$out" && [ "$(tail -1 "$sev/oracle-push.out")" = "$scratch/home" ]
+}
+oracle_runs_only_in_scratch() {
+  printf 'touch ran-here\n' > "$cases/touch"
+  helper_refuses "--run only inside the run's scratch dir" oracle --run --cwd "$tmp/outside" "$cases/touch" \
+    && [ ! -e "$tmp/outside/ran-here" ]
+}
+live() { PATH=$tmp/fake-claude:$PATH "$bin/live" "$@"; }
+live_drives_claude_in_the_scratch_repo() {
+  local want plugin
+  rm -f -- "$tmp/claude.log"
+  live "$cases/hello" > /dev/null || return 1
+  want=$(. "$run/run.env" && cd -- "$REPO_FEATURE" && pwd -P && printf '%s\n' "$FAKES")
+  plugin=$(. "$run/run.env" && printf '%s' "$SCRATCH/guards-only")
+  [ "$(head -2 "$tmp/claude.log")" = "$want" ] \
+    && [ "$(grep -A1 -x -- --plugin-dir "$tmp/claude.log" | tail -1)" = "$plugin" ] \
+    && [ "$(grep -A1 -x -- --setting-sources "$tmp/claude.log" | tail -1)" = project ] \
+    && [ "$(jq -c '.hooks | keys' "$plugin/hooks/hooks.json")" = '["PreToolUse"]' ]
+}
+live_runs_only_in_scratch() {
+  local err
+  rm -f -- "$tmp/claude.log"
+  if err=$(live --cwd "$tmp/outside" "$cases/hello" 2>&1 > /dev/null); then return 1; fi
+  case $err in *"live runs only inside the run's scratch dir"*) ;; *) return 1 ;; esac
+  [ ! -e "$tmp/claude.log" ]
+}
+a_link_out_of_scratch_is_refused() {
+  local lscratch
+  ln -s "$tmp/outside" "$scratch/out-link"
+  helper_refuses "--run only inside the run's scratch dir" oracle --run --cwd "$scratch/out-link" "$cases/touch" || return 1
+  [ ! -e "$tmp/outside/ran-here" ] || return 1
+  lscratch=$(. "$run/run.env" && printf '%s' "$SCRATCH")
+  ln -s "$tmp/outside" "$lscratch/out-link"
+  rm -f -- "$tmp/claude.log"
+  ! live --cwd "$lscratch/out-link" "$cases/hello" > /dev/null 2>&1 && [ ! -e "$tmp/claude.log" ]
+}
+each_option_once() {
+  local opt
+  for opt in "--cwd main" "--said hi" "--session once" "--now 1000" "--side cand" "--corpus $tmp/two.jsonl"; do
+    helper_refuses "${opt%% *} is given twice" hook prompt_nudges $opt $opt "$cases/hello" || return 1
+  done
+  helper_refuses "--event is given twice" hook prompt_nudges --event --event "$cases/at-1000.json" \
+    && helper_refuses "--fresh is given twice" hook prompt_nudges --fresh --fresh "$cases/hello" \
+    && helper_refuses "--side is given twice" hook prompt_nudges --side cand --side base "$cases/hello"
+}
+the_hook_name_is_always_checked() {
+  helper_refuses "no hook named heavy_comands" hook heavy_comands --event "$cases/at-1000.json" \
+    && helper_refuses "no hook named heavy_comands" hook heavy_comands "$cases/hello"
+}
+said_reaches_no_merge() {
+  local d
+  d=$(call_dir "$(shook no_merge --said said-marker "$cases/hello")")
+  [ "$(cut -d' ' -f3 "$d/cand/env.log" "$d/base/env.log" | sort -u)" = said=said-marker ]
+}
+a_bad_first_call_commits_nothing() {
+  local n
+  printf 'ls\n' > "$tmp/locked-case"
+  cp "$cases/at-1000.json" "$tmp/locked-event"
+  chmod 000 "$tmp/locked-case" "$tmp/locked-event"
+  printf 'nope\n' > "$tmp/bad-corpus.jsonl"
+  n=$(call_count)
+  helper_refuses "can't read $tmp/locked-event" hook prompt_nudges --event --session bad-first --side base "$tmp/locked-event" \
+    && helper_refuses "can't read $tmp/locked-case" hook prompt_nudges --session bad-first --side base "$cases/hello" "$tmp/locked-case" \
+    && helper_refuses "line 1" hook heavy_commands --session bad-first --side base --corpus "$tmp/bad-corpus.jsonl" \
+    && helper_refuses "is not UTF-8" hook prompt_nudges --session bad-first --side base "$cases/hello" "$cases/not-utf8" \
+    && [ "$(call_count)" = "$n" ] && [ ! -e "$sev/hook/sessions/bad-first" ] \
+    && [ "$(shook prompt_nudges --session bad-first --side cand "$cases/hello" | cut -d' ' -f2)" = cand ] || return 1
+  chmod 644 "$tmp/locked-case" "$tmp/locked-event"
+}
+first_calls_of_a_session_agree_on_its_side() {
+  local t pa pb ra rb out=$tmp/side-race
+  mkdir -p "$out"
+  for t in $(seq 40); do
+    shook prompt_nudges --session race-$t --side cand "$cases/hello" > "$out/$t.a" 2>&1 & pa=$!
+    shook prompt_nudges --session race-$t --side base "$cases/hello" > "$out/$t.b" 2>&1 & pb=$!
+    ra=0 rb=0
+    wait $pa || ra=1
+    wait $pb || rb=1
+    [ $((ra + rb)) = 1 ] || { echo "  race-$t: cand rc=$ra base rc=$rb"; return 1; }
+    [ "$(cat "$sev/hook/sessions/race-$t/sides")" = "$([ $ra = 0 ] && echo cand || echo base)" ] || return 1
+  done
+}
+a_cr_reaches_the_event_exactly() {
+  local d
+  printf 'echo a\r\necho b\rc\n' > "$cases/cr"
+  d=$(call_dir "$(shook heavy_commands --side cand "$cases/cr")")
+  [ "$(jq -c .tool_input.command "$d/cand/events.jsonl")" = '"echo a\r\necho b\rc"' ] || { echo "  case file"; return 1; }
+  printf '%s\n' '{"want":"allow","cmd":"# note\rcargo build\r"}' > "$tmp/cr.jsonl"
+  d=$(shook heavy_commands --corpus "$tmp/cr.jsonl" | sed -n 's/.*(evidence: \(.*\))$/\1/p')
+  [ "$(jq -c .tool_input.command "$d/cand/events.jsonl")" = '"# note\rcargo build\r"' ] || { echo "  corpus"; return 1; }
+}
+a_timeout_says_so() {
+  local out
+  printf 'timesout\n' > "$cases/timesout"
+  out=$(shook no_merge --side cand "$cases/timesout" "$cases/hello") || { echo "  hook exited non-zero"; return 1; }
+  [ "$(cut -d' ' -f3,6 <<< "$out" | paste -sd' ')" = "TIMEOUT rc=124 ALLOW rc=0" ] || { echo "  $out"; return 1; }
+}
+odd_json_reads_as_json() {
+  local c
+  for c in jsonarray hsostring pdnumber ctxnumber reasonnumber; do printf '%s\n' "$c" > "$cases/$c"; done
+  [ "$(shook no_merge --side cand "$cases/jsonarray" "$cases/hsostring" "$cases/pdnumber" "$cases/ctxnumber" \
+      "$cases/reasonnumber" | cut -d' ' -f3 | paste -sd' ')" = "JSON JSON JSON JSON DENY" ]
+}
+corpus_counts_a_timeout_as_a_timeout() {
+  printf '%s\n' '{"want":"allow","cmd":"timesout"}' > "$tmp/timesout.jsonl"
+  shook heavy_commands --corpus "$tmp/timesout.jsonl" | grep -q '^MISMATCH #1 cand want=allow got=TIMEOUT '
+}
+an_event_is_sent_byte_for_byte() {
+  local d
+  printf '{"hook_event_name": "PreToolUse",\r"tool_input": {"command": "ls \377"}}\n' > "$cases/raw-event"
+  shook no_merge --event --side cand "$cases/raw-event" > /dev/null 2>&1 || true
+  d=$(ls -dt "$sev"/hook/call-* | head -1)
+  cmp -s "$cases/raw-event" "$d/1-raw-event/event.json" && cmp -s "$cases/raw-event" "$d/cand/stdin"
+}
+a_mismatch_shows_the_cmd_as_sent() {
+  printf '%s\n' '{"want":"deny","cmd":"ls"}' '{"want":"deny","cmd":"ls\n"}' > "$tmp/ls.jsonl"
+  [ "$(shook heavy_commands --corpus "$tmp/ls.jsonl" | grep '^MISMATCH' | cut -d' ' -f6 | paste -sd' ')" = '"ls" "ls\n"' ]
+}
+corpus_counts_a_deny_that_crashed_as_a_crash() {
+  printf '%s\n' '{"want":"deny","cmd":"denycrash"}' > "$tmp/denycrash.jsonl"
+  shook heavy_commands --corpus "$tmp/denycrash.jsonl" | grep -q '^MISMATCH #1 cand want=deny got=crash(rc=3) '
+}
+no_attribution_reads_quiet_as_allow() {
+  [ "$(shook no_attribution --side cand "$cases/quiet" | cut -d' ' -f3)" = ALLOW ]
+}
+a_dir_named_like_scratch_is_outside_it() {
+  local lscratch
+  mkdir -p "${scratch}-sibling"
+  helper_refuses "--run only inside the run's scratch dir" oracle --run --cwd "${scratch}-sibling" "$cases/touch" || return 1
+  [ ! -e "${scratch}-sibling/ran-here" ] || return 1
+  lscratch=$(. "$run/run.env" && printf '%s' "$SCRATCH")
+  mkdir -p "${lscratch}-sibling"
+  rm -f -- "$tmp/claude.log"
+  ! live --cwd "${lscratch}-sibling" "$cases/hello" > /dev/null 2>&1 && [ ! -e "$tmp/claude.log" ] \
+    && rmdir -- "${scratch}-sibling" "${lscratch}-sibling"
+}
+oracle_checks_the_cwd_before_each_case() {
+  mkdir -p "$scratch/sub"
+  printf 'cd .. && rm -rf sub && ln -s %q sub\n' "$tmp/outside" > "$cases/swap"
+  rm -f -- "$tmp/outside/ran-here"
+  ! s "$bin/oracle" --run --cwd "$scratch/sub" "$cases/swap" "$cases/touch" > /dev/null 2>&1 && [ ! -e "$tmp/outside/ran-here" ]
+}
+
+fake_run() {
+  local d=$tmp/fake-run-$1 kv
+  shift
+  mkdir -p "$d"
+  cp "$srun/run.env" "$d/run.env"
+  for kv in "$@"; do sed -i "s|^${kv%%=*}=.*|$kv|" "$d/run.env"; done
+  printf '%s' "$d"
+}
+doctor_checks_the_candidate_commit() {
+  local d
+  d=$(fake_run moved CAND_SHA=0000000000000000000000000000000000000000)
+  doctor_run env SHHTACK_VERIFY_RUN="$d" "$bin/doctor" && grep -q '^FAIL  candidate worktree missing or moved' "$tmp/doctor.out"
+}
+cleanup_removes_only_the_runs_scratch() {
+  local d
+  mkdir -p "$tmp/not-scratch"
+  touch "$tmp/not-scratch/keep"
+  d=$(fake_run guarded "SCRATCH=$tmp/not-scratch" WORKTREE=)
+  ! SHHTACK_VERIFY_RUN=$d "$bin/cleanup" > /dev/null 2>&1 && [ -e "$tmp/not-scratch/keep" ]
+}
+cleanup_keeps_the_evidence() {
+  shook prompt_nudges --session keep --side cand "$cases/hello" > /dev/null
+  local chat
+  chat=$(shook prompt_nudges --side cand "$cases/hello" | grep -o 'chat=[^ ]*')
+  s "$bin/cleanup" > /dev/null
+  [ ! -e "$scratch" ] && [ -s "$sev/results.txt" ] \
+    && [ -s "$sev/hook/sessions/keep/cand/events.jsonl" ] && [ -s "$sev/hook/${chat#chat=}/cand/events.jsonl" ]
+}
+
+a_run_leaves_nothing_in_tmpdir() {
+  local r left
+  for r in "${runs[@]}"; do SHHTACK_VERIFY_RUN=$r "$bin/cleanup" > /dev/null || return 1; done
+  left=$(ls -A -- "$TMPDIR")
+  [ -z "$left" ] || { echo "  left in TMPDIR: $left"; return 1; }
+}
+
+check "SHHTACK_VERIFY_BASELINE naming another checkout makes hook refuse" other_baseline_refused
+check "SHHTACK_VERIFY_BASELINE naming the run's baseline is accepted" same_baseline_accepted
+check "each hook call is a new chat by default" calls_are_separate_chats
+check "--session continues a chat across calls, and --now sets the clock" session_continues_across_calls
+check "the cases of one call share a chat" cases_in_a_call_share_a_chat
+check "--fresh makes each case a new chat" fresh_gives_each_case_a_new_chat
+check "--fresh with --session is refused" refuses "--fresh" prompt_nudges --fresh --session s2 "$cases/hello"
+check "--now on a guard hook is refused" refuses "--now" no_merge --now 1000 "$cases/hello"
+check "--now that is not a number is refused" refuses "--now" prompt_nudges --now soon "$cases/hello"
+check "--now with two dots is refused" refuses "--now" prompt_nudges --now 1.2.3 "$cases/hello"
+check "--now takes only Unix seconds without a leading zero, up to 12 digits" now_needs_usable_unix_seconds
+check "every option that takes a value refuses a missing, empty or dash-prefixed one" options_need_a_value
+check "a relative SHHTACK_VERIFY_BASELINE is kept as an absolute path" relative_baseline_is_kept_absolute
+check "a --session chat keeps the sides it started with" session_keeps_its_sides
+check "--now with --event is refused" refuses "--now" prompt_nudges --event --now 1000 "$cases/at-1000.json"
+check "--session outside letters, digits, _ and - is refused" session_names_outside_the_charset_refused
+check "a --session call that fails its checks doesn't fix the session's side" a_failed_first_call_leaves_the_session_open
+check "--said on a hook that never reads the transcript is refused" said_only_where_a_transcript_is_read
+check "a case file that isn't UTF-8 is refused" case_files_that_are_not_utf8_refused
+check "--side base runs the baseline and --side cand the candidate" side_picks_the_checkout
+check "doctor checks the run's baseline, not the default one" doctor_reports_the_runs_baseline
+check "--fresh gives each case its own session_id and data dirs" fresh_cases_are_separate_chats
+check "each --corpus call is its own chat" corpus_calls_are_separate_chats
+check "--corpus runs the --side it is given, and --fresh makes each line a new chat" corpus_honours_side_and_fresh
+check "--corpus counts only ALLOW as allow and DENY as deny" corpus_counts_only_allow_and_deny
+check "--corpus on a hook that doesn't allow or deny is refused" helper_refuses "--corpus" hook prompt_nudges --corpus "$tmp/two.jsonl"
+check "--corpus reads a last line without a newline, refuses a bad line by number, and sends cmd exactly" corpus_lines_are_checked
+check "--corpus with --event is refused" helper_refuses "--corpus" hook heavy_commands --event --corpus "$tmp/two.jsonl"
+check "--corpus with case files is refused" helper_refuses "--corpus" hook heavy_commands --corpus "$tmp/two.jsonl" "$cases/hello"
+check "--cwd with --event is refused" refuses "--event --cwd can't go together" prompt_nudges --event --cwd main "$cases/at-1000.json"
+check "a --corpus MISMATCH line shows the cmd the event carries" a_mismatch_shows_the_cmd_as_sent
+check "--said with --event is refused" refuses "--said" prompt_nudges --event --said hi "$cases/at-1000.json"
+check "oracle --cwd without --run is refused" helper_refuses "--cwd" oracle --cwd main "$cases/hello"
+check "the run's baseline spelled with ./ or through a symlink is accepted" baseline_spellings_accepted
+check "10 hook calls at once are 10 chats with their own data dirs" parallel_calls_are_separate_chats
+check "each case keeps its event, outputs, stderr and time in its call's dir" hook_keeps_each_cases_evidence
+check "a hook call never reuses a call dir that is already taken" a_call_skips_a_taken_call_dir
+check "prep stores the baseline as a physical path" baseline_stored_physical
+check "every helper refuses a baseline other than the run's" every_helper_refuses_another_baseline
+check "--said reaches the hook as the transcript's last user message" said_reaches_the_hook
+check "<< differs marks a candidate whose decision differs from the baseline's" differs_marks_a_changed_decision
+check "--cwd sets the event's cwd and where the hook runs" hook_runs_in_the_cwd_given
+check "each side runs under prlimit --as=2G and timeout 60" each_side_runs_capped
+check "each decision reads as itself, and a crash keeps its exit code" decisions_read_as_themselves
+check "a stale launcher stops hook, and doctor exits non-zero exactly when it prints a FAIL" a_stale_launcher_stops_hook_and_fails_doctor
+check "results.txt gets every result line" results_keep_every_line
+check "oracle reports what bash -n makes of each case" oracle_reports_what_bash_parses
+check "oracle --run runs bash with the fakes first on PATH and a scratch HOME" oracle_runs_bash_with_the_fakes
+check "oracle --run refuses a cwd outside the scratch dir" oracle_runs_only_in_scratch
+check "live runs claude in the scratch repo with the fakes and the guards-only plugin" live_drives_claude_in_the_scratch_repo
+check "live refuses a cwd outside the scratch dir" live_runs_only_in_scratch
+check "oracle --run and live refuse a link in the scratch dir that leads out of it" a_link_out_of_scratch_is_refused
+check "every option is refused when given twice" each_option_once
+check "the hook name is checked, with --event too" the_hook_name_is_always_checked
+check "--said reaches no_merge too" said_reaches_no_merge
+check "a call that can't read a case, event or corpus refuses before it claims a call dir or fixes a session's side" a_bad_first_call_commits_nothing
+check "two first calls of a session at once: one runs and fixes the side, the other is refused" first_calls_of_a_session_agree_on_its_side
+check "a CR in a case file or a --corpus cmd reaches the event exactly" a_cr_reaches_the_event_exactly
+check "a hook that times out reads TIMEOUT, and the call goes on" a_timeout_says_so
+check "JSON of another shape reads as JSON, and a deny with an odd reason as DENY" odd_json_reads_as_json
+check "--corpus counts a deny with a non-zero exit as a crash" corpus_counts_a_deny_that_crashed_as_a_crash
+check "--corpus counts a timeout as TIMEOUT" corpus_counts_a_timeout_as_a_timeout
+check "--event sends the case file's bytes as they are" an_event_is_sent_byte_for_byte
+check "no_attribution reads no output as ALLOW" no_attribution_reads_quiet_as_allow
+check "oracle --run and live refuse a dir whose name only starts with the scratch dir's" a_dir_named_like_scratch_is_outside_it
+check "oracle --run checks the cwd before each case" oracle_checks_the_cwd_before_each_case
+check "doctor fails a candidate worktree off the prepped commit" doctor_checks_the_candidate_commit
+check "cleanup removes only the run's own scratch dir" cleanup_removes_only_the_runs_scratch
+check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
+check "once each run is cleaned up, the selftest's checks leave nothing in TMPDIR" a_run_leaves_nothing_in_tmpdir
+[ "$fails" = 0 ]

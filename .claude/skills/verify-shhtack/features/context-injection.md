@@ -25,5 +25,5 @@ Preconditions:
 
 ## Gotchas
 
-- The injected text is long. `results.txt` shows the first 140 characters. Read `hook/<n>-<case>/cand.out` for all of it.
+- The injected text is long. `results.txt` shows the first 140 characters. Read `hook/call-<n>/<i>-<case>/cand.out` for all of it.
 - The paths in the text are the candidate's own, the worktree under `/tmp`, so expect them to differ from the baseline's.
