@@ -10,8 +10,8 @@
 # Admission: before starting, wait until the slice holds < 70% of RAM, MemAvailable > 15% of RAM,
 # 1-min load < 85% of cores, and, while agent work is still running in the slice, a gap has passed
 # since the last admission (a job just started hasn't shown its memory or load yet; a finished one
-# can't). The gap is 2 s while the slice holds < 40% of RAM, MemAvailable > 30% and load < 50% of
-# cores, else 10 s. SHHTACK_NOWAIT=1 skips it.
+# can't). The gap is at least 10 s: 11 whole seconds, as a claim can come late in its second.
+# SHHTACK_NOWAIT=1 skips it.
 # Without a systemd user manager (macOS, containers) it only nices the command.
 set -u
 SLICE=shhtack-work.slice
@@ -54,9 +54,6 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
       && busy=$(find "$CGROUP_ROOT$cg" -name cgroup.procs -exec cat {} + 2>/dev/null | wc -l)
     avail_kb=$(awk '/^MemAvailable:/{print $2}' "$PROC_ROOT/meminfo")
     load=$(cut -d' ' -f1 "$PROC_ROOT/loadavg")
-    gap=10
-    [ "$slice_kb" -lt $((total_kb * 40 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 30 / 100)) ] \
-      && awk "BEGIN{exit !($load < $cores * 0.5)}" && gap=2
     last=0 lastpid=
     read -r last lastpid < "$STATE/admit.last" 2>/dev/null
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
@@ -65,8 +62,9 @@ if [ "${SHHTACK_NOWAIT:-0}" != 1 ]; then
     [ -n "$lastpid" ] && kill -0 "$lastpid" 2>/dev/null && busy=$((busy + 1))
     now=$(date +%s)
     if [ "$slice_kb" -lt $((total_kb * 70 / 100)) ] && [ "$avail_kb" -gt $((total_kb * 15 / 100)) ] \
-       && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - 10#$last)) -ge "$gap" ]; }; then
-      echo "$now $$" > "$STATE/admit.last"
+       && awk "BEGIN{exit !($load < $cores * 0.85)}" && { [ "$busy" -eq 0 ] || [ $((now - 10#$last)) -ge 11 ]; }; then
+      # Stamped with the second the claim is written in: a stall before or during the write can't backdate it.
+      until s=$(date +%s); echo "$s $$" > "$STATE/admit.last"; [ "$(date +%s)" = "$s" ]; do :; done
       break
     fi
     flock -u 9

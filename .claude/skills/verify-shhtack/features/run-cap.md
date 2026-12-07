@@ -5,7 +5,7 @@
 ## Sub-features
 
 - `slice` writes and loads `shhtack-work.slice` with the cap sized from the machine's cores and memory.
-- `admit` waits until the slice and the machine have room, 2 s after the last admission while work is running (10 s near the limits).
+- `admit` waits until the slice and the machine have room, at least 10 s after the last admission while work is running.
 - `docker` adds `--cgroup-parent` to every `docker run/create`, through `libexec/shim/docker`.
 - `fallback` only nices the command without a systemd user manager.
 
