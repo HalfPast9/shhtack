@@ -19,9 +19,15 @@ baseline_root() {
   printf '%s\n' "$root"
 }
 
+# A launcher from #25 on runs its binary when checked() && built(); an older one when not stale().
 launcher_stale() {
   fn=$(sed -n '/^stale() {$/,/^}$/p' "$1/bin/shhtack-hook")
-  [ -n "$fn" ] || die "$1/bin/shhtack-hook has no stale() to ask"
+  if [ -z "$fn" ]; then
+    fn=$(sed -n '/^checked() {$/,/^}$/p; /^built() {$/,/^}$/p' "$1/bin/shhtack-hook")
+    case $fn in *'checked() {'*'built() {'*) ;; *) die "$1/bin/shhtack-hook has neither stale() nor checked() and built() to ask" ;; esac
+    fn="$fn
+stale() { ! { checked && built; }; }"
+  fi
   (root=$1 bin=${CARGO_TARGET_DIR:-$1/target}/release/shhtack-hooks; eval "$fn"; stale)
 }
 

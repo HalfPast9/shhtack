@@ -1,15 +1,12 @@
 #!/bin/sh
-# Run one of shhtack's hooks from the Rust binary, building it first when it's missing or older than
-# its sources (once per plugin version: Claude Code installs a plugin as plain files, with no build step).
+# Run one of shhtack's hooks from the Rust binary, building it first when it's missing or broken
+# (once per plugin version: Claude Code installs a plugin as plain files, with no build step).
 #
 #   shhtack-hook <hook>     hook event JSON on stdin, hook output on stdout
 #
-# The build runs under the resource cap (bin/shhtack-run) and a lock, so hooks that fire together wait
-# for one build. If there's no binary after that, the guards deny (fail closed) and the others say so.
-#
-# A plugin installed from a marketplace copy never changes (an update is a new directory), so an existing
-# binary is current and the hot path is one test and an exec. A git checkout can be the live plugin (a
-# "directory" marketplace runs hooks in place), so there the binary is rebuilt when any source is newer.
+# A plugin copied into Claude Code's cache never changes (an update is a new directory), so a checked
+# binary is current. A git checkout can be the live plugin: a directory marketplace and --plugin-dir load
+# it in place. There the binary is also rebuilt when a source file is newer.
 set -u
 case "$0" in
   /*/bin/shhtack-hook) root=${0%/bin/shhtack-hook} ;;   # no subshells on the hot path
@@ -19,31 +16,131 @@ name=${1:-}
 target=${CARGO_TARGET_DIR:-$root/target}
 bin=$target/release/shhtack-hooks
 
-stale() {
-  [ ! -x "$bin" ] && return 0
-  [ -e "$root/.git" ] || return 1
-  [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -newer "$bin" 2>/dev/null | head -1)" ]
+checked() {
+  [ -x "$bin" ] && [ ! -L "$bin" ] && [ "$bin" -ef "$bin.inode" ] && [ ! "$bin" -nt "$bin.checked" ]
 }
 
-stale || exec "$bin" "$name"
+built() {
+  [ ! -e "$root/.git" ] \
+    || [ -z "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -type f -newer "$bin" 2>/dev/null | head -1)" ]
+}
 
-(
-  flock 9
-  if stale; then
-    SHHTACK_NOWAIT=1 CARGO_TARGET_DIR=$target "$root/bin/shhtack-run" \
-      cargo build --release --locked --quiet --manifest-path "$root/Cargo.toml" > "$root/build.log" 2>&1
+checked && built && exec "$bin" "$name"
+
+build() {
+  SHHTACK_NOWAIT=1 CARGO_TERM_COLOR=never CARGO_TARGET_DIR=$target "$root/bin/shhtack-run" \
+    cargo "$@" --release --locked --quiet --manifest-path "$root/Cargo.toml" 9>&-
+}
+
+check() {
+  [ ! -L "$bin" ] || return 1
+  # Without timeout(1) on the PATH, a binary that hangs holds the hook until hooks.json stops it.
+  bound=
+  command -v timeout > /dev/null && bound="timeout 3"
+  case $($bound "$bin" --version < /dev/null 2> /dev/null 9>&-) in
+    "shhtack-hooks "*) ;;
+    *) return 1 ;;
+  esac
+  [ "$bin" -ef "$bin.inode" ] || ln -f "$bin" "$bin.inode"
+  touch -r "$bin" "$bin.checked"
+  return 0
+}
+
+failed() {
+  [ "$bin" -ef "$bin.failed" ] && [ ! "$bin" -nt "$bin.failed-mtime" ] && [ ! "$bin" -ot "$bin.failed-mtime" ]
+}
+
+# A build that failed runs again only once the binary, its directory (a deleted binary) or a source is newer than it.
+retry() {
+  [ ! -e "$bin.build-failed" ] || [ "$bin" -nt "$bin.build-failed" ] || [ "${bin%/*}" -nt "$bin.build-failed" ] \
+    || { [ -e "$root/.git" ] \
+    && [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -type f -newer "$bin.build-failed" 2>/dev/null | head -1)" ]; }
+}
+
+refresh() {
+  failed && built && return 1
+  check && { built && return 0; stale_but_answers=1; }
+  retry || return 1
+  : > "$root/build.log"
+  mkdir -p "${bin%/*}" && touch "$bin.started"
+  build build || {
+    # cargo exits 101 for a compile error and for a killed rustc, so the log decides. A build that failed on its own
+    # (an error and no signal: a compile error, a failed fetch, a stale lock) waits for a change. A kill, a scope
+    # that didn't start or a missing cargo runs again at the next hook.
+    [ $? -lt 128 ] && grep -q '^error' "$root/build.log" && ! grep -q 'signal: [0-9]' "$root/build.log" \
+      && mv -f "$bin.started" "$bin.build-failed" && touch -r "$bin.build-failed" "${bin%/*}"
+    return 1
+  }
+  stale_but_answers=
+  # Date the binary when its build started. cargo leaves it alone when no real input changed (an editor's
+  # swap file, a touched Cargo.toml), and a source saved during the build stays newer, so it's built next.
+  touch -c -r "$bin.started" "$bin"
+  check && return 0
+  if [ ! "$bin" -ef "$bin.failed" ]; then
+    # A binary broken in place (emptied, truncated) breaks cargo's hard-linked copy in deps/ too, and
+    # cargo still counts the build fresh and writes nothing.
+    build clean -p shhtack-hooks && build build && touch -c -r "$bin.started" "$bin" && check && return 0
+    ln -f "$bin" "$bin.failed"
   fi
-) 9> "$root/.build.lock"
+  touch -r "$bin" "$bin.failed-mtime"
+  return 1
+}
 
-[ -x "$bin" ] && ! stale && exec "$bin" "$name"
+# A plugin root the launcher can't write can't build, so only a binary that answers and is current runs.
+unbuilt() {
+  unwritable=1
+  check 2> /dev/null && built
+}
 
-why="the hook binary couldn't be built (log: $root/build.log; needs cargo). Build it with: cargo build --release --manifest-path $root/Cargo.toml"
+locked() {
+  flock 9
+  checked && built && return 0
+  { command exec 8>> "$root/build.log"; } 2> /dev/null || { unbuilt; return; }
+  refresh >&8 2>&1
+}
+
+if { command exec 9>> "$root/.build.lock"; } 2> /dev/null; then
+  locked && exec "$bin" "$name" 8>&- 9>&-
+elif unbuilt; then
+  exec "$bin" "$name"
+fi
+
+if [ -n "${unwritable:-}" ]; then
+  cause="the launcher can't write $root/.build.lock or $root/build.log, so it can't rebuild a binary that doesn't answer or is older than a source"
+elif ! command -v cargo > /dev/null; then
+  cause="cargo isn't on the hooks' PATH"
+elif [ -n "${stale_but_answers:-}" ]; then
+  cause="a source changed and the rebuild failed (log: $root/build.log)"
+else
+  cause="it didn't build or didn't run (log: $root/build.log)"
+fi
+# Sets $quoted to $1 in single quotes, for the printed command. No subshell, which would drop a trailing newline.
+quote() {
+  rest=$1 quoted=
+  while :; do
+    case $rest in
+      *\'*) quoted=$quoted${rest%%\'*}\'\\\'\'; rest=${rest#*\'} ;;
+      *) break ;;
+    esac
+  done
+  quoted="'$quoted$rest'"
+}
+case $target in /*) ;; *) target=$PWD/$target ;; esac
+quote "$target"
+fix="${CARGO_TARGET_DIR:+CARGO_TARGET_DIR=$quoted }cargo"
+quote "$root/Cargo.toml"
+how="--release --manifest-path $quoted"
+why="the hook binary couldn't be built: $cause. Shri has to rebuild it in a terminal, because the guards block every agent's Bash command until it runs: $fix clean -p shhtack-hooks $how && $fix build $how"
+why=$(printf '%s' "$why" | awk '
+  BEGIN { for (i = 1; i < 32; i++) esc[sprintf("%c", i)] = sprintf("\\u%04x", i); esc["\""] = "\\\""; esc["\\"] = "\\\\" }
+  { if (NR > 1) printf "\\n"; for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); printf "%s", (c in esc) ? esc[c] : c } }')
 case "$name" in
   no_attribution|no_merge|heavy_commands)
-    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"shhtack: %s. Guards fail closed, so this command is blocked until then."}}\n' "$why"
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"shhtack: %s"}}\n' "$why"
     ;;
-  session_start)
-    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"shhtack: shhri-mode did not load: %s. Tell Shri."}}\n' "$why"
+  session_start|subagent_start)
+    [ "$name" = session_start ] && event=SessionStart || event=SubagentStart
+    printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"shhtack: shhri-mode did not load: %s"}}\n' "$event" "$why"
     ;;
 esac
 exit 0

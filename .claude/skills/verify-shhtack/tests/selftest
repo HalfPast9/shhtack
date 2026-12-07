@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# doctor must tell whether a baseline's binary is one its launcher would run without a build, for the launcher
+# in this checkout and for an older one that has stale().
+set -eu
+unset CARGO_TARGET_DIR
+skill=$(cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-selftest.XXXX")
+fails=0
+trap '[ "$fails" = 0 ] && rm -rf -- "$tmp" || echo "kept $tmp"' EXIT
+
+g() { git -c user.name=selftest -c user.email=selftest@example.invalid -c init.defaultBranch=main "$@"; }
+
+# A git checkout with an old source and a binary that answers --version like the real one.
+baseline() {
+  local root=$tmp/$1
+  mkdir -p "$root/bin" "$root/src" "$root/target/release"
+  echo 'fn main() {}' > "$root/src/main.rs"
+  touch -d '2000-01-01' "$root/src/main.rs"
+  printf '#!/bin/sh\n[ "$1" = --version ] && echo "shhtack-hooks 0"\nexit 0\n' > "$root/target/release/shhtack-hooks"
+  chmod +x "$root/target/release/shhtack-hooks"
+  g init -q "$root"
+  printf '%s\n' "$root"
+}
+
+old=$(baseline old)
+# main's launcher before #25, which decides with stale().
+cat > "$old/bin/shhtack-hook" <<'EOF'
+#!/bin/sh
+root=$(cd "$(dirname "$0")/.." && pwd)
+bin=${CARGO_TARGET_DIR:-$root/target}/release/shhtack-hooks
+
+stale() {
+  [ ! -x "$bin" ] && return 0
+  [ -e "$root/.git" ] || return 1
+  [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -newer "$bin" 2>/dev/null | head -1)" ]
+}
+
+stale || exec "$bin" "$1"
+EOF
+new=$(baseline new)
+cp "$skill/../../../bin/shhtack-hook" "$new/bin/shhtack-hook"
+none=$(baseline none)
+printf '#!/bin/sh\nexec "$(dirname "$0")/../target/release/shhtack-hooks" "$1"\n' > "$none/bin/shhtack-hook"
+
+doctor() { env -u SHHTACK_VERIFY_RUN SHHTACK_VERIFY_BASELINE="$1" "$skill/bin/doctor" 2>&1 | grep -i 'baseline binary\|verify-shhtack:'; }
+expect() {
+  local name=$1 root=$2 want=$3 got
+  got=$(doctor "$root" || true)
+  case $got in
+    "$want"*) echo "ok    $name" ;;
+    *) echo "FAIL  $name: got '$got'"; fails=$((fails + 1)) ;;
+  esac
+}
+
+expect "stale(): a current binary is current" "$old" "ok    baseline binary current"
+touch "$old/src/main.rs"
+expect "stale(): a newer source is stale" "$old" "FAIL  baseline binary missing or stale"
+
+expect "checked() and built(): a binary no hook has run asks for one hook" "$new" \
+  "FAIL  baseline binary missing or stale: run any hook once"
+echo '{}' | "$new/bin/shhtack-hook" after_search > /dev/null
+expect "checked() and built(): after one hook the binary is current" "$new" "ok    baseline binary current"
+touch "$new/src/main.rs"
+expect "checked() and built(): a newer source is stale" "$new" "FAIL  baseline binary missing or stale"
+touch -d '2000-01-01' "$new/src/main.rs"
+rm "$new/target/release/shhtack-hooks"
+expect "checked() and built(): a missing binary is stale" "$new" "FAIL  baseline binary missing or stale"
+
+expect "a launcher with nothing to ask stops doctor" "$none" "verify-shhtack: $none/bin/shhtack-hook has"
+
+[ "$fails" = 0 ]

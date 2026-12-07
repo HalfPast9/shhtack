@@ -10,6 +10,10 @@ use std::panic;
 
 fn main() {
     let name = std::env::args().nth(1).unwrap_or_default();
+    if name == "--version" {
+        println!("shhtack-hooks {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let mut raw = String::new();
     let _ = std::io::stdin().read_to_string(&mut raw);
     let event: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
