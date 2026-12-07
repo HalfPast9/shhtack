@@ -237,6 +237,18 @@ relative_baseline_is_kept_absolute() {
   (cd / && SHHTACK_VERIFY_RUN=$rrun "$bin/doctor" 2> /dev/null) | grep -q "^ok    baseline $stub at " || return 1
   ! (cd "$other" && SHHTACK_VERIFY_RUN=$rrun SHHTACK_VERIFY_BASELINE=. "$bin/hook" prompt_nudges "$cases/hello" > /dev/null 2>&1)
 }
+relative_state_root_is_kept_absolute() {
+  local env out rrun got
+  printf 'deny me\n' > "$cases/deny"
+  for env in "SHHTACK_VERIFY_STATE_ROOT=rel" "SHHTACK_VERIFY_STATE_ROOT= XDG_STATE_HOME=xdg"; do
+    out=$(cd "$SHHTACK_VERIFY_STATE_ROOT" && env $env SHHTACK_VERIFY_BASELINE=$stub "$bin/prep" live 2> /dev/null) || return 1
+    rrun=${out#SHHTACK_VERIFY_RUN=}
+    runs+=("$rrun")
+    case $rrun in /*) ;; *) echo "  $env: prep printed a relative run dir: $rrun"; return 1 ;; esac
+    got=$(cd / && SHHTACK_VERIFY_RUN=$rrun "$bin/hook" no_merge --cwd main "$cases/deny" | cut -d' ' -f2,3,6 | paste -sd' ')
+    [ "$got" = "cand DENY rc=0 base DENY rc=0" ] || { echo "  $env, from /: $got"; return 1; }
+  done
+}
 session_keeps_its_sides() {
   local n
   shook prompt_nudges --session one-side --side cand "$cases/hello" > /dev/null \
@@ -714,6 +726,7 @@ check "prep's probe build goes through every agent's admission state, not a priv
 check "doctor fails a candidate worktree off the prepped commit" doctor_checks_the_candidate_commit
 check "cleanup removes only the run's own scratch dir" cleanup_removes_only_the_runs_scratch
 check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
+check "a relative state root, or a relative XDG_STATE_HOME, still makes a run hook can use from any dir" relative_state_root_is_kept_absolute
 check "every run prep makes lands in SHHTACK_VERIFY_STATE_ROOT, even with XDG_STATE_HOME set" every_run_lands_in_the_selftests_state_root
 check "once each run is cleaned up, the selftest's checks leave nothing in TMPDIR" a_run_leaves_nothing_in_tmpdir
 [ "$fails" = 0 ]
