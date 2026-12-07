@@ -2,6 +2,8 @@
 set -eu
 bin=$(cd -- "$(dirname -- "$0")/../bin" && pwd)
 tmp=$(cd -- "$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-selftest.XXXX")" && pwd -P)
+export TMPDIR=$tmp/tmpdir
+mkdir -- "$TMPDIR"
 export XDG_STATE_HOME=$tmp/state
 fails=0 runs=()
 finish() {
@@ -570,6 +572,13 @@ cleanup_keeps_the_evidence() {
     && [ -s "$sev/hook/sessions/keep/cand/events.jsonl" ] && [ -s "$sev/hook/${chat#chat=}/cand/events.jsonl" ]
 }
 
+a_run_leaves_nothing_in_tmpdir() {
+  local r left
+  for r in "${runs[@]}"; do SHHTACK_VERIFY_RUN=$r "$bin/cleanup" > /dev/null || return 1; done
+  left=$(ls -A -- "$TMPDIR")
+  [ -z "$left" ] || { echo "  left in TMPDIR: $left"; return 1; }
+}
+
 check "SHHTACK_VERIFY_BASELINE naming another checkout makes hook refuse" other_baseline_refused
 check "SHHTACK_VERIFY_BASELINE naming the run's baseline is accepted" same_baseline_accepted
 check "each hook call is a new chat by default" calls_are_separate_chats
@@ -639,4 +648,5 @@ check "oracle --run checks the cwd before each case" oracle_checks_the_cwd_befor
 check "doctor fails a candidate worktree off the prepped commit" doctor_checks_the_candidate_commit
 check "cleanup removes only the run's own scratch dir" cleanup_removes_only_the_runs_scratch
 check "cleanup removes the scratch dir and keeps the evidence and chat data" cleanup_keeps_the_evidence
+check "once each run is cleaned up, the selftest's checks leave nothing in TMPDIR" a_run_leaves_nothing_in_tmpdir
 [ "$fails" = 0 ]
