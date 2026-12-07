@@ -5,7 +5,9 @@ die() { printf 'verify-shhtack: %s\n' "$*" >&2; exit 1; }
 
 optarg() { [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ] || die "$1 takes a value; usage: $usage"; }
 
-STATE_ROOT=${SHHTACK_VERIFY_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/shhtack/verify}
+state_home=${XDG_STATE_HOME:-}
+case $state_home in /*) ;; *) state_home=$HOME/.local/state ;; esac
+STATE_ROOT=${SHHTACK_VERIFY_STATE_ROOT:-$state_home/shhtack/verify}
 case $STATE_ROOT in /*) ;; *) STATE_ROOT=$PWD/$STATE_ROOT ;; esac
 
 baseline_root() {
