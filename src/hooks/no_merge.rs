@@ -1554,10 +1554,17 @@ mod tests {
             format!("d={r}; cd $d; git push"),
             format!("pushd {r}; git push"),
             format!("pushd {r}; cd /tmp; popd; git push"),
+            "cd \"$MAIN_REPO\" && git push".to_string(),
+            "git -C \"$MAIN_REPO\" push".to_string(),
+            format!("CDPATH=\"$WS\"; cd {name} && git push"),
+            "command -p git push origin main".to_string(),
+            format!("git -C {parent}/{{{}{name}}} push", (0..70).map(|i| format!("a{i},")).collect::<String>()),
         ] {
             assert_eq!(decide(command.clone()).as_deref(), DENY, "{command}");
         }
         assert_eq!(decide(format!("(cd {r}); git push")), None);
+        let from_main = decision_of(&json!({"tool_input": {"command": format!("pushd {f} && pushd -0 && git push")}, "cwd": r}));
+        assert_eq!(from_main.as_deref(), DENY, "pushd -0 from main");
     }
 
     #[test]
