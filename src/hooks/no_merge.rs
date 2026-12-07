@@ -1510,6 +1510,32 @@ mod tests {
     }
 
     #[test]
+    fn piped_text_is_read_only_when_the_walk_prints_it_exactly() {
+        let fx = Fixture::new();
+        for command in [
+            "printf '%s\\n' origin upstream | xargs -n1 git push",
+            "printf '%s\\n' origin | xargs git push",
+            "printf '%s\\n' origin | xargs -P2 git push",
+        ] {
+            check(&fx, command, "main", None, DENY);
+        }
+        for command in [
+            "printf 'ma\\x69n' | xargs git push origin",
+            "printf '%s' main | xargs git push origin",
+            "printf 'ma%sin\\n' | xargs git push origin",
+            "echo -e 'ma\\x69n' | xargs git push origin",
+            "echo -ne 'ma\\x69n' | xargs git push origin",
+            "shopt -s xpg_echo; echo 'ma\\x69n' | xargs git push origin",
+            "git push origin \"$(printf '%s' main)\"",
+        ] {
+            check(&fx, command, "feat/x", None, DENY);
+        }
+        for command in ["printf 'feat/x\\n' | xargs git push origin", "echo -n feat/x | xargs git push origin", "echo feat/x | xargs git push origin"] {
+            check(&fx, command, "feat/x", None, None);
+        }
+    }
+
+    #[test]
     fn cd_forms_bash_follows_are_followed() {
         let fx = Fixture::new();
         let feat = TempDir::repo("feat/y");

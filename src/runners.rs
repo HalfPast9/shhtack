@@ -1067,13 +1067,18 @@ fn shell_script(args: &[Word], stdin: Option<&str>) -> Option<String> {
     }
 }
 
-/// What a program prints, when that's fixed text: `echo make`, `printf 'cargo test\n'`, `cat <<EOF`.
+/// What a program prints, when the walk knows it exactly: `echo make`, `printf 'cargo test\n'`, `cat <<EOF`.
+/// A backslash other than printf's `\n`, or a printf `%`, may print anything (`echo -e`, `shopt -s xpg_echo`).
 pub fn printed(words: &[Word], stdin: Option<&str>) -> Option<String> {
-    let args = || words[1..].iter().map(|w| w.text.as_str());
-    match file_name(&words[0].text) {
-        "echo" => Some(args().filter(|a| !matches!(*a, "-n" | "-e" | "-E" | "-ne" | "-en")).collect::<Vec<_>>().join(" ")),
-        "printf" => Some(args().collect::<Vec<_>>().join(" ").replace("\\n", "\n")),
-        "cat" if words.len() == 1 => stdin.map(str::to_string),
+    let args: Vec<&str> = words[1..].iter().map(|w| w.text.as_str()).collect();
+    match (file_name(&words[0].text), args.as_slice()) {
+        ("echo", args) => {
+            let text = args.iter().skip_while(|a| a.len() > 1 && a.starts_with('-') && a[1..].bytes().all(|b| b"neE".contains(&b)));
+            let text = text.copied().collect::<Vec<_>>().join(" ");
+            (!text.contains('\\')).then_some(text)
+        }
+        ("printf", [format]) if !format.starts_with('-') && !format.replace("\\n", "").contains(['%', '\\']) => Some(format.replace("\\n", "\n")),
+        ("cat", []) => stdin.map(str::to_string),
         _ => None,
     }
 }
