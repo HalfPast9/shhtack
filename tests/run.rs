@@ -168,9 +168,18 @@ impl Admission {
         fs::read_to_string(self.root.join("clock")).unwrap().trim().parse().unwrap()
     }
 
+    /// Read without the lock, so a read can land between the claim's truncate and its write: an
+    /// empty file is read again.
     fn last_admission(&self) -> u64 {
-        let last = fs::read_to_string(self.state.join("admit.last")).unwrap();
-        last.split_whitespace().next().unwrap().parse().unwrap()
+        let t0 = Instant::now();
+        loop {
+            let last = fs::read_to_string(self.state.join("admit.last")).unwrap();
+            if let Some(at) = last.split_whitespace().next() {
+                return at.parse().unwrap();
+            }
+            assert!(t0.elapsed() < LOADED, "admit.last stayed empty");
+            sleep(Duration::from_millis(10));
+        }
     }
 
     fn command(&self) -> Command {
@@ -225,8 +234,8 @@ impl Drop for Admission {
 struct Started(Child, Receiver<String>);
 
 impl Started {
-    /// Whether the wrapper checked for room and said it is waiting, rather than starting. Every
-    /// check that finds no room says so first, so this doesn't depend on how fast the loop runs.
+    /// Whether the wrapper checked for room and said it is waiting, rather than starting. The first
+    /// check that finds no room says so, so this doesn't depend on how fast the loop runs.
     fn says_it_waits(&mut self) -> bool {
         let t0 = Instant::now();
         loop {
@@ -360,6 +369,47 @@ fn checks_and_claims_under_the_admission_lock() {
     assert!(!claim.trim().is_empty(), "no claim written");
     let status = proc.exits_within(LOADED);
     assert!(status.success(), "exited {status}");
+}
+
+#[test]
+fn checks_for_room_only_while_holding_the_lock() {
+    // Another holder of the lock, in any mode, must stop a waiter's next check and a new job's
+    // first one. A shared hold blocks the wrapper's exclusive lock, but would let a lock that doesn't
+    // wait, or a shared one, go straight past it.
+    let Some(t) = Admission::setup("relock") else { return };
+    t.procs("");
+    t.admitted("0\n");
+    t.slice_holds(OVER_THE_70_PERCENT_GATE);
+    let mut waiter = t.start();
+    assert!(waiter.says_it_waits(), "admitted with the slice over 70%");
+    let (lock, held) = (t.state.join("admit.lock"), t.root.join("held"));
+    // -o: only flock holds the lock, and it lets go once `held` is gone (or the test's root is).
+    let mut holder = Command::new("flock")
+        .args(["-s", "-o"])
+        .arg(&lock)
+        .args(["sh", "-c", "touch \"$1\"; while [ -e \"$1\" ]; do sleep 0.05; done", "sh"])
+        .arg(&held)
+        .spawn()
+        .unwrap();
+    let t0 = Instant::now();
+    while !held.exists() {
+        assert!(t0.elapsed() < LOADED, "never took the lock");
+        sleep(Duration::from_millis(20));
+    }
+    t.slice_holds(0);
+    let mut newcomer = t.start();
+    sleep(Duration::from_secs(4));
+    let checked = |s: &mut Started| s.0.try_wait().unwrap().is_some();
+    let (w, n) = (checked(&mut waiter), checked(&mut newcomer));
+    fs::remove_file(&held).unwrap();
+    holder.wait().unwrap();
+    assert!(!w, "the waiter checked again while another process held the lock");
+    assert!(!n, "a new job checked while another process held the lock");
+    let t0 = Instant::now();
+    while !checked(&mut waiter) && !checked(&mut newcomer) {
+        assert!(t0.elapsed() < LOADED, "neither job was admitted once the lock was free");
+        sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
