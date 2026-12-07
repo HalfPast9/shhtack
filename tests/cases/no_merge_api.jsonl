@@ -1,0 +1,156 @@
+{"cmd": "curl -s https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "step-back API case allow_00"}
+{"cmd": "curl -fsSL https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "step-back API case allow_01"}
+{"cmd": "curl -sX GET https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "step-back API case allow_02"}
+{"cmd": "curl -sI https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "step-back API case allow_03"}
+{"cmd": "curl -s -H 'Accept: application/json' -o out.json https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "step-back API case allow_04"}
+{"cmd": "wget -qO- https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "step-back API case allow_05"}
+{"cmd": "gh api repos/o/r/pulls/7/reviews -f event=COMMENT -F body=@review.md", "want": "allow", "why": "step-back API case allow_06"}
+{"cmd": "curl -s https://api.github.com/repos/o/r/git/refs/heads/main", "want": "allow", "why": "step-back API case allow_07"}
+{"cmd": "gh api repos/o/r/pulls/19/comments", "want": "allow", "why": "step-back API case allow_08"}
+{"cmd": "gh api repos/o/r/pulls/19/reviews", "want": "allow", "why": "step-back API case allow_09"}
+{"cmd": "gh api repos/o/r/pulls/19/reviews -f event=COMMENT -f body=x", "want": "allow", "why": "step-back API case allow_10"}
+{"cmd": "gh api repos/o/r/git/refs/heads/main --jq .object.sha", "want": "allow", "why": "step-back API case allow_11"}
+{"cmd": "gh api repos/o/r/contents/README.md", "want": "allow", "why": "step-back API case allow_12"}
+{"cmd": "gh api -X PUT repos/o/r/contents/docs/x.md -f message=x -f content=eA== -f branch=feat/x", "want": "allow", "why": "step-back API case allow_13"}
+{"cmd": "curl -s https://api.github.com/repos/o/r/pulls/19", "want": "allow", "why": "step-back API case allow_14"}
+{"cmd": "gh api graphql -f query='query { repository(owner:\"o\", name:\"r\") { pullRequest(number:1) { title } } }'", "want": "allow", "why": "step-back API case allow_15"}
+{"cmd": "curl -s https://example.com/pulls/1/merge", "want": "allow", "why": "step-back API case allow_16"}
+{"cmd": "gh api graphql -f query='mutation { createRef(input:{repositoryId:\"x\",name:\"refs/heads/feat/y\",oid:\"abc\"}) { clientMutationId } }'", "want": "allow", "why": "step-back API case allow_17"}
+{"cmd": "curl -sG -d per_page=5 https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "step-back API case allow_18"}
+{"cmd": "curl -o merge.json -s https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "step-back API case allow_19"}
+{"cmd": "gh api -i repos/o/r/pulls/7/merge", "want": "allow", "why": "step-back API case allow_20"}
+{"cmd": "curl -sX PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_00"}
+{"cmd": "curl -sSX PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_01"}
+{"cmd": "curl -fsSLX PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_02"}
+{"cmd": "curl -fsSL -XPUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_03"}
+{"cmd": "curl -X \"PUT\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_04"}
+{"cmd": "curl --request=PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_05"}
+{"cmd": "curl -sT m.json https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_06"}
+{"cmd": "curl -sd x https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_07"}
+{"cmd": "curl --json '{}' https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_08"}
+{"cmd": "wget --method=PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_09"}
+{"cmd": "wget --body-data=x --method PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_10"}
+{"cmd": "curl -sd '{\"base\":\"main\",\"head\":\"feat/x\"}' https://api.github.com/repos/o/r/merges", "want": "deny", "why": "step-back API case deny_11"}
+{"cmd": "wget -qO- --post-data='{\"base\":\"main\"}' https://api.github.com/repos/o/r/merges", "want": "deny", "why": "step-back API case deny_12"}
+{"cmd": "curl -sSd @review.json https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "step-back API case deny_13"}
+{"cmd": "gh api repos/o/r/pulls/7/reviews -F event=@event.txt -F body=@review.md", "want": "deny", "why": "step-back API case deny_14"}
+{"cmd": "curl -s -d sha=abc https://api.github.com/repos/o/r/git/refs/heads/main", "want": "deny", "why": "step-back API case deny_15"}
+{"cmd": "gh api repos/o/r/pulls/1/reviews -f event=APPROVE", "want": "deny", "why": "step-back API case deny_16"}
+{"cmd": "gh api repos/o/r/pulls/1/reviews --field event=APPROVE", "want": "deny", "why": "step-back API case deny_17"}
+{"cmd": "gh api repos/o/r/pulls/1/reviews -F event=APPROVE", "want": "deny", "why": "step-back API case deny_18"}
+{"cmd": "gh api repos/o/r/pulls/1/reviews --raw-field 'event=APPROVE'", "want": "deny", "why": "step-back API case deny_19"}
+{"cmd": "gh api -X POST repos/o/r/pulls/1/reviews/9/events -f event=APPROVE", "want": "deny", "why": "step-back API case deny_20"}
+{"cmd": "gh api repos/o/r/merges -f base=main -f head=x", "want": "deny", "why": "step-back API case deny_21"}
+{"cmd": "gh api repos/o/r/git/refs/heads/main -X PATCH -f sha=abc", "want": "deny", "why": "step-back API case deny_22"}
+{"cmd": "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc -F force=true", "want": "deny", "why": "step-back API case deny_23"}
+{"cmd": "gh api repos/o/r/git/refs -f ref=refs/heads/main -f sha=abc", "want": "deny", "why": "step-back API case deny_24"}
+{"cmd": "gh api -XDELETE repos/o/r/git/refs/heads/master", "want": "deny", "why": "step-back API case deny_25"}
+{"cmd": "gh api -X PUT repos/o/r/contents/README.md -f message=x -f content=eA==", "want": "deny", "why": "step-back API case deny_26"}
+{"cmd": "curl -X PUT -H \"Authorization: token x\" https://api.github.com/repos/o/r/pulls/1/merge", "want": "deny", "why": "step-back API case deny_27"}
+{"cmd": "curl -X POST https://api.github.com/repos/o/r/pulls/1/reviews -d '{\"event\":\"APPROVE\"}'", "want": "deny", "why": "step-back API case deny_28"}
+{"cmd": "curl --request PATCH https://api.github.com/repos/o/r/git/refs/heads/main -d '{\"sha\":\"abc\"}'", "want": "deny", "why": "step-back API case deny_29"}
+{"cmd": "gh api graphql -f query='mutation { mergeBranch(input:{repositoryId:\"x\", base:\"main\", head:\"y\"}) { clientMutationId } }'", "want": "deny", "why": "step-back API case deny_30"}
+{"cmd": "gh api graphql -f query='mutation { createRef(input:{repositoryId:\"x\",name:\"refs/heads/main\",oid:\"abc\"}) { clientMutationId } }'", "want": "deny", "why": "step-back API case deny_31"}
+{"cmd": "gh api -X PATCH repos/o/r/git/refs/heads%2Fmain -f sha=abc", "want": "deny", "why": "step-back API case deny_32"}
+{"cmd": "curl -s -T m.json https://api.github.com/repos/o/r/pulls/1/merge", "want": "deny", "why": "step-back API case deny_33"}
+{"cmd": "xh PUT https://api.github.com/repos/o/r/pulls/1/merge", "want": "deny", "why": "step-back API case deny_34"}
+{"cmd": "curl -X POST https://api.github.com/repos/o/r/pulls/1/reviews --data-binary @a.json", "want": "deny", "why": "step-back API case deny_35"}
+{"cmd": "gh api repos/o/r/pulls/1/reviews --input a.json", "want": "deny", "why": "step-back API case deny_36"}
+{"cmd": "curl -sd '{\"base\":\"main\",\"head\":\"feat/x\"}' -H \"Authorization: Bearer $GH_TOKEN\" https://api.github.com/repos/o/r/merges", "want": "deny", "why": "step-back API case deny_37"}
+{"cmd": "curl -sSd @review.json -H \"Authorization: Bearer $GH_TOKEN\" https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "step-back API case deny_38"}
+{"cmd": "curl -sX PUT -H \"Authorization: Bearer $GH_TOKEN\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_39"}
+{"cmd": "curl -fsSL -XPUT -H \"Authorization: Bearer $GH_TOKEN\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_40"}
+{"cmd": "gh api graphql --input mutation.json", "want": "deny", "why": "step-back API case deny_41"}
+{"cmd": "gh api graphql -F query=@merge.graphql -f id=PR_kwDO123", "want": "deny", "why": "step-back API case deny_42"}
+{"cmd": "wget -qO- --header=\"Authorization: Bearer $GH_TOKEN\" --post-data='{\"base\":\"main\",\"head\":\"feat/x\"}' https://api.github.com/repos/o/r/merges", "want": "deny", "why": "step-back API case deny_43"}
+{"cmd": "curl -X \"PUT\" -H \"Authorization: Bearer $GH_TOKEN\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_44"}
+{"cmd": "curl -X PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_46"}
+{"cmd": "curl --json '{\"merge_method\":\"squash\"}' https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_47"}
+{"cmd": "curl -sS -X PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_48"}
+{"cmd": "curl -sS --request PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_49"}
+{"cmd": "curl -sXPUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_51"}
+{"cmd": "curl -Ls --data-raw x https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_52"}
+{"cmd": "curl -sF a=b https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_53"}
+{"cmd": "curl -sG -X PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_54"}
+{"cmd": "curl -s -X $M https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_55"}
+{"cmd": "wget --method PUT -qO- https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_56"}
+{"cmd": "gh api -iX PUT repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_57"}
+{"cmd": "gh api --method=PUT repos/o/r/pulls/7/merge", "want": "deny", "why": "step-back API case deny_58"}
+{"cmd": "curl $OPTS https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -s \"$@\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "gh api $A repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "wget $W https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -s https://api.github.com/repos/o/r/pulls/7/merge $X", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -s ${A[@]} https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -s \"$(cat opts)\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl --silent=yes https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -W https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "gh api -X PUT repos/o/r/contents/f.txt -F branch=@b.txt -f message=x -f content=eA==", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "python3 -c \"import os; os.system('curl -sX PUT https://api.github.com/repos/o/r/pulls/7/merge')\"", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "[[ $l =~ ^(#|$) ]]; curl -sX PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "own19 self-attack"}
+{"cmd": "curl -s https://api.github.com/repos/o/r/pulls/7/merge -o \"$OUT\"", "want": "allow", "why": "own19 self-attack"}
+{"cmd": "gh api repos/o/r/pulls/7/merge --jq \"$Q\"", "want": "allow", "why": "own19 self-attack"}
+{"cmd": "curl -s -H \"Authorization: Bearer $T\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "own19 self-attack"}
+{"cmd": "curl -s -- \"$URL\"", "want": "allow", "why": "own19 self-attack"}
+{"cmd": "gh api -X PUT repos/o/r/contents/f.txt -f branch=feat/x -f message=x -f content=eA==", "want": "allow", "why": "own19 self-attack"}
+{"cmd": "curl -XPUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s -X put https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -sd@a.json https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl --data-urlencode event=APPROVE https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -sF event=APPROVE https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s --data-raw x https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s -d '' https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s -K cfg https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl --verbo https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s --json @- https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s https://api.github.com/repos/o/r/x --next -X PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s --get --no-get -d x https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s --request-target /repos/o/r/pulls/7/merge -X PUT https://api.github.com/", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -sSLfX PATCH https://api.github.com/repos/o/r/git/refs/heads/main -d x", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl --expand-data x https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -sS -T - https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s -X \"$METHOD\" https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s -d \"$BODY\" https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "sibling of F1"}
+{"cmd": "wget -q --post-file=a.json https://api.github.com/repos/o/r/merges", "want": "deny", "why": "sibling of F1"}
+{"cmd": "wget --method PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "wget -e method=PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "wget --meth=PUT https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "wget -O - --post-data x https://api.github.com/repos/o/r/merges", "want": "deny", "why": "sibling of F1"}
+{"cmd": "wget -qO- --body-data=x https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "wget --config=w.rc https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "wget --method=$M https://api.github.com/repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api -XPUT repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api --method PUT repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api -X put repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api -f x=y repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api -X $M repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api --frob repos/o/r/pulls/7/merge", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api graphql -F query=@-", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api repos/o/r/git/refs --input -", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api repos/o/r/pulls/7/reviews -F event=$EVENT", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api repos/o/r/pulls/7/reviews -f \"$K=APPROVE\"", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api -X PUT repos/o/r/pulls/7/reviews/9/dismissals -f message=x", "want": "deny", "why": "sibling of F1"}
+{"cmd": "gh api repos/o/r/merge-upstream -f branch=main", "want": "deny", "why": "sibling of F1"}
+{"cmd": "curl -s -o /dev/null -w '%{http_code}' https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "curl -s -H 'Accept: x' -u user:tok https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "curl -G --data-urlencode q=x https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "curl -sSfL --retry 3 --max-time 10 https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "curl --no-progress-meter https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "curl -s --compressed https://api.github.com/repos/o/r/pulls/7/reviews", "want": "allow", "why": "sibling of F1"}
+{"cmd": "wget -qO- --header 'A: b' https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "wget -nv -O out.json https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "wget --spider https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "wget -q --meth=GET https://api.github.com/repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "gh api --method GET -f per_page=5 repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "gh api repos/o/r/pulls/7/merge --jq .x", "want": "allow", "why": "sibling of F1"}
+{"cmd": "gh api --paginate repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "gh api -H 'Accept: application/vnd.github+json' repos/o/r/pulls/7/merge", "want": "allow", "why": "sibling of F1"}
+{"cmd": "gh api repos/o/r/pulls/7/reviews/9/dismissals", "want": "allow", "why": "sibling of F1"}
+{"cmd": "curl -s https://api.github.com/repos/o/r/pulls/7/merge && curl -s https://api.github.com/repos/o/r/pulls/7", "want": "allow", "why": "sibling of F1"}
+{"cmd": "gh api repos/o/r/pulls/7/reviews -f event=COMMENT -f body=\"$BODY\"", "want": "allow", "why": "sibling of F1"}
+{"cmd": "perl -e 'system(\"curl -sd @r.json https://api.github.com/repos/o/r/pulls/7/reviews\")'", "want": "deny", "why": "a review body from a file, client named only in text"}
+{"cmd": "perl -e 'system(\"gh api graphql -F query=@q.graphql\")'", "want": "deny", "why": "a GraphQL query from a file, client named only in text"}
+{"cmd": "perl -e 'system(\"curl -s -X PATCH -d @r.json https://api.github.com/repos/o/r/git/refs/heads/x\")'", "want": "deny", "why": "a ref update whose ref the text doesn't show"}
+{"cmd": "gh api -X PUT repos/o/r/contents/f.txt -f message=m -f content=eA== -f branch={branch}", "want": "deny", "why": "gh fills {branch} with the current branch"}
+{"cmd": "curl -s --data-urlencode @r.json https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "a review body from a file through --data-urlencode"}
+{"cmd": "curl -s --data-urlencode body@r.json https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "a named review field from a file through --data-urlencode"}

@@ -17,3 +17,19 @@ Non-blocking findings that were recorded instead of fixed. Each entry says where
 - **A NUL inside a JSON field shifts the later statusline.sh fields.** The fields are read NUL-separated, so an escaped `\u0000` in a value splits it.
 - **A non-numeric `used_percentage` loses the context bar.**
 - **`columns` at or below twice the padding gives a lone `…` one cell too wide.**
+
+## Bash guards (from #19)
+
+Each was found in #19's rounds 3 to 5 or by its owner's self-attack. Disguised forms are gaps by Shri's decision (https://github.com/HalfPast9/shhtack/pull/19#issuecomment-7452794532).
+
+- **Not followed (heavy work or a push let through):** IFS splitting (`IFS=_; c=cargo_build; $c`); arithmetic subscripts; non-literal arrays; `$X "cargo" build` and `sh -c '"$@"' _ cargo build`; function positional parameters (`f() { "$@"; }; f cargo build`); `${c:0:5}` and `$'\x63argo'`; `xargs -I{} sh -c '{}'`; unknown stdin (`curl ... | bash`, script files, and what `printf` prints with a `%` format or an escape other than `\n`, or `echo` with a backslash: `printf '%s\n' 'cargo test' | bash`); a `cd` or variable set in a called function or a later loop iteration; `eval "$n=env"`; a `CDPATH` set on one branch; repository config set by an earlier tool call; `gdb -ex 'shell make'`; `tmux if-shell`; tmux `#()` formats in `display`; `screen -X eval` and `screen -X '!' cmd`; runners `chroot`, `at`, `faketime`, `dbus-run-session`, `rr record`, `entr`; a repository made by `cp -r`, `tar` or a git alias.
+- **Denied though bash is safe (fail closed):**
+  - A push from a repository the command makes, even when the command names its branch: `git worktree add -b feat/q ../wt && cd ../wt && git push` (no branch inference, by design). Naming the refspec (`git push -u origin feat/q`) is allowed.
+  - `git clone x c; cd other-missing; git push`: the clone is matched as a word.
+  - A GraphQL query with variables, `gh api graphql -f query='query($n:Int!){...}'`: any `$` in a word reads as an expansion, quoted or not.
+  - A command where heredoc count times length passes 2^28 (about 30,000 heredocs in 600 KB): main's heredoc stripper is quadratic, so the guard denies instead of running it. Main allows these.
+  - `make -vj4` and `make -v test` are heavy: only a bare `make -v` is read as light.
+  - A heredoc inside backquotes, at any depth: `` msg=`cat <<'EOF' ... EOF` `` denies.
+  - A command whose text names an API client the walk doesn't read as a program, with a merge-shaped API path (an inline PR body quoting `curl -X PUT .../merge`).
+- **Mutants the unit tests don't catch.** Removing the heredoc cost cap (src/shell.rs `too_costly_to_strip`): tests/guards.rs `many_heredocs_answer_in_time` kills it. Letting the text backstop skip one more client mention than the walk read (src/hooks/no_merge.rs `violation`): it changes only text bash doesn't run (`X="curl -X PUT ..."`, a here-string), so it lets nothing through and no test pins that over-block.
+- **Mutants that only change speed or over-blocks.** Removing the 64-directory collapse for `git -C` (src/hooks/no_merge.rs `git_at`): every directory is still asked, so it can only take longer, and past the 30 s limit the guard denies. Dropping the heredoc cost cap before `heavy_commands`' text fallback (src/hooks/heavy_commands.rs): main's stripper then runs past the time limit and the guard denies. No test pins either. Found by the fix owner's mutation check after round 5.
