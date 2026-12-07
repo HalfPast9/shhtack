@@ -700,6 +700,11 @@ mod tests {
             // A bare number anywhere after "merge" that isn't such a list names no PR (Shri's addendum).
             (&["merge it, premerge 5"], Only(&[])),
             (&["premerge 5, merge 22"], Only(&[22])),
+            // "merge" must be a whole word: these don't ask.
+            (&["I merged it yesterday"], Only(&[])),
+            (&["merges are risky, wait"], Only(&[])),
+            (&["premerge checks pass"], Only(&[])),
+            (&["merged 22 already, merge 23"], Only(&[23])),
             (&["merge: 22"], Only(&[])),
             (&["merge the 22 one"], Only(&[])),
             (&["merge both 22 and 23"], Only(&[])),
