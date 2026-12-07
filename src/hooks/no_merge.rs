@@ -77,18 +77,13 @@ fn pr_number() -> &'static Regex {
 }
 
 /// Bare numbers right after "merge" that end the sentence as a plain list ("merge 17, 18 and 19."). Match it
-/// where `merge_number` starts: anything else after the numbers means they name no PR.
+/// where `asks_merge` starts: any other bare number after that "merge" means the message names no PR.
 fn merge_list() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(&R, || {
         let (h, br) = (r"[\t \xa0\x{1680}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}]", r"[\n\r\x0b\x0c\x1c-\x1e\x{85}\x{2028}\x{2029}]");
         format!(r"\Amerge{S}+(\d+(?:(?:{h}*,{h}*(?:and{h}+)?|{h}+and{h}+|{h}+)\d+)*){h}*(?:[.!?]*(?:{br}|\z)|[.!?]+{h})")
     })
-}
-
-fn merge_number() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, || format!(r"\bmerge{S}+\d"))
 }
 
 fn merge_target() -> &'static Regex {
@@ -375,9 +370,13 @@ fn merge_problem(args: &str, transcript_path: Option<&Value>) -> Option<String> 
     }
     let mut asked: Vec<&str> = pr_number().captures_iter(&prompt).map(|c| c.get(1).expect("group").as_str()).collect();
     if asked.is_empty() {
-        for start in merge_number().find_iter(&prompt) {
-            let Some(list) = merge_list().captures(&prompt[start.start()..]) else {
-                return Some("merging a PR when Shri's numbers after \"merge\" aren't a plain list of PRs (#N names one)".into());
+        for start in asks_merge().find_iter(&prompt) {
+            let rest = &prompt[start.start()..];
+            let Some(list) = merge_list().captures(rest) else {
+                if rest.contains(|c: char| c.is_numeric()) {
+                    return Some("merging a PR when Shri's numbers after \"merge\" aren't a plain list of PRs (#N names one)".into());
+                }
+                continue;
             };
             asked.extend(list.get(1).expect("group").as_str().split(|c: char| !c.is_numeric()).filter(|n| !n.is_empty()));
         }
@@ -698,7 +697,25 @@ mod tests {
             (&["merge 22. merge 23 now"], Only(&[])),
             (&["merge 22 now. merge 23"], Only(&[])),
             (&["merge 22, then 30"], Only(&[])),
-            (&["merge it, premerge 5"], Any),
+            // A bare number anywhere after "merge" that isn't such a list names no PR (Shri's addendum).
+            (&["merge it, premerge 5"], Only(&[])),
+            (&["premerge 5, merge 22"], Only(&[22])),
+            (&["merge: 22"], Only(&[])),
+            (&["merge the 22 one"], Only(&[])),
+            (&["merge both 22 and 23"], Only(&[])),
+            (&["merge these:\n22\n23"], Only(&[])),
+            (&["merge-22"], Only(&[])),
+            (&["merge it\nthen look at 19"], Only(&[])),
+            (&["merge it, then merge 22"], Only(&[])),
+            (&["merge 22\nthen look at 19"], Only(&[22])),
+            (&["ok merge 22"], Only(&[22])),
+            (&["can you merge 22?"], Only(&[22])),
+            (&["Merge 22"], Only(&[22])),
+            (&["merge 22 and 23 please"], Only(&[])),
+            (&["merge 22 & 23"], Only(&[])),
+            (&["merge 22 + 23"], Only(&[])),
+            (&["merge the pr 22 one"], Only(&[22])),
+            (&["merge it \u{bd}"], Only(&[])),
             (&["merge 2 PRs: #19 and #20"], Only(&[19, 20])),
             (&["merge 3 of them: #19, #20, #21"], Only(&[19, 20, 21])),
             (&["#19 and #20 are green, merge 2 of them"], Only(&[19, 20])),
