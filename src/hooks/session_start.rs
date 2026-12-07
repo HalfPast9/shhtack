@@ -1,6 +1,6 @@
 //! SessionStart: put shhri-mode in context on startup, resume, clear and compact.
-//! SubagentStart: put it in every subagent's context too, so subagents follow Shri's stop list and
-//! merge rules instead of only pstack's worker.md.
+//! SubagentStart: put it in every subagent's context too, with the path of shhtack's agent rules, so
+//! subagents follow Shri's stop list and merge rules instead of pstack's poteto-mode and worker.md.
 //! Ported from the Python hook session_start.py, removed in 0.8.0.
 
 use serde_json::Value;
@@ -16,39 +16,68 @@ pub fn run(event: &Value) -> Option<Value> {
         Value::Object(map) => map.get("source").map_or_else(|| "startup".to_string(), py::str),
         _ => return None,
     };
-    mode_context("SessionStart", &format!(
-        "shhri-mode is loaded (shhtack SessionStart hook, source: {source}). Follow it for this whole session.\n"
+    mode_context("SessionStart", |mode, rules| format!(
+        "shhri-mode is loaded (shhtack SessionStart hook, source: {source}). Claude Code shows only the first \
+         2,000 characters of this. Before your first reply or tool call, Read {} in full and follow it for this \
+         whole session. A teammate also reads shhtack's agent rules, {}.\n",
+        mode.display(), rules.display()
     ))
 }
 
 pub fn run_subagent(event: &Value) -> Option<Value> {
     let agent = event.get("agent_type").and_then(Value::as_str).unwrap_or("unknown");
-    mode_context("SubagentStart", &format!(
-        "shhri-mode is loaded (shhtack SubagentStart hook, agent type: {agent}). You are a subagent in Shri's \
-         session, and shhri-mode below binds you too. Where it conflicts with pstack's worker.md or \
-         poteto-mode, shhri-mode wins. Your brief is the go for its task only. Anything outside it is Talk. \
-         When you reach a stop-list item, don't do it: put it in your report as an open item for the agent \
-         that started you. Your report goes to that agent, not to Shri.\n"
+    mode_context("SubagentStart", |mode, rules| format!(
+        "shhri-mode is loaded (shhtack SubagentStart hook, agent type: {agent}). Claude Code shows only \
+         the first 2,000 characters of this. Before any work, Read in full {} and then shhtack's agent rules, \
+         {}. They replace pstack's poteto-mode and worker.md, which you \
+         don't read. Where they conflict, shhri-mode wins, then your brief, then the agent rules. Your brief is \
+         the go for its task only. A stop-list item goes in your report, as an open item for the agent that \
+         started you.\n",
+        mode.display(), rules.display()
     ))
 }
 
-/// The hook output for `event_name`: `first_line`, the paths shhri-mode refers to, then shhri-mode.
-fn mode_context(event_name: &str, first_line: &str) -> Option<Value> {
+/// The hook output for `event_name`: `first_line`, shhri-mode's critical block, the paths shhri-mode refers
+/// to, then the rest of shhri-mode. Claude Code shows a long context only as a 2,000-character preview.
+fn mode_context(event_name: &str, first_line: impl Fn(&Path, &Path) -> String) -> Option<Value> {
     let root = plugin_root()?;
     let mode = root.join("skills").join("shhri-mode").join("SKILL.md");
-    let poteto = poteto_mode_path();
-    let header = format!(
-        "{first_line}\
-         pstack poteto-mode: {}\n\
+    let rules = mode.with_file_name("agent-rules.md");
+    let pstack = pstack_skills_with_playbooks();
+    let shown = |p: Option<PathBuf>| p.map_or_else(|| "not installed".to_string(), |p| p.display().to_string());
+    let paths = format!(
+        "pstack skills: {}\n\
+         pstack playbooks: {}\n\
          shhtack-run (capped wrapper for heavy commands): {}\n\
          shhtack playbooks: {}\n",
-        poteto.as_deref().map_or_else(|| "not installed".to_string(), |p| p.display().to_string()),
+        shown(pstack.clone()),
+        shown(pstack.map(|s| s.join("poteto-mode").join("playbooks"))),
         root.join("bin").join("shhtack-run").display(),
         mode.parent().expect("SKILL.md has a parent").join("playbooks").display(),
     );
     // Python's read_text() translates \r\n and \r to \n; a missing SKILL.md crashes it (no output).
     let text = std::fs::read_to_string(&mode).ok()?.replace("\r\n", "\n").replace('\r', "\n");
-    Some(out::context(event_name, &(header + strip_frontmatter(&text))))
+    let body = strip_frontmatter(&text);
+    let context = match split_critical(body) {
+        Some((block, rest)) => format!("{}{block}\n\n{paths}{rest}", first_line(&mode, &rules)),
+        None => format!("{}{paths}{body}", first_line(&mode, &rules)),
+    };
+    Some(out::context(event_name, &context))
+}
+
+const CRITICAL_START: &str = "<!-- critical -->\n";
+const CRITICAL_END: &str = "<!-- /critical -->\n";
+
+/// The marked block and the body without it, or None unless each marker is a whole line, appears once, and
+/// the start comes first.
+fn split_critical(body: &str) -> Option<(&str, String)> {
+    let once = |marker: &str| match body.match_indices(marker).map(|(i, _)| i).collect::<Vec<_>>()[..] {
+        [i] if i == 0 || body.as_bytes()[i - 1] == b'\n' => Some(i),
+        _ => None,
+    };
+    let (start, end) = (once(CRITICAL_START)?, once(CRITICAL_END)?);
+    let block = body.get(start + CRITICAL_START.len()..end)?.trim_end();
+    Some((block, format!("{}{}", &body[..start], body[end + CRITICAL_END.len()..].trim_start_matches('\n'))))
 }
 
 fn strip_frontmatter(text: &str) -> &str {
@@ -72,7 +101,7 @@ pub(crate) fn plugin_root() -> Option<PathBuf> {
     dir.ancestors().find(|a| a.join(".claude-plugin").join("plugin.json").is_file()).map(Path::to_path_buf)
 }
 
-fn poteto_mode_path() -> Option<PathBuf> {
+fn pstack_skills_with_playbooks() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).or_else(std::env::home_dir)?;
     let installed = home.join(".claude").join("plugins").join("installed_plugins.json");
     let raw = std::fs::read_to_string(installed).ok()?;
@@ -80,8 +109,8 @@ fn poteto_mode_path() -> Option<PathBuf> {
     let install = parsed.get("plugins")?.get("pstack@cursor-plugins")?.get(0)?.get("installPath")?.as_str()?;
     // Path(...) drops "." components and trailing slashes.
     let base: PathBuf = Path::new(install).components().filter(|c| *c != Component::CurDir).collect();
-    let path = base.join("skills").join("poteto-mode").join("SKILL.md");
-    path.is_file().then_some(path)
+    let skills = base.join("skills");
+    skills.join("poteto-mode").join("playbooks").is_dir().then_some(skills)
 }
 
 #[cfg(test)]

@@ -1,6 +1,9 @@
 shhtack includes material adapted from pstack (https://github.com/cursor/plugins/tree/main/pstack), version 0.15.51:
 
 - skills/standard-first/SKILL.md, adapted from pstack skills/sharpen/SKILL.md
+- skills/shhri-mode/SKILL.md, partly adapted from pstack skills/poteto-mode/SKILL.md (playbook routing, principles index, working triggers, per-role models, and the candor line from its Autonomy section)
+- skills/shhri-mode/agent-rules.md, adapted from pstack skills/poteto-mode/worker.md
+- skills/review/SKILL.md, adapted from pstack skills/interrogate/SKILL.md and skills/arena/SKILL.md
 
 pstack is distributed under the following license:
 
