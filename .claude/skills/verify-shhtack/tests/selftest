@@ -4,7 +4,7 @@ bin=$(cd -- "$(dirname -- "$0")/../bin" && pwd)
 tmp=$(cd -- "$(mktemp -d "${TMPDIR:-/tmp}/shhtack-verify-selftest.XXXX")" && pwd -P)
 export TMPDIR=$tmp/tmpdir
 mkdir -- "$TMPDIR"
-export XDG_STATE_HOME=$tmp/state
+export SHHTACK_VERIFY_STATE_ROOT=$tmp/state/shhtack/verify
 fails=0 runs=()
 finish() {
   local r

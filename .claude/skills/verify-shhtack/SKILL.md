@@ -28,7 +28,7 @@ Ready means `bin/doctor` prints no FAIL. The baseline is the plugin Claude Code 
 
 `bin/doctor` is read-only. It checks the tools (cargo 1.89+, claude, jq, prlimit), that the baseline binary is current, and, with a run set, that the candidate worktree is at the prepped commit with a current binary and the scratch repos are on their branches. Run it first, and again whenever a result looks wrong. A stale binary makes the launcher rebuild mid-measurement, so `hook` refuses to run until it's current.
 
-After changing a helper, run `tests/selftest`. Under a scratch state dir it preps a `live` run and a run of a stub plugin whose candidate (a local commit) and baseline differ, checks the behaviours this file and the helpers' usage lines describe (a stub hook logs what it was given and how it ran, and a fake `claude` stands in for `live`'s), then cleans up. Add a check when you add or change one.
+After changing a helper, run `tests/selftest`. Under a scratch state dir (`SHHTACK_VERIFY_STATE_ROOT`; its capped builds keep the shared admission state) it preps a `live` run and a run of a stub plugin whose candidate (a local commit) and baseline differ, checks the behaviours this file and the helpers' usage lines describe (a stub hook logs what it was given and how it ran, and a fake `claude` stands in for `live`'s), then cleans up. Add a check when you add or change one.
 
 ## Drive
 
@@ -52,11 +52,11 @@ The feature map in `features/` gives the cases and proofs for each feature. Star
 
 Everything goes to `$SHHTACK_VERIFY_RUN/evidence/` under `~/.local/state`, which survives cleanup and a reboot (a reboot has wiped `/tmp` twice):
 - `results.txt`: every result line;
-- `hook/call-<n>/`: one dir per `hook` call, which the call claims for itself, so calls can run at once. It holds `<i>-<case>/` per case (the event, each side's stdout, stderr, time and memory, and with `--fresh` the case's data dirs), the call's chat data dirs (`cand/`, `base/`, such as `sessions.json` and `corrections.jsonl`), the `--said` transcript, and a `--corpus` call's cases;
+- `hook/call-<n>/`: one dir per `hook` call, which the call claims for itself, so calls can run at once. It holds `<i>-<case>/` per case (the event, each side's stdout, stderr, time and memory, `<side>.read` with what its event probe read, and with `--fresh` the case's data dirs), the call's chat data dirs (`cand/`, `base/`, such as `sessions.json` and `corrections.jsonl`), the `--said` transcript, and a `--corpus` call's cases;
 - `hook/sessions/<NAME>/`: the data dirs of a `--session` chat;
 - `live/<time>-<case>/`: `stream.jsonl`, `debug.log`, `hooks.json` and `summary.txt`;
 - `fakes.log`: every fake call with its cwd;
-- `build.log` and `run.env`.
+- `build.log`, `probe-<tag>.log` (each event probe's build) and `run.env`.
 
 A proof names the run dir and quotes the lines. Proof standards:
 - Show the event, the decision and its reason.
