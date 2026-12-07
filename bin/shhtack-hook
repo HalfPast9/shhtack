@@ -50,9 +50,10 @@ failed() {
   [ "$bin" -ef "$bin.failed" ] && [ ! "$bin" -nt "$bin.failed-mtime" ] && [ ! "$bin" -ot "$bin.failed-mtime" ]
 }
 
-# A build that failed runs again only once the binary or a source is newer than it.
+# A build that failed runs again only once the binary, its directory (a deleted binary) or a source is newer than it.
 retry() {
-  [ ! -e "$bin.build-failed" ] || [ "$bin" -nt "$bin.build-failed" ] || { [ -e "$root/.git" ] \
+  [ ! -e "$bin.build-failed" ] || [ "$bin" -nt "$bin.build-failed" ] || [ "${bin%/*}" -nt "$bin.build-failed" ] \
+    || { [ -e "$root/.git" ] \
     && [ -n "$(find "$root/src" "$root/Cargo.toml" "$root/Cargo.lock" -type f -newer "$bin.build-failed" 2>/dev/null | head -1)" ]; }
 }
 
@@ -67,7 +68,7 @@ refresh() {
     # (an error and no signal: a compile error, a failed fetch, a stale lock) waits for a change. A kill, a scope
     # that didn't start or a missing cargo runs again at the next hook.
     [ $? -lt 128 ] && grep -q '^error' "$root/build.log" && ! grep -q 'signal: [0-9]' "$root/build.log" \
-      && mv -f "$bin.started" "$bin.build-failed"
+      && mv -f "$bin.started" "$bin.build-failed" && touch -r "$bin.build-failed" "${bin%/*}"
     return 1
   }
   stale_but_answers=
