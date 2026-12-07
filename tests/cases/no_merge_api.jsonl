@@ -148,3 +148,9 @@
 {"cmd": "gh api repos/o/r/pulls/7/reviews/9/dismissals", "want": "allow", "why": "sibling of F1"}
 {"cmd": "curl -s https://api.github.com/repos/o/r/pulls/7/merge && curl -s https://api.github.com/repos/o/r/pulls/7", "want": "allow", "why": "sibling of F1"}
 {"cmd": "gh api repos/o/r/pulls/7/reviews -f event=COMMENT -f body=\"$BODY\"", "want": "allow", "why": "sibling of F1"}
+{"cmd": "perl -e 'system(\"curl -sd @r.json https://api.github.com/repos/o/r/pulls/7/reviews\")'", "want": "deny", "why": "a review body from a file, client named only in text"}
+{"cmd": "perl -e 'system(\"gh api graphql -F query=@q.graphql\")'", "want": "deny", "why": "a GraphQL query from a file, client named only in text"}
+{"cmd": "perl -e 'system(\"curl -s -X PATCH -d @r.json https://api.github.com/repos/o/r/git/refs/heads/x\")'", "want": "deny", "why": "a ref update whose ref the text doesn't show"}
+{"cmd": "gh api -X PUT repos/o/r/contents/f.txt -f message=m -f content=eA== -f branch={branch}", "want": "deny", "why": "gh fills {branch} with the current branch"}
+{"cmd": "curl -s --data-urlencode @r.json https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "a review body from a file through --data-urlencode"}
+{"cmd": "curl -s --data-urlencode body@r.json https://api.github.com/repos/o/r/pulls/7/reviews", "want": "deny", "why": "a named review field from a file through --data-urlencode"}

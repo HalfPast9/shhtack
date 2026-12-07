@@ -286,3 +286,7 @@
 {"want": "allow", "from": "r3", "cmd": "cargo --locked fmt"}
 {"want": "allow", "from": "r3", "cmd": "docker -D ps"}
 {"want": "allow", "from": "r3", "cmd": "npm --prefix x ls"}
+{"want": "deny", "from": "pr19-mutants", "cmd": "tmux splitw -t1 'cargo test'"}
+{"want": "deny", "from": "pr19-mutants", "cmd": "tmux new-window -dn build 'cargo build'"}
+{"want": "deny", "from": "pr19-mutants", "cmd": "tmux splitw -t1 -c . 'make'"}
+{"want": "deny", "from": "pr19-mutants", "cmd": "tmux display -t1 -Q 'make'"}
